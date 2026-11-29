@@ -529,10 +529,13 @@ test('客户端断线后停止运行时也等待已接纳的保存及其索引',
   const file = path.join(config.notesDir, 'sleep.md');
   const note = await writeNote(config.notesDir, 'sleep.md', { raw: 'old' });
   const entered = Promise.withResolvers();
-  const rename = fs.rename;
-  t.mock.method(fs, 'rename', async (source, target) => {
-    if (target === file) { entered.resolve(); await release.promise; }
-    return rename(source, target);
+  const open = fs.open;
+  t.mock.method(fs, 'open', async (name, ...args) => {
+    if (path.dirname(name) === config.notesDir && path.basename(name).startsWith('.workstation-write-') && args[0] === 'wx') {
+      entered.resolve();
+      await release.promise;
+    }
+    return open(name, ...args);
   });
   const controller = new AbortController();
   const pending = fetch(runtime.origin + '/save', {

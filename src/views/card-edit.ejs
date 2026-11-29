@@ -6,6 +6,7 @@
   <h1>编辑卡片</h1>
   <div class="actions">
     <p class="editor-status" data-card-status role="status" aria-live="polite">所有更改均已保存</p>
+    <button class="button quiet editor-preview-toggle" type="button" data-preview-toggle aria-controls="card-preview" aria-pressed="false" hidden>预览</button>
     <a class="button quiet" href="<%= returnTo %>">取消</a>
     <button class="button primary" type="submit" form="card-edit-form" aria-label="保存">保存 <kbd aria-hidden="true"><%= typeof isMac !== 'undefined' && isMac ? '⌘S' : 'Ctrl+S' %></kbd></button>
   </div>

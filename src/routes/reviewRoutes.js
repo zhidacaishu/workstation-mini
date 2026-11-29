@@ -166,7 +166,7 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
     try {
       const front = String(req.body.front || '').trim();
       const back = String(req.body.back || '');
-      const deckFile = String(req.body.deckFile || 'inbox').trim().replace(/\.md$/i, '');
+      const deckFile = String(req.body.deckFile || 'inbox').trim();
       const source = String(req.body.source || '').trim();
       const type = CARD_TYPES.includes(req.body.type) ? req.body.type : DEFAULT_TYPE;
 

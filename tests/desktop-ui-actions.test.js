@@ -178,6 +178,20 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.waitForLoadState('load');
       assert.doesNotMatch(await card.innerText(), /逾期/);
     });
+    await check('勾选其他待办时保留快速添加的文字和日期', async () => {
+      for (const route of ['/', '/plan?view=list']) {
+        await visit(route);
+        const text = page.locator('[data-quick-add] [name="text"]');
+        const due = page.locator('[data-quick-add] input[type="date"]');
+        await text.fill('待继续输入');
+        if (await due.count()) await due.fill('2032-04-03');
+        await Promise.all([page.waitForNavigation(), page.locator('[data-task-toggle]').first().check()]);
+        assert.equal(await text.inputValue(), '待继续输入');
+        if (await due.count()) assert.equal(await due.inputValue(), '2032-04-03');
+        await text.fill('');
+        await Promise.all([page.waitForNavigation(), page.locator('#toast-region').getByText('撤销', { exact: true }).click()]);
+      }
+    });
     await check('计划改期、完成和重新打开写回 Markdown', async () => {
       await visit('/plan?view=list');
       const form = page.locator('[data-plan-task]');
@@ -535,7 +549,7 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.waitForURL(url => url.pathname.startsWith('/note/experiments/'));
       assert.equal(await page.locator('.note-title-row h1').innerText(), title);
       const savedPath = decodeURIComponent(new URL(page.url()).pathname.slice('/note/'.length));
-      assert.match(await fs.readFile(path.join(vault, 'notes', savedPath), 'utf8'), /title: 公式 \$\$ E=mc\^2 \$\$/);
+      assert.match(await fs.readFile(path.join(vault, 'notes', savedPath), 'utf8'), /title: "公式 \$\$ E=mc\^2 \$\$"/);
     });
     await check('卡片列表里改正面、暂停、恢复和删除，复习记录保留', async () => {
       const deckFile = path.join(vault, 'cards', 'sample.md');

@@ -76,23 +76,37 @@ test('本地恢复复制来源但不修改来源，并排除 DB 与临时文件'
   try {
     await fs.writeFile(path.join(ctx.source, 'workstation.db'), 'derived');
     await fs.writeFile(path.join(ctx.source, 'workstation.db-wal'), 'wal');
-    await fs.writeFile(path.join(ctx.source, 'orphan.tmp-1-abc'), 'temp');
+    await fs.writeFile(path.join(ctx.source, 'orphan.md.tmp-1-10000000-0000-4000-8000-000000000001'), 'temp');
     await fs.mkdir(path.join(ctx.source, 'attachments'), { recursive: true });
     await fs.mkdir(path.join(ctx.source, 'audio'), { recursive: true });
     const attachment = Buffer.from([0, 255, 1, 2, 3]);
     const audio = Buffer.from([82, 73, 70, 70, 4, 0, 0, 0]);
     await fs.writeFile(path.join(ctx.source, 'attachments', 'reference.bin'), attachment);
     await fs.writeFile(path.join(ctx.source, 'audio', 'recording.wav'), audio);
+    await fs.mkdir(path.join(ctx.source, 'notes', 'exp.tmp-final'));
+    await fs.writeFile(path.join(ctx.source, 'notes', 'exp.tmp-final', 'work.tmp-draft.md'), '# 数据');
     const before = crypto.createHash('sha256').update(await fs.readFile(path.join(ctx.source, 'notes', 'one.md'))).digest('hex');
 
+    const id = crypto.randomUUID();
+    const journal = path.join(ctx.source, 'notes/.workstation-local/pending-saves');
+    const displaced = path.join(ctx.source, 'notes', '.workstation-save-' + id, 'captured');
+    await fs.mkdir(journal, { recursive: true });
+    await fs.mkdir(path.dirname(displaced));
+    await fs.writeFile(displaced, '# 另一台设备中断的笔记');
+    await fs.writeFile(path.join(journal, id + '.json'), JSON.stringify({
+      path: 'interrupted.md', hash: '0'.repeat(64), pid: process.pid, host: 'another-device'
+    }));
     const ready = await prepareLocal(ctx);
     assert.equal(ready.phase, 'ready-to-activate');
     const candidate = path.join(ctx.destinationParent, `.workstation-recovery-${ready.sessionId}`, 'candidate');
+    assert.equal(await fs.readFile(path.join(candidate, 'notes/interrupted.md'), 'utf8'), '# 另一台设备中断的笔记');
+    await assert.rejects(fs.access(path.join(ctx.source, 'notes/interrupted.md')), { code: 'ENOENT' });
     assert.equal(await fs.readFile(path.join(candidate, 'notes', 'one.md'), 'utf8'), '# One\n');
+    assert.equal(await fs.readFile(path.join(candidate, 'notes', 'exp.tmp-final', 'work.tmp-draft.md'), 'utf8'), '# 数据');
     assert.deepEqual(await fs.readFile(path.join(candidate, 'attachments', 'reference.bin')), attachment);
     assert.deepEqual(await fs.readFile(path.join(candidate, 'audio', 'recording.wav')), audio);
     await assert.rejects(() => fs.access(path.join(candidate, 'workstation.db-wal')));
-    await assert.rejects(() => fs.access(path.join(candidate, 'orphan.tmp-1-abc')));
+    await assert.rejects(() => fs.access(path.join(candidate, 'orphan.md.tmp-1-10000000-0000-4000-8000-000000000001')));
     const after = crypto.createHash('sha256').update(await fs.readFile(path.join(ctx.source, 'notes', 'one.md'))).digest('hex');
     assert.equal(after, before);
   } finally {

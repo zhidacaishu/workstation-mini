@@ -67,7 +67,7 @@ function createItems({ db, notesDir }) {
         throw error;
       }
       const raw = patchFrontmatterField(note.raw, 'status', status);
-      const written = await writeNote(notesDir, notePath, { raw });
+      const written = await writeNote(notesDir, notePath, { raw }, { expectedHash });
       return { path: notePath, status, hash: written.hash };
     });
   }

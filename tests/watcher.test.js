@@ -28,7 +28,7 @@ const tick = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms));
 test('编辑器中间产物不触发重扫', () => {
   // 这些如果被当成「不认识的路径」，每保存一次就会白扫一次全量。
   for (const name of [
-    'note.md.tmp-1234-abcd',      // 本应用自己的原子写
+    'note.md.tmp-1234-10000000-0000-4000-8000-000000000001',      // 本应用自己的原子写
     '.goutputstream-xyz',          // GTK 编辑器
     'note.md~',                    // 备份文件
     '4913',                        // vim 的探测文件
@@ -42,7 +42,7 @@ test('编辑器中间产物不触发重扫', () => {
     assert.equal(isEditorNoise(name), true, `${name} 应被当作编辑器噪声`);
   }
 
-  for (const name of ['note.md', 'research/甲.md', '子目录']) {
+  for (const name of ['note.md', 'research/甲.md', '子目录', 'work.tmp-final.md', 'work.tmp-final/ok.md']) {
     assert.equal(isEditorNoise(name), false, `${name} 不该被当作噪声`);
   }
 });
@@ -63,7 +63,7 @@ test('多个事件合并成一批，.md 走增量路径', async () => {
   state.listener('change', 'research/甲.md');
   state.listener('change', 'research/甲.md');
   state.listener('rename', 'research/乙.md');
-  state.listener('change', 'note.md.tmp-9-9');
+  state.listener('change', 'note.md.tmp-9-10000000-0000-4000-8000-000000000001');
 
   await tick();
   assert.equal(batches.length, 1, '去抖窗口内的事件应合并成一批');

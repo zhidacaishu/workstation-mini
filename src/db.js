@@ -27,7 +27,8 @@ const Database = require('better-sqlite3');
 // v13：旧索引缺少仅用 CR 换行的公式块之后的双链。
 // v14：notes 增加整数主键 id，notes_fts 的 rowid 与它对应。按 path 删全文索引行
 //      要扫整张 FTS 表（path 列不建索引），全量重建随笔记数平方增长。
-const SCHEMA_VERSION = 14;
+// v15：从旧项目的属性原文恢复带前导零的数字标题。
+const SCHEMA_VERSION = 15;
 
 const SCHEMA = `
   -- 每篇笔记一行。body_raw / title_raw 是原文缓存，供 LIKE 兜底和渲染使用；

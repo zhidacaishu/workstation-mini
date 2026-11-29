@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 
+const { isVaultTemporary } = require('./atomic');
 const { toPosix } = require('./paths');
 
 const DEBOUNCE_MS = 300;
@@ -13,8 +14,7 @@ const FALLBACK_POLL_MS = 30_000;
  * 这些必须挡在最前面：它们既不是笔记，也不代表目录变动。放过去的话，
  * 每保存一次就会被判成「不认识的路径」而触发一次全量重扫。
  *
- * 其中 `.tmp-` 是本应用自己原子写入时留下的（writeNote 先写 `x.md.tmp-<pid>-<uuid>`
- * 再 rename），vim 用 `4913` 和 `~`，各种编辑器还会用 `.swp` / `.swx`。
+ * 忽略应用原子写入的临时文件，以及 vim 等编辑器留下的交换文件。
  */
 function isEditorNoise(name) {
   const segments = name.split('/');
@@ -25,7 +25,7 @@ function isEditorNoise(name) {
     || base.startsWith('.')
     || base.endsWith('~')
     || base === '4913'
-    || /\.tmp-/.test(base)
+    || isVaultTemporary(base)
     || /\.(swp|swx|swo)$/i.test(base);
 }
 

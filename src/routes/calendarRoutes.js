@@ -184,7 +184,7 @@ function createCalendarRoutes({ config, db, indexer, now = () => new Date(), rev
         const content = existing
           ? { raw: prefix + separator + bodyText }
           : { data: { title: date + ' 月历备注' }, body: text };
-        const written = await writeNote(config.notesDir, notePath, content, { exclusive: !existing });
+        const written = await writeNote(config.notesDir, notePath, content, { exclusive: !existing, expectedHash: existing?.hash });
         return written.hash;
       });
       await indexer.scan({ paths: [notePath] });
@@ -236,7 +236,7 @@ function createCalendarRoutes({ config, db, indexer, now = () => new Date(), rev
         const addedLine = nextBody.split(LINE_BREAK).length - 1;
         if (!extractTasks(nextBody).some(task => task.line === addedLine)) nextBody = line + eol + eol + body;
         const separator = prefix && !/[\r\n\uFEFF]$/.test(prefix) ? eol : '';
-        await writeNote(config.notesDir, notePath, { raw: prefix + separator + nextBody });
+        await writeNote(config.notesDir, notePath, { raw: prefix + separator + nextBody }, { expectedHash: existing.hash });
       });
       await indexer.scan({ paths: [notePath] });
       if ((req.get('accept') || '').includes('application/json')) {

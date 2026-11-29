@@ -484,3 +484,18 @@ test('挪到新建的卡组文件时沿用原卡组的类型', async t => {
   assert.match(moved, /## serendipity/);
   assert.match(moved, /type: en-word/);
 });
+
+test('按表单原值编辑嵌套卡组或双扩展名，只改答案时留在原文件', async t => {
+  const { app, vaultDir } = await setup(t);
+  await fs.mkdir(path.join(vaultDir, 'cards/cards'), { recursive: true });
+  for (const name of ['cards/biology', 'article.md']) {
+    const file = 'cards/' + name + '.md';
+    await fs.writeFile(path.join(vaultDir, file), '---\ndeck: 科研\n---\n## ' + name + ' 问题\n\n答案\n');
+    const card = (await loadAllCards(vaultDir)).find(c => c.path === file);
+    await request(app).post('/cards/update').type('form').send({
+      id: card.id, deckFile: card.deckFile, back: '新答案', expectedHash: (await readNote(vaultDir, file)).hash
+    }).expect(302);
+    const saved = (await loadAllCards(vaultDir)).find(c => c.id === card.id);
+    assert.deepEqual([saved.path, saved.deck, saved.back], [file, '科研', '新答案']);
+  }
+});

@@ -423,8 +423,14 @@ function normalizeDeckFile(deckFile) {
  * 多出一个只差大小写的文件，同步到另外两台机器时互相覆盖。
  */
 async function resolveDeckPath(vaultDir, deckFile) {
+  const files = await listCardFiles(vaultDir);
+  const typed = String(deckFile ?? '').trim().replaceAll('\\', '/');
+  // 编辑表单传相对于 cards/ 的文件名。优先匹配它，再兼容手填的完整路径。
+  const selected = files.find(file => deckFileOf(file) === typed)
+    || files.find(file => deckFileOf(file).toLowerCase() === typed.toLowerCase());
+  if (selected) return selected;
   const wanted = `${CARDS_DIR}/${normalizeDeckFile(deckFile)}.md`;
-  const existing = (await listCardFiles(vaultDir)).find(file => file.toLowerCase() === wanted.toLowerCase());
+  const existing = files.find(file => file.toLowerCase() === wanted.toLowerCase());
   return existing || wanted;
 }
 
@@ -591,7 +597,7 @@ async function protectPeerIds(vaultDir, state, replacements) {
   for (const { file, raw, hash } of changed) {
     await enqueueFile(vaultDir, file, async () => {
       if ((await readNote(vaultDir, file)).hash !== hash) throw httpFailure(409, '关联卡组已更改，请刷新后重试。');
-      await writeNote(vaultDir, file, { raw });
+      await writeNote(vaultDir, file, { raw }, { expectedHash: hash });
     });
   }
 }
@@ -666,7 +672,7 @@ async function appendCardLocked(vaultDir, {
     const raw = existing
       ? appendCardLines(existing.raw, lines)
       : stringifyFrontmatter(`\n${lines.join('\n')}\n`, { deck: deckFileOf(relative), type: resolvedType });
-    await writeNote(vaultDir, relative, { raw }, { exclusive: !existing });
+    await writeNote(vaultDir, relative, { raw }, { exclusive: !existing, expectedHash: existing?.hash });
     return { path: relative, front: trimmedFront, changed: true };
   });
 }
@@ -725,7 +731,7 @@ async function updateCardLocked(vaultDir, { id, expectedHash = '', front, back, 
         : replaceCard(note.raw, index, renderCardLines({ front: nextFront, back: nextBack, meta, heading, directives: block.directives }));
       const raw = preserveIds(source, edited, sourceTaken, keepIds);
       await protectPeerIds(vaultDir, state, new Map([[source, raw]]));
-      const written = await writeNote(vaultDir, source, { raw });
+      const written = await writeNote(vaultDir, source, { raw }, { expectedHash: note.hash });
       return { id: card.id, path: source, hash: written.hash };
     }
 
@@ -746,7 +752,7 @@ async function updateCardLocked(vaultDir, { id, expectedHash = '', front, back, 
       : stringifyFrontmatter(`\n${lines.join('\n')}\n`, { deck: deckFileOf(target), type: deckTypeOf(note.raw) });
     const targetRaw = preserveIds(target, combined, targetTaken, [...before, card]);
     await protectPeerIds(vaultDir, state, new Map([[source, sourceRaw], [target, targetRaw]]));
-    await writeNote(vaultDir, target, { raw: targetRaw }, { exclusive: !existing });
+    await writeNote(vaultDir, target, { raw: targetRaw }, { exclusive: !existing, expectedHash: existing?.hash });
 
     // 目标写好以后重新读一遍源文件再删：不拿挪动前读到的旧内容覆盖回去。
     const reread = await readNote(vaultDir, source);
@@ -754,7 +760,7 @@ async function updateCardLocked(vaultDir, { id, expectedHash = '', front, back, 
       throw httpFailure(409, '卡片已复制到新卡组，但原卡组在这期间被修改，原来那张没有删除，请检查后手动删掉。');
     }
     // 挪走以后这个 id 归目标文件所有：源文件里同正面的卡不能再把它算回来。
-    const written = await writeNote(vaultDir, source, { raw: sourceRaw });
+    const written = await writeNote(vaultDir, source, { raw: sourceRaw }, { expectedHash: note.hash });
     return { id: meta.id, path: target, hash: written.hash };
   });
 }
@@ -778,7 +784,7 @@ async function deleteCardLocked(vaultDir, { id, expectedHash = '' }) {
     const raw = preserveIds(source, replaceCard(note.raw, index, null), taken, remaining);
     await protectPeerIds(vaultDir, state, new Map([[source, raw]]));
     // 删卡前的整份卡组单独记成 card：60 天内全留，更早的每天留最早一份（见 history.js）。
-    const written = await writeNote(vaultDir, source, { raw }, { versionReason: 'card' });
+    const written = await writeNote(vaultDir, source, { raw }, { versionReason: 'card', expectedHash: note.hash });
     return { path: source, hash: written.hash };
   });
 }
@@ -821,7 +827,7 @@ async function restoreDeck(vaultDir, file, snapshot, expectedHash) {
     raw = preserveIds(file, raw, taken, expected);
     await protectPeerIds(vaultDir, state, new Map([[file, raw]]));
     try {
-      await writeNote(vaultDir, file, { raw }, { exclusive: version === 'missing' });
+      await writeNote(vaultDir, file, { raw }, { exclusive: version === 'missing', expectedHash: version });
     } catch (error) {
       if (error.code === 'EEXIST') throw httpFailure(409, '同名卡组已创建，请刷新预览后再恢复。');
       throw error;

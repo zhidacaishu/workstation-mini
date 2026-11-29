@@ -159,8 +159,8 @@ function renderSyncStatusCopy() {
     syncStatusDetail.textContent = '本地编辑和索引不受影响。';
     abortGitButton.hidden = true;
   } else {
-    syncStatusTitle.textContent = 'Git 同步就绪';
-    syncStatusDetail.textContent = syncStatus.lastResult?.ok === true ? '上次操作已完成。' : '本地编辑和索引不受影响。';
+    syncStatusTitle.textContent = syncStatus.lastResult?.skipped ? '上次同步已跳过' : 'Git 同步就绪';
+    syncStatusDetail.textContent = syncStatus.lastResult?.skipped || (syncStatus.lastResult?.ok === true ? '上次操作已完成。' : '本地编辑和索引不受影响。');
     abortGitButton.hidden = true;
   }
 }

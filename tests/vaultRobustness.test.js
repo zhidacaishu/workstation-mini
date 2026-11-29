@@ -472,3 +472,150 @@ test('历史版本落盘失败时保存接口保留旧笔记，恢复存储后�
   const [version] = await history.listRecords(env.notesDir, file);
   assert.equal((await history.getRecord(env.notesDir, version.id)).raw, '旧稿');
 });
+
+test('保存期间外部改写或落盘失败时保留当前文件，同版本能在修复磁盘后重试', async t => {
+  const env = makeVault();
+  const { app, db } = makeApp(env);
+  t.after(() => { db.close(); env.cleanup(); });
+  const fsp = require('node:fs/promises');
+  const absolute = path.join(env.notesDir, 'inbox/a.md');
+  const initial = await writeNote(env.notesDir, 'inbox/a.md', { raw: '旧稿' });
+  const save = hash => request(app).post('/save').set(JSON_ACCEPT).type('form')
+    .send({ path: 'inbox/a.md', expectedHash: hash, body: '应用修改' });
+  const open = fsp.open;
+  for (const fault of ['EIO', 'external']) {
+    const mock = t.mock.method(fsp, 'open', async (file, ...args) => {
+      const handle = await open(file, ...args);
+      if (path.basename(file).startsWith('.workstation-write-') && args[0] === 'wx') {
+        if (fault === 'EIO') handle.sync = async () => { throw Object.assign(new Error('落盘失败'), { code: 'EIO' }); };
+        else await fsp.writeFile(absolute, '外部修改');
+      }
+      return handle;
+    });
+    await save(initial.hash).expect(fault === 'EIO' ? 500 : 409);
+    assert.equal(await fsp.readFile(absolute, 'utf8'), fault === 'EIO' ? '旧稿' : '外部修改');
+    mock.mock.restore();
+  }
+  await save((await readNote(env.notesDir, 'inbox/a.md')).hash).expect(200);
+});
+
+test('保存长文件名并保留已有 POSIX 权限', async t => {
+  const env = makeVault();
+  t.after(() => env.cleanup());
+  const name = 'm'.repeat(224) + '.md';
+  const file = path.join(env.notesDir, name);
+  await fs.promises.writeFile(file, '旧稿', { mode: 0o600 });
+  const saved = await writeNote(env.notesDir, name, { raw: '新稿' });
+  assert.equal((await readNote(env.notesDir, name)).hash, saved.hash);
+  if (process.platform !== 'win32') assert.equal((await fs.promises.stat(file)).mode & 0o777, 0o600);
+});
+
+test('旧模板的数字标题保留拼写，引用的 YAML 数值仍能读取', () => {
+  assert.equal(parseNote('project.md', '---\ntitle: 00123\n---\n').title, '00123');
+  assert.equal(parseNote('project.md', '---\nid: &id 123\ntitle: *id\n---\n').title, '123');
+});
+
+test('外部编辑器恰在最终校验后原子换入另一 inode 时，返回冲突并归档实际被换出的版本', async t => {
+  const env = makeVault();
+  const { app, db } = makeApp(env);
+  t.after(() => { db.close(); env.cleanup(); });
+  const file = 'inbox/race.md';
+  const target = path.join(env.notesDir, file);
+  const other = path.join(env.notesDir, 'external');
+  const initial = await writeNote(env.notesDir, file, { raw: '旧稿' });
+  fs.writeFileSync(other, '最后一刻的外部版本', { mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(target, 0o644);
+  const fsp = require('node:fs/promises');
+  const open = fsp.open;
+  let swapped = false;
+  t.mock.method(fsp, 'open', async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name === target && !swapped && fs.readdirSync(path.dirname(target)).some(entry => entry.startsWith('.workstation-save-'))) {
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        if (!swapped) { fs.renameSync(other, target); swapped = true; }
+      };
+    }
+    return handle;
+  });
+  const res = await request(app).post('/save').set(JSON_ACCEPT).type('form')
+    .send({ path: file, expectedHash: initial.hash, body: '应用版本' }).expect(409);
+  assert.equal(swapped, true);
+  assert.match(res.body.message, /历史与草稿/);
+  assert.equal(fs.readFileSync(target, 'utf8'), '应用版本');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  const records = await history.listRecords(env.notesDir, file);
+  const actual = await history.getRecord(env.notesDir, records.find(r => r.reason === 'conflict').id);
+  assert.equal(actual.raw, '最后一刻的外部版本');
+});
+
+test('不支持原子交换时，捕获旧文件后出现的新文件不被覆盖', async t => {
+  const env = makeVault();
+  t.after(env.cleanup);
+  const file = 'inbox/no-exchange.md';
+  await writeNote(env.notesDir, file, { raw: '原件' });
+  const target = path.join(env.notesDir, file);
+  const staged = path.join(env.notesDir, 'staged');
+  fs.writeFileSync(staged, '应用内容');
+  const fsp = require('node:fs/promises');
+  const rename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    if (from === target && path.basename(to) === 'captured') {
+      fs.writeFileSync(from, '捕获的外部版本');
+      await rename(from, to);
+      fs.writeFileSync(target, '另一个外部版本');
+    } else await rename(from, to);
+  });
+  const { publishNote } = require('../src/vault/publish-note');
+  await assert.rejects(publishNote(env.notesDir, file, staged, await readNote(env.notesDir, file), async () => false),
+    err => err.status === 409);
+  assert.equal(fs.readFileSync(target, 'utf8'), '另一个外部版本');
+  const [record] = await history.listRecords(env.notesDir, file);
+  assert.equal((await history.getRecord(env.notesDir, record.id)).raw, '捕获的外部版本');
+});
+
+test('无覆盖安装中断后，下次启动找回原件并清理登记', async t => {
+  const env = makeVault();
+  t.after(env.cleanup);
+  const { recoverInterruptedSaves } = require('../src/vault/publish-note');
+  const id = require('node:crypto').randomUUID();
+  const file = 'inbox/interrupted.md';
+  const journal = path.join(env.notesDir, '.workstation-local/pending-saves');
+  const dir = path.join(env.notesDir, 'inbox', '.workstation-save-' + id);
+  fs.mkdirSync(journal, { recursive: true });
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'captured'), '外部内容');
+  fs.writeFileSync(path.join(journal, id + '.json'), JSON.stringify({ path: file, hash: '0'.repeat(64), host: os.hostname(), pid: 0 }));
+  await recoverInterruptedSaves(env.notesDir);
+  assert.equal(fs.readFileSync(path.join(env.notesDir, file), 'utf8'), '外部内容');
+  assert.deepEqual(fs.readdirSync(journal), []);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('没有硬链接时采用独占改名发布，安装能力检查失败则保留原件', async t => {
+  const env = makeVault();
+  t.after(env.cleanup);
+  const fsp = require('node:fs/promises');
+  const { publishNote } = require('../src/vault/publish-note');
+  const file = 'inbox/no-link.md';
+  const target = path.join(env.notesDir, file);
+  await writeNote(env.notesDir, file, { raw: '原稿' });
+  const previous = await readNote(env.notesDir, file);
+  const staged = path.join(env.notesDir, 'stage');
+  fs.writeFileSync(staged, '新稿');
+  let code = 'EIO';
+  t.mock.method(fsp, 'link', async () => { throw Object.assign(new Error(code), { code }); });
+  t.mock.method(fsp, 'copyFile', async () => { assert.fail('不能向正式文件复制未提交的半截内容'); });
+  await assert.rejects(publishNote(env.notesDir, file, staged, previous, async () => false), { code: 'EIO' });
+  assert.equal(fs.readFileSync(target, 'utf8'), '原稿');
+  code = 'ENOTSUP';
+  const save = publishNote(env.notesDir, file, staged, previous, async () => false);
+  if (require('../src/recovery/rename-exclusive').isHelperAvailable()) {
+    await save;
+    assert.equal(fs.readFileSync(target, 'utf8'), '新稿');
+  } else {
+    await assert.rejects(save, /无法安全地独占移动/);
+    assert.equal(fs.readFileSync(target, 'utf8'), '原稿');
+  }
+});

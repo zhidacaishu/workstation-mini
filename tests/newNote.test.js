@@ -44,6 +44,8 @@ test('新建笔记默认进收件箱，路径按标题生成；指定路径和�
   assert.match(project, /title: &#34;对比学习: 消融&#34;\nstatus: planned/);
   assert.match(project, /data-folder="experiments"/);
 
+  const numeric = (await request(app).get('/new?folder=experiments&title=00123').expect(200)).text;
+  assert.match(numeric, /title: &#34;00123&#34;/);
   const fromLink = (await request(app).get('/new?path=Transformer').expect(200)).text;
   assert.match(fromLink, /name="path" value="Transformer\.md"/);
   assert.match(fromLink, /name="autoPath" value="0"/);
@@ -130,7 +132,7 @@ test('研究项目的标题写进 frontmatter 的 title 字段；文件名去掉
 
 test('研究项目标题中的替换符按字面写入，其他字段与正文不变', async () => {
   const initial = '---\ntitle: 旧标题\nstatus: planned\n---\n\n原正文\n';
-  for (const title of ['公式 $$ E=mc^2 $$', '匹配 $& 与 $1', "前缀 $` 后缀 $'", '引用: $$ 与 $&']) {
+  for (const title of ['00123', 'true', 'null', '0xFF', '公式 $$ E=mc^2 $$', '匹配 $& 与 $1', "前缀 $` 后缀 $'", '引用: $$ 与 $&']) {
     const ui = await loadNewNote(initial, 'experiments');
     ui.title.value = title;
     ui.title.fire('input');

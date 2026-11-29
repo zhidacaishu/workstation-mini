@@ -73,7 +73,7 @@ function createNoteRoutes({ config, db, indexer, search, getIndexStatus }) {
     // 研究项目也是普通笔记，只是 frontmatter 里带状态字段。预先填好字段骨架，
     // 免得每次去翻格式；用户可以删掉不需要的行。
     const isProject = (notePath || `${folder}/`).startsWith('experiments/');
-    const yamlTitle = title && /[:#\[\]{}&*!|>'"%@`,]|^[\s-?]|\s$/.test(title) ? JSON.stringify(title) : title;
+    const yamlTitle = title ? JSON.stringify(title) : '';
     const rawReturn = String(req.query.returnTo || '');
     const cancelHref = /^\/(?:$|search|plan|board\/experiment|decks|cards|history|health|guide)(?:[/?#]|$)/.test(rawReturn)
       ? rawReturn
@@ -212,7 +212,7 @@ function createNoteRoutes({ config, db, indexer, search, getIndexStatus }) {
         if (existing.hash !== expectedHash) {
           throw httpError(409, '笔记已在别处修改，不能直接覆盖。');
         }
-        return writeNote(config.notesDir, notePath, { raw: body });
+        return writeNote(config.notesDir, notePath, { raw: body }, { expectedHash });
       });
       // 从草稿恢复的内容保存好了，那份草稿就用掉了；不删的话编辑页会一直提示「有草稿」。
       const sequence = Number(req.body.recoveredSequence);

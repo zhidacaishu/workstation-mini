@@ -360,8 +360,11 @@ test('编辑器、快速添加、复习撤销在真实窗口里可用', { timeou
     });
 
     await check('卡片正面预览渲染 Markdown 和公式，宽窄窗口均不溢出', async () => {
+      await page.evaluate(() => { document.cookie = 'editor_preview=0; Path=/; SameSite=Strict'; });
       await page.locator('#review-edit').click();
       await page.waitForSelector('#card-front');
+      assert.equal(await page.locator('#card-preview').isVisible(), false);
+      await page.locator('[data-preview-toggle]').click();
       await page.locator('#card-front').fill('**稳定条件** $x<1$');
       await page.waitForSelector('.card-preview-front strong');
       await page.waitForSelector('.card-preview-front .katex');

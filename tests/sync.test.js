@@ -29,6 +29,9 @@ test('vault 不是 git 仓库时，同步降级为空操作而不是报错', asy
     const sync = createSync({ vaultDir: dir, logger: quietLogger });
     assert.equal(await sync.isRepo(), false);
 
+    const cycle = await sync.cycle('立即同步');
+    assert.equal(cycle.skipped, 'vault 不是 git 仓库');
+    assert.equal(sync.getStatus().lastResult.skipped, cycle.skipped);
     const pulled = await sync.pull();
     assert.equal(pulled.ok, true);
     assert.ok(pulled.skipped, '应报告跳过原因');
@@ -205,7 +208,7 @@ test('注释和近似文件名不能冒充有效忽略规则', async () => {
     assert.equal(content.match(/^workstation\.db$/gm)?.length, 1);
     assert.equal(content.match(/^workstation\.db-shm$/gm)?.length, 1);
     assert.equal(content.match(/^workstation\.db-wal$/gm)?.length, 1);
-    assert.equal(content.match(/^\*\.tmp-\*$/gm)?.length, 1);
+    assert.doesNotMatch(content, /^\*\.tmp-\*$/m);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -221,7 +224,7 @@ test('已有 .gitignore 但没忽略索引库时，补上规则而不是覆盖�
     const content = fsSync.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.match(content, /我自己的规则/, '原有规则必须保留');
     assert.match(content, /workstation\.db/);
-    assert.match(content, /\*\.tmp-\*/);
+    assert.match(content, /^\.workstation-write-/m);
 
     // 再跑一次应识别为已忽略，不重复追加。
     assert.deepEqual(await sync.ensureGitignore(), { ok: true, unchanged: true });
@@ -241,7 +244,7 @@ test('已有索引忽略规则时只补原子写临时文件规则', async () =>
 
     const content = fsSync.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.equal(content.match(/^workstation\.db$/gm)?.length, 1, '不应重复追加已有数据库规则');
-    assert.match(content, /\*\.tmp-\*/);
+    assert.match(content, /^\.workstation-write-/m);
     assert.deepEqual(await sync.ensureGitignore(), { ok: true, unchanged: true });
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -1309,4 +1312,42 @@ test('复习同步接受 Git 显式配置的 HEAD 推送规则，且只更新已
   assert.equal(result.pushed, true);
   assert.equal(git(remote, 'rev-parse', 'main'), git(dir, 'rev-parse', 'HEAD'));
   assert.equal(git(remote, 'tag', '--list'), '');
+});
+
+test('升级应用生成的临时规则，保留实际笔记、目录和用户自定义规则', async t => {
+  const dir = await makeRepo();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '.gitignore');
+  await fs.writeFile(file, '# 原子写入中断后可能残留的临时文件\r\n*.tmp-*\r\n*.bak\r\n');
+  const sync = createSync({ vaultDir: dir, logger: quietLogger });
+  await sync.ensureGitignore();
+  const uuid = '10000000-0000-4000-8000-000000000001';
+  const temp = '.workstation-write-' + uuid + '.tmp';
+  const old = 'old.md.tmp-123-' + uuid;
+  for (const name of [temp, old, 'keep.tmp-final.md', 'sample.tmp-abcdefgh-ijkl-4mno-8pqr-stuvwxyzABCD', 'mine.bak']) await fs.writeFile(path.join(dir, name), 'data');
+  await fs.mkdir(path.join(dir, 'work.tmp-results'));
+  await fs.writeFile(path.join(dir, 'work.tmp-results/a.md'), 'data');
+  const visible = git(dir, 'ls-files', '--others', '--exclude-standard');
+  assert.ok(visible.includes('sample.tmp-abcdefgh-ijkl-4mno-8pqr-stuvwxyzABCD'));
+  assert.match(visible, /keep\.tmp-final\.md/);
+  assert.match(visible, /work\.tmp-results\/a.md/);
+  for (const hidden of [temp, old, 'mine.bak']) assert.equal(visible.includes(hidden), false);
+  assert.deepEqual(await sync.ensureGitignore(), { ok: true, unchanged: true });
+  const mixed = '# 用户注释\n' + await fs.readFile(file, 'utf8');
+  await fs.writeFile(file, mixed);
+  assert.deepEqual(await sync.ensureGitignore(), { ok: true, unchanged: true });
+  assert.equal(await fs.readFile(file, 'utf8'), mixed);
+  await fs.appendFile(file, '\r\n# 我自己写的规则\r\n*.tmp-*\r\n');
+  await sync.ensureGitignore();
+  assert.match(await fs.readFile(file, 'utf8'), /^\*\.tmp-\*\r?$/m);
+});
+
+test('无远端时立即同步说明跳过远端，保留成功的本地提交', async t => {
+  const dir = await makeRepo();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, 'note.md'), '# local');
+  const result = await createSync({ vaultDir: dir, logger: quietLogger }).cycle('本机提交');
+  assert.equal(result.skipped, '没有配置远端');
+  assert.equal(result.pushed.committed, true);
+  assert.equal(result.pushed.pushed, false);
 });

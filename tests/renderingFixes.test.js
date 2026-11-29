@@ -23,7 +23,7 @@ async function setup() {
   const indexer = createIndexer({ db, vaultDir: config.notesDir });
   const app = createApp(config, { db, indexer, search: createSearch(db) });
   return {
-    app, config, notesDir: config.notesDir,
+    app, config, indexer, notesDir: config.notesDir,
     async cleanup() {
       db.close();
       await fs.rm(vaultDir, { recursive: true, force: true });
@@ -166,5 +166,22 @@ test('月历备注以空行开头时，编辑框里不少第一行', async () =>
     await fs.writeFile(path.join(ctx.notesDir, 'calendar/2026-03-17.md'), '\n\n第三行的备注\n');
     const page = await request(ctx.app).get('/plan').query({ view: 'calendar', date: '2026-03-17' }).expect(200);
     assert.match(parsedText(page.text, 'textarea', 'id="calendar-note"'), /^\n\n第三行的备注/);
+  } finally { await ctx.cleanup(); }
+});
+
+test('阅读页区分同名双链、确切路径和未创建的目标', async () => {
+  const ctx = await setup();
+  try {
+    for (const name of ['a', 'b']) {
+      await fs.mkdir(path.join(ctx.notesDir, name));
+      await fs.writeFile(path.join(ctx.notesDir, name, 'method.md'), '# 方法');
+    }
+    await fs.writeFile(path.join(ctx.notesDir, 'links.md'), '[[method|重名]] [[a/method]] [[missing]]');
+    await ctx.indexer.scan({ kind: 'initial' });
+    const page = (await request(ctx.app).get('/note/links.md').expect(200)).text;
+    assert.match(page, /重名/);
+    assert.doesNotMatch(page, /href="\/new\?path=method"/);
+    assert.match(page, /href="\/note\/a\/method.md"/);
+    assert.match(page, /href="\/new\?path=missing"/);
   } finally { await ctx.cleanup(); }
 });

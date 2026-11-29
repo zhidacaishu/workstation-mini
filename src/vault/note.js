@@ -13,8 +13,9 @@ const {
   sectionOf,
   basename
 } = require('./paths');
-const { replaceFile } = require('./atomic');
+const { temporarySibling } = require('./atomic');
 const { saveVersion } = require('./history');
+const { publishNote } = require('./publish-note');
 
 const NOTE_EXTENSION = '.md';
 
@@ -353,8 +354,15 @@ function timestampTitleLiteral(value, source) {
   }
 }
 
+// 旧项目模板曾直接写入未加引号的数字，00123 的显示名应保留原有拼写。
+function numericTitleLiteral(value, source) {
+  if (typeof value !== 'number' || !source) return '';
+  const literal = /^title[ \t]*:[ \t]*([-+.0-9][\w+.:_-]*)[ \t]*(?:#.*)?$/m.exec(source)?.[1];
+  return literal && Object.is(yaml.parse(literal), value) ? literal : '';
+}
+
 function resolveTitle(data, body, relativePath, frontmatterSource) {
-  const explicit = (timestampTitleLiteral(data?.title, frontmatterSource) || stringifyFrontmatterValue(data?.title)).trim();
+  const explicit = (timestampTitleLiteral(data?.title, frontmatterSource) || numericTitleLiteral(data?.title, frontmatterSource) || stringifyFrontmatterValue(data?.title)).trim();
   if (explicit) return explicit;
   const heading = firstHeading(body);
   if (heading) return heading;
@@ -410,10 +418,10 @@ async function readNote(vaultDir, relativePath, { tolerateInvalid = false } = {}
     const after = await fsp.lstat(absolute, { bigint: true });
     if (!sameEntry(before, identity) || !sameEntry(identity, after)) throw unsafeFileChanged();
     try {
-      return parseNote(relativePath, raw, stats);
+      return { ...parseNote(relativePath, raw, stats), mode: stats.mode & 0o777 };
     } catch (error) {
       if (!tolerateInvalid) throw error;
-      return { path: toPosix(relativePath), raw, hash: hashContent(raw), title: basename(relativePath), parseError: error.message };
+      return { path: toPosix(relativePath), raw, hash: hashContent(raw), title: basename(relativePath), mode: stats.mode & 0o777, parseError: error.message };
     }
   } finally {
     await handle.close();
@@ -421,11 +429,13 @@ async function readNote(vaultDir, relativePath, { tolerateInvalid = false } = {}
 }
 
 /** 写完先 fsync 再关：只靠 rename 的话，断电后可能留下一个改了名的空文件。 */
-async function writeDurably(file, content) {
-  const handle = await fsp.open(file, 'wx');
+async function writeDurably(file, content, mode) {
+  const handle = await fsp.open(file, 'wx', mode);
   try {
     await handle.writeFile(content, 'utf8');
-    await handle.sync().catch(() => {});
+    // open 的 mode 会受 umask 影响，替换已有文件时保留原有的读写权限。
+    if (mode !== undefined && process.platform !== 'win32') await handle.chmod(mode);
+    await handle.sync();
   } finally {
     await handle.close();
   }
@@ -457,7 +467,7 @@ async function createExclusive(temporary, absolute, content) {
  * 写笔记。先写临时文件再 rename，避免写到一半崩溃留下半截文件——
  * 正文是唯一真相，损坏一次就是真的丢数据。
  */
-async function writeNote(vaultDir, relativePath, { data = {}, body = '', raw } = {}, { exclusive = false, versionReason = 'save' } = {}) {
+async function writeNote(vaultDir, relativePath, { data = {}, body = '', raw } = {}, { exclusive = false, versionReason = 'save', expectedHash } = {}) {
   const absolute = await ensureSafeFilePath(vaultDir, relativePath, {
     allowMissing: true,
     createParents: true
@@ -476,20 +486,24 @@ async function writeNote(vaultDir, relativePath, { data = {}, body = '', raw } =
     error.status = 400;
     throw error;
   }
+  const conflict = () => Object.assign(new Error('笔记已在别处修改，不能直接覆盖。'), { status: 409 });
+  let previous;
   if (!exclusive) {
     try {
-      const previous = await readNote(vaultDir, relativePath, { tolerateInvalid: true });
-      if (previous.raw !== content) await saveVersion(vaultDir, relativePath, previous.raw, versionReason);
+      previous = await readNote(vaultDir, relativePath, { tolerateInvalid: true });
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (expectedHash !== undefined && previous?.hash !== expectedHash) throw conflict();
+    if (previous && previous.raw !== content) await saveVersion(vaultDir, relativePath, previous.raw, versionReason);
   }
-  const temporary = `${absolute}.tmp-${process.pid}-${crypto.randomUUID()}`;
+
+  const temporary = temporarySibling(absolute);
   try {
-    await writeDurably(temporary, content);
-    await ensureSafeFilePath(vaultDir, relativePath, { allowMissing: true });
-    if (exclusive) {
+    await writeDurably(temporary, content, previous?.mode);
+    if (!previous) {
+      await ensureSafeFilePath(vaultDir, relativePath, { allowMissing: true });
       await createExclusive(temporary, absolute, content);
     } else {
-      await replaceFile(temporary, absolute);
+      await publishNote(vaultDir, relativePath, temporary, previous);
     }
     await ensureSafeFilePath(vaultDir, relativePath);
 

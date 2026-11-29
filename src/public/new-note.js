@@ -22,10 +22,6 @@
     return text;
   }
 
-  function yamlScalar(value) {
-    return value && /[:#[\]{}&*!|>'"%@`,]|^[\s\-?]|\s$/.test(value) ? JSON.stringify(value) : value;
-  }
-
   function readTitle(text) {
     const frontmatter = text.match(FRONTMATTER);
     if (frontmatter) {
@@ -45,11 +41,11 @@
       let block;
       if (TITLE_FIELD.test(frontmatter[1])) {
         block = title
-          ? frontmatter[1].replace(TITLE_FIELD, () => `title: ${yamlScalar(title)}`)
+          ? frontmatter[1].replace(TITLE_FIELD, () => `title: ${JSON.stringify(title)}`)
           : frontmatter[1].replace(/^title:[ \t]*.*(?:\r?\n|$)/m, '');
       } else {
         if (!title) return text;
-        block = `title: ${yamlScalar(title)}\n${frontmatter[1]}`;
+        block = `title: ${JSON.stringify(title)}\n${frontmatter[1]}`;
       }
       const start = frontmatter.index + frontmatter[0].indexOf(frontmatter[1]);
       return text.slice(0, start) + block + text.slice(start + frontmatter[1].length);

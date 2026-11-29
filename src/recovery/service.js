@@ -5,6 +5,8 @@ const path = require('node:path');
 
 const { normalizeDeviceName } = require('../config');
 const { openDatabase } = require('../db');
+const { recoverInterruptedSaves } = require('../vault/publish-note');
+const { isVaultTemporary } = require('../vault/atomic');
 const { isSafeRelativePath } = require('../vault/paths');
 const { createIndexer } = require('../vault/indexer');
 const { createGitRecovery } = require('./git');
@@ -120,7 +122,7 @@ async function copyVault(source, target, { signal, onProgress } = {}) {
       const nextRelative = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) throw new Error(`备份包含符号链接，未复制：${nextRelative}`);
       if (!relative && EXCLUDED_ROOT_FILES.has(entry.name)) continue;
-      if (/\.tmp-/.test(entry.name)) continue;
+      if (entry.isFile() && isVaultTemporary(entry.name)) continue;
       const sourcePath = path.join(from, entry.name);
       const targetPath = path.join(to, entry.name);
       if (entry.isDirectory()) {
@@ -416,6 +418,11 @@ function createRecoveryService({
       emit({ phase: 'validating-vault' });
       await validateVaultRoot(owned.candidatePath, { scanSymlinks: sourceKind === 'git' });
 
+      if (sourceKind === 'local') {
+        // 独立副本已复制完毕，来源机器的进程号不能阻止在副本中找回原件。
+        await recoverInterruptedSaves(path.join(owned.candidatePath, 'notes'), console, { offlineCopy: true });
+        await recoverInterruptedSaves(owned.candidatePath, console, { cardsOnly: true, offlineCopy: true });
+      }
       stage = 'index';
       emit({ phase: 'building-index' });
       const indexStatus = await buildIndex(owned.candidatePath);

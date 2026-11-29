@@ -623,7 +623,7 @@
             renderEditorState('error', '草稿未确认保存，请保留此页面并复制内容备份后再处理冲突。');
             return;
           }
-          if (await window.workstationDialog.confirm('载入最新版本？', '这篇笔记已在别处修改。你写的内容已存为本机草稿，可在「历史与草稿」找回。', '载入最新版本', { danger: true })) {
+          if (await window.workstationDialog.confirm('载入最新版本？', error.message + ' 当前编辑内容已存为本机草稿，可在「历史与草稿」找回。', '载入最新版本', { danger: true })) {
             navigating = true;
             window.location.reload();
             return;

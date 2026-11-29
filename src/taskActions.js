@@ -53,7 +53,7 @@ async function updateTask(notesDir, { path, line, expectedHash, done, due }) {
     }
     parts[(line - 1) * 2] = target;
     const raw = note.raw.slice(0, note.raw.length - note.body.length) + parts.join('');
-    const result = await writeNote(notesDir, path, { raw });
+    const result = await writeNote(notesDir, path, { raw }, { expectedHash: note.hash });
     const undoToken = rememberUndo({ notesDir, path, line, afterHash: result.hash, originalLine });
     return { hash: result.hash, undoToken };
   });
@@ -86,7 +86,7 @@ async function undoTask(notesDir, { undoToken, expectedHash = '' }) {
     }
     parts[(entry.line - 1) * 2] = entry.originalLine;
     const raw = note.raw.slice(0, note.raw.length - note.body.length) + parts.join('');
-    const written = await writeNote(notesDir, entry.path, { raw });
+    const written = await writeNote(notesDir, entry.path, { raw }, { expectedHash: note.hash });
     undoEntries.delete(token);
     return { hash: written.hash, path: entry.path };
   });

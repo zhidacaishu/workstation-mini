@@ -1,5 +1,18 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+
+const UUID_SUFFIX = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
+const VAULT_TEMPORARY = new RegExp('^(?:\\.workstation-write-' + UUID_SUFFIX + '\\.tmp|.+\\.tmp-(?:[0-9]+-)?' + UUID_SUFFIX + ')$');
+
+function temporarySibling(file) {
+  return path.join(path.dirname(file), '.workstation-write-' + randomUUID() + '.tmp');
+}
+
+function isVaultTemporary(name) {
+  return VAULT_TEMPORARY.test(name);
+}
 
 // Windows 上 rename 会被瞬时占用打断：杀毒软件、索引服务、编辑器都可能
 // 在目标文件上短暂持有句柄。这几个错误码是「再试一下就好」，不是真失败。
@@ -12,13 +25,18 @@ const RENAME_RETRY_TIMEOUT_MS = 2000;
  * 笔记正文和二进制附件都靠它落盘 —— 先写临时文件再整体换过去，
  * 写到一半崩溃只会留下临时文件，不会留下半截的真文件。
  */
-async function replaceFile(source, target) {
+async function replaceFile(source, target, beforeRename) {
+  return retryRename(() => fsp.rename(source, target), beforeRename);
+}
+
+async function retryRename(operation, beforeRename) {
   const deadline = Date.now() + RENAME_RETRY_TIMEOUT_MS;
   let delay = 25;
 
   for (;;) {
+    if (beforeRename) await beforeRename();
     try {
-      await fsp.rename(source, target);
+      await operation();
       return;
     } catch (error) {
       if (!TRANSIENT_RENAME_ERRORS.has(error.code) || Date.now() >= deadline) throw error;
@@ -92,6 +110,9 @@ function appendLinesSync(filePath, lines) {
 }
 
 module.exports = {
+  retryRename,
+  temporarySibling,
+  isVaultTemporary,
   replaceFile,
   replaceFileSync,
   appendLinesSync,

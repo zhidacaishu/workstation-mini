@@ -105,6 +105,7 @@ function buildResolver(notePaths, titles = null) {
     return byFullPath.get(normalized) || byBasename.get(normalized) || '';
   }
   // 可选：给出「路径 → 标题」时，渲染层可以把没写别名的双链显示成标题。
+  resolve.isAmbiguous = target => ambiguousBasenames.has(stripExtension(target)) && !byFullPath.has(stripExtension(target));
   resolve.titleOf = notePath => (titles && titles.get(notePath)) || '';
   return resolve;
 }
@@ -136,6 +137,10 @@ function renderWikilinks(markdown, resolve, escapeHtml) {
     const resolved = resolve(target);
     const fragment = wikilinkFragment(parts.heading);
     const anchor = fragment ? `#${encodeURIComponent(fragment)}` : '';
+    if (!resolved && resolve.isAmbiguous?.(target)) {
+      replacements.push({ start: match.index, end: match.index + match[0].length, html: escapeHtml(display) });
+      continue;
+    }
     const html = resolved
       ? `<a class="wikilink" href="/note/${encodePath(resolved)}${anchor}">${escapeHtml(display)}</a>`
       : `<a class="wikilink wikilink-missing" href="/new?path=${encodeURIComponent(target)}">${escapeHtml(display)}</a>`;

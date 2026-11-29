@@ -268,8 +268,10 @@ test('写入是原子的，不留下临时文件', async () => {
 test('Windows 文件锁短暂持续时继续重试替换', async () => {
   const vault = await makeVault();
   const rename = fs.rename;
+  await fs.writeFile(path.join(vault, 'a.md'), '旧内容');
   let attempts = 0;
   fs.rename = async (...args) => {
+    if (args[1] !== path.join(vault, 'a.md')) return rename(...args);
     attempts += 1;
     if (attempts <= 4) {
       const error = new Error('文件正被占用');
@@ -280,7 +282,9 @@ test('Windows 文件锁短暂持续时继续重试替换', async () => {
   };
 
   try {
-    await note.writeNote(vault, 'a.md', { body: '内容' });
+    const staged = path.join(vault, 'staged');
+    await fs.writeFile(staged, '内容\n');
+    await require('../src/vault/atomic').replaceFile(staged, path.join(vault, 'a.md'));
     assert.equal(attempts, 5);
     assert.equal(await fs.readFile(path.join(vault, 'a.md'), 'utf8'), '内容\n');
   } finally {

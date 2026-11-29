@@ -393,8 +393,8 @@ function replaceWikilinks(markdown, resolve, notePath = '', { linkMissing = true
     const href = resolved
       ? `/note/${encodePath(resolved)}${fragment ? `#${encodeURIComponent(fragment)}` : ''}`
       : `/new?path=${encodeURIComponent(target)}`;
-    if (!resolved && !linkMissing) {
-      // 只读模式不能新建笔记：待建的双链只显示文字，不给一个点了就 403 的链接。
+    if (!resolved && (!linkMissing || resolve.isAmbiguous?.(target))) {
+      // 只读或有多篇同名时只显示文字，不能引导创建同名笔记。
       replacements.push({ start, end: match.index + match[0].length, text: label });
       continue;
     }

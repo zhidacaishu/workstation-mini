@@ -4,6 +4,7 @@ const http = require('node:http');
 const { createApp } = require('./app');
 const { openDatabase } = require('./db');
 const { createIndexer } = require('./vault/indexer');
+const { recoverInterruptedSaves } = require('./vault/publish-note');
 const { createWatcher } = require('./vault/watcher');
 const { createSearch } = require('./search');
 const { createSync } = require('./sync');
@@ -124,6 +125,10 @@ async function startRuntime(config, { logger = console, watcherOptions = {}, gui
     await Promise.all([config.vaultDir, config.notesDir, config.reviewsDir, config.attachmentsDir]
       .map(directory => fs.mkdir(directory, { recursive: true })));
 
+    if (!config.readOnly) {
+      await recoverInterruptedSaves(config.notesDir, logger);
+      await recoverInterruptedSaves(config.vaultDir, logger, { cardsOnly: true });
+    }
     sync = createSync({
       vaultDir: config.vaultDir,
       logger,

@@ -102,6 +102,16 @@
 
   // ---------- 今日页与计划页 ----------
 
+  // 刷新需要重新载入行号、版本和列表。尚未提交的输入随当前历史项带过这一次刷新。
+  const quickAdd = document.querySelector?.('[data-quick-add]');
+  const draft = window.history?.state?.quickTaskDraft;
+  if (quickAdd && draft) {
+    quickAdd.elements.text.value = draft.text;
+    quickAdd.elements.due.value = draft.due;
+    const { quickTaskDraft, ...rest } = window.history.state;
+    window.history.replaceState(rest, '');
+  }
+
   let lastTaskToastClose = null;
   let taskOpSeq = 0;
 
@@ -272,6 +282,11 @@
         window.workstationUI.flash?.({ kind: 'task-undo', message: undoMessage, ...undoData });
       }
       plan?.saved(form);
+      if (quickAdd && (quickAdd.elements.text.value || quickAdd.elements.due.value !== quickAdd.elements.due.defaultValue)) {
+        window.history.replaceState({ ...window.history.state, quickTaskDraft: {
+          text: quickAdd.elements.text.value, due: quickAdd.elements.due.value
+        } }, '');
+      }
       window.location.reload();
     } catch (error) {
       const toggle = form.querySelector('[data-task-toggle]');

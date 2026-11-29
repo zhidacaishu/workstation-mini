@@ -18,6 +18,12 @@ const run = promisify(execFile);
 // 这里是**单一来源** —— 新建 .gitignore 和给已有 .gitignore 打补丁都从它生成，
 // 以前两处各写一份，结果是已存在 .gitignore 的 vault 永远补不上 .DS_Store 和
 // Thumbs.db，两条路径给出的结果不一样。
+const TEMP_COMMENT = '# 原子写入中断后可能残留的临时文件';
+const hex = '[0-9a-f]';
+const legacyUuid = [hex.repeat(8), hex.repeat(4), '4' + hex.repeat(3), '[89ab]' + hex.repeat(3), hex.repeat(12)].join('-');
+const legacyPidPattern = '*.[mM][dD].tmp-[0-9]*-' + legacyUuid;
+const nonPidPattern = '!*.[mM][dD].tmp-[0-9]*[!0-9]*-' + legacyUuid;
+const temporaryPatterns = ['.workstation-write-' + legacyUuid + '.tmp', '*.tmp-' + legacyUuid, legacyPidPattern];
 const BASE_IGNORE_RULES = [
   { probe: '.workstation-local/', text: '# 本机笔记版本和草稿，不参与同步\n.workstation-local/\n' },
   {
@@ -27,7 +33,12 @@ const BASE_IGNORE_RULES = [
   { probe: 'workstation.db-shm', text: 'workstation.db-shm\n' },
   { probe: 'workstation.db-wal', text: 'workstation.db-wal\n' },
   { probe: 'workstation.db-corrupt', text: '# 运行中发现索引库损坏时留下的标记，下次启动据此重建\nworkstation.db-corrupt\n' },
-  { probe: '*.tmp-*', text: '# 原子写入中断后可能残留的临时文件\n*.tmp-*\n' },
+  { probe: '.workstation-save-' + legacyUuid + '/', text: '# 正在保存的本机版本副本\n.workstation-save-' + legacyUuid + '/\n' },
+  ...temporaryPatterns.flatMap(pattern => [
+    { probe: pattern, text: TEMP_COMMENT + '\n' + pattern + '\n' },
+    { probe: '!' + pattern + '/', text: '!' + pattern + '/\n' }
+  ]),
+  { probe: nonPidPattern, text: nonPidPattern + '\n' },
   { probe: '.DS_Store', text: '# 双系统开发，两边的文件管理器都会往目录里塞东西\n.DS_Store\n' },
   { probe: 'Thumbs.db', text: 'Thumbs.db\n' }
 ];
@@ -403,13 +414,15 @@ function createSync({
         await writeVaultText('.gitignore', renderGitignore(BASE_IGNORE_RULES), 0o666);
         return finish({ ok: true, created: true });
       }
-      const rules = new Set(existing.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')));
+      // 只迁移应用带说明写入的旧规则，保留用户自行设置的同名规则。
+      const migrated = existing.replace(/^# 原子写入中断后可能残留的临时文件\r?\n\*\.tmp-\*(?:\r?\n|$)/gm, '');
+      const rules = new Set(migrated.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')));
       const missing = BASE_IGNORE_RULES.filter(patch => !rules.has(patch.probe));
-      const mediaUpdated = removeLegacyMediaIgnores(existing);
+      const mediaUpdated = removeLegacyMediaIgnores(migrated);
 
-      if (missing.length === 0 && mediaUpdated === null) return finish({ ok: true, unchanged: true });
+      if (missing.length === 0 && mediaUpdated === null && existing === migrated) return finish({ ok: true, unchanged: true });
 
-      let next = mediaUpdated === null ? existing : mediaUpdated;
+      let next = mediaUpdated === null ? migrated : mediaUpdated;
       if (missing.length > 0) {
         const newline = next.includes('\r\n') ? '\r\n' : '\n';
         const lead = next && !next.endsWith('\n') ? newline : '';
@@ -964,8 +977,10 @@ function createSync({
       });
     }
     const pushed = await commitAndPushOnce(message, options);
+    const skipped = pushed.skipped || (pushed.ok && !pushed.pushed && pulled.skipped);
     return finish({
       ok: pushed.ok !== false,
+      ...(skipped ? { skipped } : {}),
       ...(pushed.ok === false ? { error: pushed.error || 'Git 提交或推送失败。' } : {}),
       pulled,
       pushed,
