@@ -225,9 +225,7 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.getByRole('link', { name: '笔记', exact: true }).click();
       assert.equal(await first.locator('[name="due"]').inputValue(), '2031-05-06');
       await first.locator('[data-task-save]').click();
-      await page.waitForFunction(() => document.querySelector('[name="due"][value="2031-05-06"]') && !document.querySelector('[aria-busy="true"][data-task-form]'));
-      // 新DOM已出现时defer脚本未必执行完，下一次编辑要等本次重载完成。
-      await page.waitForLoadState('load');
+      await page.locator('[data-plan-task].is-enhanced:not([aria-busy="true"]) [name="due"][value="2031-05-06"]').waitFor();
       await page.route('**/tasks/update', route => route.fulfill({
         status: 409, contentType: 'application/json', body: JSON.stringify({ message: '模拟版本冲突' })
       }));
@@ -256,15 +254,13 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
         assert.equal(await second.locator('[name="due"]').isDisabled(), true, '请求期间禁止产生另一项改期输入');
         assert.equal(requests, 1, '另一任务保存期间不并发提交');
         release();
-        await page.waitForFunction(() => document.querySelector('[name="due"][value="2032-06-07"]') && !document.querySelector('[aria-busy="true"][data-task-form]'));
-        await page.waitForLoadState('load');
+        await page.locator('[data-plan-task].is-enhanced:not([aria-busy="true"]) [name="due"][value="2032-06-07"]').waitFor();
       } finally {
         release();
         await page.unroute('**/tasks/update');
       }
       await second.locator('[name="done"]').check();
-      await page.waitForFunction(() => document.querySelectorAll('[data-plan-task]').length === 1);
-      await page.waitForLoadState('load');
+      await page.waitForFunction(() => document.querySelectorAll('[data-plan-task]').length === 1 && document.querySelector('[data-plan-task].is-enhanced'));
       assert.equal(await first.locator('[name="due"]').inputValue(), '2032-06-07');
     });
     await check('月历原位选日，快速切换、读取失败和历史导航保留一致的日期与备注', async () => {
@@ -421,7 +417,11 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
       assert.equal(await form.getByLabel('正面').inputValue(), '什么是间隔重复？');
       await form.getByLabel('卡组文件').fill('memory');
-      await form.getByRole('button', { name: '保存', exact: true }).click();
+      const [save] = await Promise.all([
+        page.waitForRequest(request => new URL(request.url()).pathname === '/cards/add' && request.method() === 'POST'),
+        form.getByRole('button', { name: '保存', exact: true }).click()
+      ]);
+      assert.equal(save.postDataJSON().deckFile, 'memory');
       await page.getByRole('link', { name: 'memory', exact: true }).waitFor();
       assert.match(await fs.readFile(deckPath, 'utf8'), /## 什么是间隔重复？\s+在逐渐延长的间隔中回忆答案。/);
       await visit('/review?deck=memory');
@@ -494,6 +494,7 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
         return JSON.parse(decodeURIComponent(doc.getElementById('reviewer')?.dataset.queue || '%5B%5D'));
       });
       assert.ok(expectedQueue.some(card => card.front.includes('新增卡片')), '新增卡片仍在待复习队列');
+      assert.equal(expectedQueue.length, 1, '完成该轮前应只剩划词创建的卡片：' + expectedQueue.map(card => card.id).join(', '));
       try {
         await Promise.all([
           page.waitForURL(url => url.pathname === '/review' && !url.searchParams.has('deck')),

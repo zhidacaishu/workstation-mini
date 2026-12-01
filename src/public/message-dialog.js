@@ -37,7 +37,8 @@
     const answer = new Promise(resolve => dialog.addEventListener('close', () => {
       const choice = dialog.returnValue;
       dialog.remove();
-      if (previousFocus && previousFocus !== document.body && previousFocus.isConnected) {
+      // close 事件延后派发；用户可能已经点中了另一个输入框。
+      if (document.activeElement === document.body && previousFocus !== document.body && previousFocus?.isConnected) {
         previousFocus.focus({ preventScroll: true });
       }
       resolve(choice === '' ? cancelId : Number(choice));

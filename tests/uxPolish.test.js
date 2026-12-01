@@ -35,7 +35,7 @@ async function setupApp(t, { readOnly = false, isMac = false, syncEnabled = fals
   return { app, config, db, indexer, vaultDir };
 }
 
-test('危险确认弹窗为破坏性按钮标记 is-danger，且默认焦点留在取消上', async () => {
+test('危险确认默认聚焦取消，关闭后保留用户已切换的输入框', async () => {
   const appended = [];
   const makeNode = tag => {
     const classes = new Set();
@@ -54,7 +54,7 @@ test('危险确认弹窗为破坏性按钮标记 is-danger，且默认焦点留�
       append(...nodes) { this.children.push(...nodes); },
       addEventListener(type, fn) { listeners.set(type, fn); },
       showModal() { this.open = true; },
-      close(val) { this.returnValue = val; listeners.get('close')?.(); },
+      close(val) { this.returnValue = val; queueMicrotask(() => listeners.get('close')?.()); },
       remove() {}
     };
   };
@@ -69,6 +69,8 @@ test('危险确认弹窗为破坏性按钮标记 is-danger，且默认焦点留�
   const script = await fs.readFile(path.join(__dirname, '..', 'src', 'public', 'message-dialog.js'), 'utf8');
   vm.runInNewContext(script, { document, window, Promise, WeakMap, Number, String });
 
+  const original = { isConnected: true, focus() { document.activeElement = this; } };
+  document.activeElement = original;
   const pending = window.workstationDialog.confirm('删除笔记？', '删除前会保存版本。', '删除笔记', { danger: true });
   const dialog = appended[0];
   const buttons = dialog.children[1].children;
@@ -81,7 +83,17 @@ test('危险确认弹窗为破坏性按钮标记 is-danger，且默认焦点留�
   assert.equal(buttons[1].classList.contains('is-danger'), true);
   assert.equal(buttons[1].classList.contains('is-primary'), false);
   dialog.close('0');
+  const nextField = {};
+  document.activeElement = nextField;
   assert.equal(await pending, false);
+  assert.equal(document.activeElement, nextField);
+
+  document.activeElement = original;
+  const again = window.workstationDialog.confirm('确认？', '', '确定');
+  appended[1].close('1');
+  document.activeElement = body;
+  assert.equal(await again, true);
+  assert.equal(document.activeElement, original);
 });
 
 test('新建研究项目与恢复已删笔记的取消链接回到合理来源页', async t => {

@@ -5,4 +5,4 @@
 - 从 0.4.2 升级还包括 360 px 窄窗导航、待办改期撤销、Windows 关机或注销时保护未保存编辑，以及 Git 冲突选边前的备份。
 - 日常开发可直接用 Node.js 运行核心回归，按文件选择测试。只有明确选择桌面交互测试才会打开应用窗口。
 
-Windows x64 安装包为 `workstation-mini-0.6.0-setup.exe`，Apple Silicon macOS 安装包为 `workstation-mini-0.6.0-mac-arm64.dmg`。下载后可用 `SHA256SUMS.txt` 核对文件。
+此标签的 Windows 桌面测试未通过。安装包随 0.6.1 发布。
