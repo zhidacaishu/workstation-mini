@@ -80,6 +80,7 @@ test('界面导览、上手清单与上手指南：首次显示、进度、跳�
     await page.keyboard.press('ArrowLeft');
     await page.waitForFunction(progressIs, '1 / 6');
     await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(progressIs, '2 / 6');
     await page.keyboard.press('ArrowRight');
     await page.waitForFunction(progressIs, '3 / 6');
     assert.match(await page.locator('#guide-title').textContent(), /研究项目与计划/);

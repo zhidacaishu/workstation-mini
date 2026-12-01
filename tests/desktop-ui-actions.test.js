@@ -185,7 +185,8 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
         const due = page.locator('[data-quick-add] input[type="date"]');
         await text.fill('待继续输入');
         if (await due.count()) await due.fill('2032-04-03');
-        await Promise.all([page.waitForNavigation(), page.locator('[data-task-toggle]').first().check()]);
+        // 写入草稿的 replaceState 也会触发导航通知；等新文档的 defer 脚本恢复字段。
+        await Promise.all([page.waitForEvent('domcontentloaded'), page.locator('[data-task-toggle]').first().check()]);
         assert.equal(await text.inputValue(), '待继续输入');
         if (await due.count()) assert.equal(await due.inputValue(), '2032-04-03');
         await text.fill('');
