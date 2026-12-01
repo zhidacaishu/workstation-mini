@@ -453,13 +453,23 @@ test('正文目录切换、键盘导航、章节跳转与滚动高亮在真实�
         // Mac点击章节后可能仍把焦点留在标签上；未消费的PageUp也要释放章节锁。
         await toc.focus();
         await page.evaluate(() => {
+          const start = scrollY;
           window.outlinePageUpEnded = false;
-          window.addEventListener('scrollend', () => { window.outlinePageUpEnded = true; }, { once: true });
+          function afterPageUp(event) {
+            if (event.target !== document || scrollY >= start) return;
+            window.removeEventListener('scrollend', afterPageUp);
+            window.outlinePageUpEnded = true;
+          }
+          window.addEventListener('scrollend', afterPageUp);
         });
         await page.keyboard.press('PageUp');
         await page.waitForFunction(() => window.outlinePageUpEnded, null, { timeout: 5000 });
         // 等键盘滚动结束后再做独立的程序滚动，避免两个滚动动作互相覆盖。
-        await page.evaluate(id => document.getElementById(id).scrollIntoView({ block: 'start', behavior: 'instant' }), secondId);
+        await page.evaluate(id => {
+          // 即便上次目录点击的 hashchange 在用户翻页后才送达，也不能重新锁定旧章节。
+          window.dispatchEvent(new HashChangeEvent('hashchange', { newURL: location.href }));
+          document.getElementById(id).scrollIntoView({ block: 'start', behavior: 'instant' });
+        }, secondId);
         await page.waitForFunction(id => Math.abs(document.getElementById(id).getBoundingClientRect().top - 24) <= 1
           && document.querySelector('.note-outline-link[aria-current="location"]')?.dataset.outlineTarget === id, secondId);
       }

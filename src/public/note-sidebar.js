@@ -88,6 +88,7 @@
 
   let current;
   let navigationTarget;
+  let handledHash;
   function activate(entry) {
     if (!entry || entry === current) return;
     current?.link.removeAttribute('aria-current');
@@ -122,10 +123,21 @@
     navigationTarget = current || entries[0];
     activate(navigationTarget);
   }
-  document.querySelector('.note-navigation-jump')?.addEventListener('click', keepReadingPosition);
+  function onFragmentClick(link, select) {
+    link?.addEventListener('click', event => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      handledHash = link.hash;
+      select();
+    });
+  }
+  onFragmentClick(document.querySelector('.note-navigation-jump'), keepReadingPosition);
   function selectFragment() {
+    const hash = window.location.hash;
+    // 目录点击已同步选中该章节。后到的 hashchange 或 load 仍需尊重其间的手动翻页。
+    if (hash === handledHash) { scheduleUpdate(); return; }
+    handledHash = hash;
     let target;
-    try { target = document.getElementById(decodeURIComponent(window.location.hash.slice(1))); } catch {}
+    try { target = document.getElementById(decodeURIComponent(hash.slice(1))); } catch {}
     if (target === sidebar) { keepReadingPosition(); return; }
     // 兼容已有双链的 H 标题别名和 L 行号锚点。
     if (target?.classList.contains('heading-anchor')) target = target.nextElementSibling;
@@ -137,7 +149,7 @@
   function releaseNavigation(event) {
     if (!sidebar.contains(event.target)) navigationTarget = undefined;
   }
-  entries.forEach(entry => entry.link.addEventListener('click', () => {
+  entries.forEach(entry => onFragmentClick(entry.link, () => {
     navigationTarget = entry;
     activate(entry);
   }));

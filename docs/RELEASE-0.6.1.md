@@ -6,4 +6,4 @@
 - 从 0.4.2 升级还包括 360 px 窄窗导航、待办改期撤销、未保存编辑保护，以及 Git 冲突选边前的备份。
 - 开发时运行 `npm test` 即可无窗口验证核心功能；核心与桌面测试都支持按文件运行。
 
-Windows x64 使用 `workstation-mini-0.6.1-setup.exe`，Apple Silicon macOS 使用 `workstation-mini-0.6.1-mac-arm64.dmg`。可用随附的 `SHA256SUMS.txt` 核对下载文件。
+此标签的 macOS 桌面测试发现了目录滚动问题。安装包随 0.6.2 发布。
