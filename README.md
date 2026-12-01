@@ -111,8 +111,10 @@ npm run dev
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | Run the core regression suite (storage, indexing, Git sync, and vault recovery) |
+| `npm test` | Run the core regression suite in Node.js without opening the application |
+| `npm test -- tests/review.test.js` | Run the specified core test file. You can pass several paths together |
 | `npm run test:desktop` | Run Electron desktop interaction tests against temporary vaults |
+| `npm run test:desktop -- tests/desktop-math.test.js` | Open the application for the specified desktop test file only |
 | `npm run desktop:build` | Build the Windows x64 NSIS installer |
 | `npm run desktop:build:mac` | Build the Apple Silicon macOS disk image (`.dmg`) |
 | `npm run verify-mac-package` | Verify architecture, native binaries, bundled resources, and signatures for the packaged macOS app |

@@ -64,10 +64,14 @@ test('Darwin helper 构建固定架构、输出位置且不经过 shell', async 
     const expected = path.join(root, 'build', 'native', 'darwin-arm64', 'rename-exclusive');
     assert.equal(result.output, expected);
     assert.equal(calls[0].program, process.env.CC || 'cc');
+    const staged = calls[0].args.at(-1);
+    assert.notEqual(staged, expected);
     assert.deepEqual(calls[0].args, [
       '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-arch', 'arm64',
-      path.join(root, 'build', 'rename-exclusive.c'), '-o', expected
+      path.join(root, 'build', 'rename-exclusive.c'), '-o', staged
     ]);
+    assert.equal(await fs.readFile(expected, 'utf8'), 'helper');
+    assert.deepEqual(await fs.readdir(path.dirname(expected)), ['rename-exclusive']);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

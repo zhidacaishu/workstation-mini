@@ -195,15 +195,17 @@ Mini 版不提供自动更新，升级时从发布页手动下载新版安装即
 ```bash
 npm ci
 npm run dev          # 启动 Electron 开发窗口（与 npm start 等价）
-npm test             # 运行核心回归测试（含资料库恢复与激活验证）
+npm test             # 使用系统 Node.js 运行核心回归，全程无应用窗口
+npm test -- tests/review.test.js tests/reviewHttp.test.js  # 只测这两个文件
 npm run test:desktop # 使用临时资料库运行真实桌面交互测试
+npm run test:desktop -- tests/desktop-math.test.js  # 只打开公式用例需要的窗口
 ```
 
-`better-sqlite3` 自带 N-API 预编译文件，安装依赖时无需 Python 或 Visual Studio 构建工具；请务必使用上述脚本运行测试，而不要直接通过系统 Node.js 执行依赖 SQLite 的测试文件。
+`better-sqlite3` 自带 N-API 预编译文件，可直接在系统 Node.js 下使用。上述测试命令会准备资料库恢复所需的原生工具，并为 HTTP 测试配置回环连接。
 
 ### 测试覆盖与运行约定
 
-- **测试职责划分**：纯逻辑与配置检查统一由 `npm test` 执行；`npm run test:desktop` 仅运行真实桌面窗口用例，按文件串行执行以避免原生窗口争抢焦点。
+- `npm test` 自动收集核心测试。新增真实窗口测试使用 `tests/desktop-ui-*.test.js` 命名，由 `npm run test:desktop` 按文件串行执行。两个命令都可以指定文件，并用 `--test-name-pattern` 筛选用例。
 - **桌面交互与几何回归**：桌面测试使用临时资料库覆盖设置/恢复入口、草稿跨重启恢复、待办更新、已删除笔记恢复、卡片管理与复习中编辑/暂停、阅读页勾选待办、按标题新建笔记以及主题切换时的未保存编辑保护，不触碰真实资料库。布局回归覆盖 360 px 窄窗主导航和长卡组名，并在明暗主题下检查 900 / 1100 / 1440 px 窗口中的长卡组、历史长路径与操作按钮；主页面额外验证 900 / 1440 / 1920 / 2560 px 下的全宽边距、历史预览分栏及编辑与复习区的剩余高度；设置窗口自 760 px、恢复窗口自 900 px 起检查底栏对齐、末位控件可达性、长错误信息换行及恢复残留提示按钮高度。
 - **验收产出约定**：布局断言常规执行，成功用例的验收截图仅在配置 `WORKSTATION_VISUAL_OUTPUT` 环境变量时输出；失败截图自动保留并在日志中打印路径。本地 UI 验收截图、测试日志与临时资料库应置于系统临时目录或仓库 `tmp/` 下，不提交至版本库。
 
@@ -211,7 +213,7 @@ npm run test:desktop # 使用临时资料库运行真实桌面交互测试
 
 - **CI 流程**：推送至 `main` 或提交 PR 时，CI 自动运行 Linux 核心回归测试；需要验证桌面平台时，可在 GitHub Actions 手动运行 CI 并勾选对应平台。
 - **本地打包**：Windows 使用 `npm run desktop:build`（NSIS 安装器），macOS 使用 `npm run desktop:build:mac`（Apple Silicon，ad-hoc 签名）。应用主体按白名单仅打包 `electron/`、`src/`、应用元数据及运行依赖，运行时图标另行随包分发；本地 `tmp/`、`dist/`、测试脚本与旧安装包不打入应用主体，且仅携带当前平台的 SQLite 预编译文件。
-- **发布与安全加固**：Mini 不支持自动更新，打包配置中 `publish` 为空，不会生成更新清单。推送与包版本一致的 `v*` 标签后，Release 工作流会执行回归测试、构建 Windows x64 与 macOS arm64 安装包并运行打包态验证，再发布至 GitHub Releases（Windows 安装包未配置代码签名，macOS 为 ad-hoc 签名且未经 Apple 公证）。打包后的应用通过 Electron fuses 禁用了 `ELECTRON_RUN_AS_NODE` 与 `NODE_OPTIONS`，仅从 `asar` 加载应用代码，因此不可作为通用 Node 运行时执行脚本；开发与测试使用 `node_modules` 中未加固的 Electron。
+- **发布与安全加固**：Mini 不支持自动更新，打包配置中 `publish` 为空，不会生成更新清单。推送与包版本一致的 `v*` 标签后，Release 工作流会执行回归测试、构建 Windows x64 与 macOS arm64 安装包并运行打包态验证，再发布至 GitHub Releases（Windows 安装包未配置代码签名，macOS 为 ad-hoc 签名且未经 Apple 公证）。打包后的应用通过 Electron fuses 禁用了 `ELECTRON_RUN_AS_NODE` 与 `NODE_OPTIONS`，仅从 `asar` 加载应用代码，因此不可作为通用 Node 运行时执行脚本；开发窗口和真实桌面测试使用 `node_modules` 中的 Electron。
 
 ---
 

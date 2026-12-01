@@ -49,11 +49,18 @@ async function buildNativeHelper({
   const outputDir = path.join(projectDir, 'build', 'native', `${platform}-${arch}`);
   const output = path.join(outputDir, 'rename-exclusive');
   await fsp.mkdir(outputDir, { recursive: true });
-  const args = platform === 'darwin'
-    ? ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-arch', arch, source, '-o', output]
-    : ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', source, '-o', output];
-  await runner(process.env.CC || 'cc', args);
-  await fsp.chmod(output, 0o755);
+  // 多条测试命令可能同时编译，同时已有测试正在调用上一次的 helper。
+  const staging = await fsp.mkdtemp(path.join(outputDir, '.build-'));
+  const binary = path.join(staging, 'rename-exclusive');
+  try {
+    const args = ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror'];
+    if (platform === 'darwin') args.push('-arch', arch);
+    await runner(process.env.CC || 'cc', [...args, source, '-o', binary]);
+    await fsp.chmod(binary, 0o755);
+    await fsp.rename(binary, output);
+  } finally {
+    await fsp.rm(staging, { recursive: true, force: true });
+  }
   return { skipped: false, output };
 }
 

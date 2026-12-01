@@ -174,16 +174,15 @@ test('两张同正面的卡删掉第一张：第二张的 id 被固定，复习�
   assert.match(await read(vaultDir, 'd.md'), /## X\n<!-- workstation:card:v1 \{"id":"d\/X-2","legacy":"d\/X-2"\} -->/);
 });
 
-test('两个方向相反的挪卡组同时进行不会死锁', async t => {
+test('两个方向相反的挪卡组同时进行不会死锁', { timeout: 5000 }, async t => {
   const { vaultDir, hash } = await vaultWithReviews(t);
   await appendCard(vaultDir, { deckFile: 'a', front: '甲', back: '1' });
   await appendCard(vaultDir, { deckFile: 'b', front: '乙', back: '2' });
   const [hashA, hashB] = [await hash('a.md'), await hash('b.md')];
-  const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('死锁')), 5000));
-  const results = await Promise.race([Promise.allSettled([
+  const results = await Promise.allSettled([
     updateCard(vaultDir, { id: 'a/甲', deckFile: 'b', expectedHash: hashA }),
     updateCard(vaultDir, { id: 'b/乙', deckFile: 'a', expectedHash: hashB })
-  ]), timeout]);
+  ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length >= 1, true);
   await appendCard(vaultDir, { deckFile: 'a', front: '丙', back: '3' });
   const fronts = (await loadAllCards(vaultDir)).map(card => card.front).sort();

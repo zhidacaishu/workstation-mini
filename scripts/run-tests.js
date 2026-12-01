@@ -1,96 +1,67 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { parseArgs } = require('node:util');
+
+const root = path.resolve(__dirname, '..');
+const testsDir = path.join(root, 'tests');
+
+// 新的真实窗口测试统一命名为 desktop-ui-*.test.js。另有三个早期用例沿用原名。
+function opensDesktopWindow(file) {
+  return file.startsWith('desktop-ui-') || [
+    'desktop-guide.test.js', 'desktop-math.test.js', 'desktop-local-history-smoke.test.js'
+  ].includes(file);
+}
+
+const args = process.argv.slice(2);
+const options = { desktop: { type: 'boolean' } };
+// Node 各版本的带值选项不同。只在传了 Node 开关时读取当前运行时的选项及别名。
+if (args.some(arg => arg.startsWith('-') && arg !== '--desktop' && arg !== '--')) {
+  const help = execFileSync(process.execPath, ['--help'], { encoding: 'utf8' });
+  for (const [, names] of help.matchAll(/^  ((?:--?[\w-]+, )*--[\w-]+)=\.\.\./gm)) {
+    const aliases = names.split(', ');
+    const short = aliases.find(alias => /^-\w$/.test(alias))?.slice(1);
+    for (const alias of aliases.filter(alias => alias.startsWith('--'))) {
+      options[alias.slice(2)] = short ? { type: 'string', short } : { type: 'string' };
+    }
+  }
+}
+const { values, positionals, tokens } = parseArgs({
+  args, options, strict: false, tokens: true
+});
+if (tokens.some(token => token.name === 'desktop' && token.value !== undefined)) {
+  console.error('[test] --desktop 是开关，不能带值。');
+  process.exit(1);
+}
+const desktopOnly = values.desktop === true;
+const suite = fs.readdirSync(testsDir, { withFileTypes: true })
+  .filter(entry => entry.isFile() && entry.name.endsWith('.test.js') && opensDesktopWindow(entry.name) === desktopOnly)
+  .map(entry => path.join('tests', entry.name))
+  .sort();
+if (!suite.length) throw new Error('没有找到' + (desktopOnly ? '桌面' : '核心') + '测试文件。');
+const selected = new Set();
+for (const file of positionals) {
+  const relative = path.relative(root, path.resolve(root, file));
+  const matches = suite.includes(relative) ? [relative] : suite.filter(name => path.matchesGlob(name, relative));
+  if (!matches.length) {
+    console.error(`[test] ${file} 不在${desktopOnly ? '桌面' : '核心'}测试集中。请检查文件路径和测试命令。`);
+    process.exit(1);
+  }
+  for (const match of matches) selected.add(match);
+}
+const testFiles = positionals.length ? [...selected] : suite;
+const omitted = new Set(tokens.filter(token => token.kind !== 'option' || token.name === 'desktop').map(token => token.index));
+const forwarded = args.filter((_, index) => !omitted.has(index));
 
 // 本地缺少编译器时允许继续；依赖原子恢复 helper 的用例会自行跳过。
 if (process.platform === 'darwin' || process.platform === 'linux') {
   const helper = spawnSync(process.execPath, [path.join(__dirname, 'build-native-helper.js'), '--optional'], {
-    cwd: path.join(__dirname, '..'),
+    cwd: root,
     stdio: 'inherit'
   });
   if (helper.error) throw helper.error;
   if (helper.status !== 0) process.exit(helper.status ?? 1);
 }
-
-const electronPath = require('electron');
-const argumentsFromCli = process.argv.slice(2);
-const desktopOnly = argumentsFromCli.includes('--desktop');
-const forwarded = argumentsFromCli.filter(argument => argument !== '--desktop');
-const miniCoreTests = [
-  'guide.test.js',
-  'onboarding.test.js',
-  'maintenance.test.js',
-  'cardManagement.test.js',
-  'newNote.test.js',
-  'taskToggleClient.test.js',
-  'taskRules.test.js',
-  'math.test.js',
-  'appClient.test.js',
-  'motionClient.test.js',
-  'calendarHttp.test.js',
-  'planHttp.test.js',
-  'planClient.test.js',
-  'paletteClient.test.js',
-  'config.test.js',
-  'dates.test.js',
-  'desktop-config.test.js',
-  'desktop-test-utils.test.js',
-  'desktop-build-config.test.js',
-  'desktop-trusted-sender.test.js',
-  'desktop-platform-policy.test.js',
-  'desktop-quit-coordinator.test.js',
-  'desktop-resource-links.test.js',
-  'desktop-vault-resolution.test.js',
-  'draftsClient.test.js',
-  'indexer.test.js',
-  'libraryHttp.test.js',
-  'health.test.js',
-  'featureBoundary.test.js',
-  'noteQueue.test.js',
-  'reliabilityFeatures.test.js',
-  'recovery.test.js',
-  'recoveryClient.test.js',
-  'recoveryActivation.test.js',
-  'review.test.js',
-  'reviewClient.test.js',
-  'selectionCardClient.test.js',
-  'reviewForecast.test.js',
-  'items.test.js',
-  'itemHttp.test.js',
-  'reviewHttp.test.js',
-  'segment.test.js',
-  'settingsClient.test.js',
-  'server.test.js',
-  'sync.test.js',
-  'syncConflictSafety.test.js',
-  'syncConflictResolve.test.js',
-  'vaultRobustness.test.js',
-  'uiRedesign.test.js',
-  'uiRound5.test.js',
-  'vault.test.js',
-  'watcher.test.js',
-  // 以前不在清单里，CI 从没跑过（单独跑都能通过）。
-  'ci-workflow.test.js',
-  'recovery-exclusive-rename.test.js',
-  'recovery-git.test.js',
-  'recovery-journal.test.js',
-  'testNetwork.test.js',
-  'renderingFixes.test.js',
-  'editorSuggestClient.test.js',
-  'uxPolish.test.js'
-];
-// 原生窗口共享桌面焦点，按文件串行执行；纯逻辑/配置测试只在核心集跑一次。
-const desktopTests = [
-  'desktop-guide.test.js',
-  'desktop-math.test.js',
-  'desktop-local-history-smoke.test.js',
-  'desktop-ui-layout.test.js',
-  'desktop-ui-details.test.js',
-  'desktop-ui-actions.test.js',
-  'desktop-ui-editing.test.js'
-];
-const testFiles = (desktopOnly ? desktopTests : miniCoreTests)
-  .map(name => path.join('tests', name));
 
 function findExecutable(name) {
   for (const directory of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
@@ -129,16 +100,15 @@ function virtualDisplayWrapper() {
   return [xvfbRun, '-a'];
 }
 
-const electronArguments = ['--require', path.join(__dirname, 'http-test-transport.cjs'), '--test', ...(desktopOnly ? ['--test-concurrency=1'] : []), ...forwarded, ...testFiles];
-const wrapper = virtualDisplayWrapper();
+const nodeArguments = ['--require', path.join(__dirname, 'http-test-transport.cjs'), '--test', ...(desktopOnly ? ['--test-concurrency=1'] : []), ...forwarded, ...testFiles];
+const wrapper = desktopOnly && virtualDisplayWrapper();
 const [command, commandArguments] = wrapper
-  ? [wrapper[0], [...wrapper.slice(1), electronPath, ...electronArguments]]
-  : [electronPath, electronArguments];
+  ? [wrapper[0], [...wrapper.slice(1), process.execPath, ...nodeArguments]]
+  : [process.execPath, nodeArguments];
 
 const result = spawnSync(command, commandArguments, {
-  cwd: path.join(__dirname, '..'),
-  stdio: 'inherit',
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+  cwd: root,
+  stdio: 'inherit'
 });
 
 if (result.error) throw result.error;

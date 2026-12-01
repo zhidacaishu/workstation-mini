@@ -140,14 +140,15 @@ test('笔记阅读宽度随窗口增长，保持边距与右侧操作对齐', { 
     await page.waitForSelector('.workspace-sidebar');
     await waitForApi(page, '/api/index-status', status => status.phase === 'ready');
     const origin = new URL(page.url()).origin;
-    for (const colorScheme of ['light', 'dark']) {
-      await page.emulateMedia({ colorScheme });
-      for (const route of ['/note/inbox/plain.md', '/note/linked.md']) {
+    for (const route of ['/note/inbox/plain.md', '/note/linked.md']) {
+      await page.goto(origin + route);
+      await page.evaluate(() => document.fonts.ready);
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
         let previousWidth = 0;
         for (const width of [900, 1440, 1920, 2560]) {
-          await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('http')).setContentSize(width, 800), width);
-          await page.goto(origin + route);
-          await page.evaluate(() => document.fonts.ready);
+          await page.setViewportSize({ width, height: 800 });
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           const layout = await page.evaluate(() => {
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
             const main = rect('.page'), rail = rect('.workspace-sidebar'), note = rect('.note'), prose = rect('.prose'), actions = rect('.note-actions');
@@ -165,7 +166,7 @@ test('笔记阅读宽度随窗口增长，保持边距与右侧操作对齐', { 
           assert.ok(Math.abs(layout.actionsRight - layout.noteRight) < 1, '操作区靠笔记栏右侧');
           assert.ok(Math.abs(layout.proseWidth - layout.noteWidth) < 1, '正文不另设行宽上限');
           assert.ok(layout.proseWidth > previousWidth + 100, '宽窗口中正文继续增长，不停在固定上限');
-          assert.ok(layout.scrollWidth <= layout.viewport + 1, '不引入横向溢出');
+          assert.ok(layout.scrollWidth <= layout.viewport + 1, `${colorScheme} ${width}px ${route} 横向溢出：${layout.scrollWidth} > ${layout.viewport}`);
           previousWidth = layout.proseWidth;
           if (process.env.WORKSTATION_VISUAL_OUTPUT && route.includes('/inbox/') && width === 1440) {
             await fs.mkdir(process.env.WORKSTATION_VISUAL_OUTPUT, { recursive: true });
