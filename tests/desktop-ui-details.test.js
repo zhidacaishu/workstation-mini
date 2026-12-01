@@ -168,7 +168,8 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
             return { tasksTop: tasks.top, researchTop: research.top, recentTop: recent.top, tasksLeft: tasks.left, researchRight: research.right };
           });
           if (width === 900) {
-            assert.ok(layout.researchTop < layout.recentTop && layout.recentTop < layout.tasksTop);
+            // 单栏时今天要处理的事紧跟「继续研究」，最近的笔记排在最后。
+            assert.ok(layout.researchTop < layout.tasksTop && layout.tasksTop < layout.recentTop);
           } else {
             assert.ok(Math.abs(layout.tasksTop - layout.researchTop) <= 1);
             assert.ok(layout.tasksLeft >= layout.researchRight);

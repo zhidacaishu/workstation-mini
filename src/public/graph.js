@@ -172,7 +172,8 @@
       top = Math.min(top, n.y - n.r); bottom = Math.max(bottom, n.y + n.r);
     }
     const center = nodes.get(focus), x = center?.x ?? (left + right) / 2, y = center?.y ?? (top + bottom) / 2;
-    scale = clamp(Math.min(v.w / (2 * Math.max(x-left, right-x) + 72), v.h / (2 * Math.max(y-top, bottom-y) + 56)), 0.035, 1.48);
+    // 节点少时允许放得更大一些，小图不再缩在画布中央。
+    scale = clamp(Math.min(v.w / (2 * Math.max(x-left, right-x) + 72), v.h / (2 * Math.max(y-top, bottom-y) + 56)), 0.035, 2);
     tx = v.x - x * scale; ty = v.y - y * scale; requestDraw();
   }
   function zoom(factor, x, y) {
@@ -193,10 +194,10 @@
   }
   function colors() {
     const style = getComputedStyle(root), token = name => style.getPropertyValue('--' + name).trim();
-    theme = Object.fromEntries(['grid','edge','edge-active','label','tag','missing',...sectionKeys].map(k => [k, token('graph-' + k)]));
+    theme = Object.fromEntries(['grid','edge','label','tag','missing',...sectionKeys].map(k => [k, token('graph-' + k)]));
     for (const k of ['bg','accent','warn','font-sans']) theme[k] = token(k);
     const tile = create('canvas'); tile.width = tile.height = 48;
-    const pen = tile.getContext('2d'); pen.fillStyle = theme.grid; pen.beginPath(); pen.arc(24,24,1.65,0,Math.PI*2); pen.fill();
+    const pen = tile.getContext('2d'); pen.fillStyle = theme.grid; pen.beginPath(); pen.arc(24,24,1.4,0,Math.PI*2); pen.fill();
     dots = ctx.createPattern(tile, 'repeat'); requestDraw();
   }
   function requestDraw() { if (!frame && !document.hidden) frame = requestAnimationFrame(draw); }
@@ -205,11 +206,12 @@
     ctx.moveTo(x - ux * 5 - uy * 2.6, y - uy * 5 + ux * 2.6); ctx.lineTo(x, y);
     ctx.lineTo(x - ux * 5 + uy * 2.6, y - uy * 5 - ux * 2.6);
   }
+  // 悬停或选中节点时，它的连线换成这个节点的分区色（半透明），一眼看出它连向哪里。
   function drawEdge(e, active) {
     const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
     if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) return;
-    ctx.strokeStyle = active ? theme['edge-active'] : theme.edge; ctx.lineWidth = active ? 1.5 : 1;
-    ctx.globalAlpha = e.opacity * (e.type === 'tag' ? 0.6 : 1);
+    ctx.strokeStyle = active ? theme[colorKey(active)] : theme.edge; ctx.lineWidth = active ? 1.6 : 1.1;
+    ctx.globalAlpha = e.opacity * (active ? 0.62 : e.type === 'tag' ? 0.6 : 1);
     ctx.setLineDash(e.type === 'missing' ? [3,4] : []); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
     if (!flags.arrows || e.type !== 'link') return;
     const d = Math.hypot(bx - ax, by - ay);
@@ -224,11 +226,14 @@
     const x = n.sx = tx + n.x * scale, y = n.sy = ty + n.y * scale, r = visualRadius(n);
     if (x < -r || y < -r || x > width+r || y > height+r) return;
     ctx.globalAlpha = n.opacity; const ink = theme[colorKey(n)];
+    // 光晕和描边都用节点自己的分区色：选中谁就亮谁，不再统一套强调蓝。
     if (n.id === focus || emphasized) {
-      circle(x,y,r+6); ctx.fillStyle = theme.accent; ctx.globalAlpha *= 0.16; ctx.fill(); ctx.globalAlpha = n.opacity;
-      ctx.strokeStyle = theme.accent; ctx.lineWidth = 1.2; if (emphasized) ctx.stroke();
+      circle(x,y,r+6); ctx.fillStyle = ink; ctx.globalAlpha *= 0.18; ctx.fill(); ctx.globalAlpha = n.opacity;
+      ctx.strokeStyle = ink; ctx.lineWidth = 1.2; if (emphasized) ctx.stroke();
     }
     if (n.cardCount) { circle(x,y,r+3); ctx.strokeStyle = n.dueCardCount ? theme.warn : theme.missing; ctx.lineWidth = n.dueCardCount ? 1.5 : 0.8; ctx.stroke(); }
+    // 一圈底色把节点和穿过它的连线隔开，节点边缘更干净。
+    if (n.type !== 'missing') { circle(x,y,r+1.5); ctx.fillStyle = theme.bg; ctx.fill(); }
     ctx.fillStyle = ink;
     if (n.type === 'tag') {
       ctx.beginPath(); ctx.moveTo(x,y-r); ctx.lineTo(x+r,y); ctx.lineTo(x,y+r); ctx.lineTo(x-r,y); ctx.closePath(); ctx.fill();
@@ -311,7 +316,7 @@
     const active = drag?.moved && drag.node || hovered || selected, adjacent = active && neighbors.get(active.id);
     for (const e of edges) {
       const hit = active && (e.a === active || e.b === active);
-      fade(e, active && !hit ? 0.12 : 1); drawEdge(e, hit);
+      fade(e, active && !hit ? 0.12 : 1); drawEdge(e, hit ? active : null);
     }
     ctx.setLineDash([]);
     for (const n of nodes.values()) {
@@ -455,9 +460,17 @@
     wake();
   });
   $('[data-graph-reset]').addEventListener('click', reset);
-  function setDrawer(open) { drawer.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); if (autoFit) fit(); }
-  setDrawer(wide.matches); legend.open = wide.matches;
-  toggle.addEventListener('click', () => setDrawer(drawer.hidden)); wide.addEventListener('change', () => { setDrawer(wide.matches); legend.open = wide.matches; });
+  // 设置面板默认收起，画布完整可见；用户在宽窗里打开过就记住，下次照旧展开。
+  const drawerKey = 'graph-drawer-open';
+  const drawerWanted = () => { try { return localStorage.getItem(drawerKey) === '1'; } catch { return false; } };
+  function setDrawer(open, remember) {
+    drawer.hidden = !open; toggle.setAttribute('aria-expanded', String(open));
+    if (remember && wide.matches) { try { localStorage.setItem(drawerKey, open ? '1' : '0'); } catch { /* Storage is optional. */ } }
+    if (autoFit) fit();
+  }
+  setDrawer(wide.matches && drawerWanted()); legend.open = wide.matches;
+  toggle.addEventListener('click', () => setDrawer(drawer.hidden, true));
+  wide.addEventListener('change', () => { setDrawer(wide.matches && drawerWanted()); legend.open = wide.matches; });
   root.addEventListener('click', event => {
     const tool = event.target.closest('[data-graph-tool]')?.dataset.graphTool;
     if (tool === 'plus' || tool === 'minus') { const v = viewport(); zoom(tool === 'plus' ? 1.25 : 0.8,v.x,v.y); }
@@ -473,7 +486,7 @@
   });
   document.addEventListener('keydown', e => {
     if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
-    if (e.key === 'Escape') { setHover(null); select(null); if (!drawer.hidden) { setDrawer(false); toggle.focus(); } return; }
+    if (e.key === 'Escape') { setHover(null); select(null); if (!drawer.hidden) { setDrawer(false, true); toggle.focus(); } return; }
     if (e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
     if (['+', '=', '-', '0'].includes(e.key)) {
       e.preventDefault(); const v = viewport(); if (e.key === '0') fit(); else zoom(e.key === '-' ? 0.8 : 1.25,v.x,v.y);

@@ -38,7 +38,7 @@
         </div>
       </div>
       <div class="note-meta">
-        <% if (hasSidebar) { %><a class="note-navigation-jump" href="#note-navigation">目录与反向链接</a><% } %>
+        <% if (hasSidebar) { %><a class="note-navigation-jump" href="#note-navigation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>目录与反向链接</a><% } %>
         <% if (note.section) { %><a class="note-section" href="/search?section=<%= encodeURIComponent(note.section) %>"><%= ui.sectionName(note.section) %></a><% } %>
         <% note.tags.forEach(tag => { %><a class="note-tag" href="/search?tag=<%= encodeURIComponent(tag) %>">#<%= tag %></a><% }) %>
         <% if (note.mtimeMs) { %><span><%= ui.modifiedLabel(note.mtimeMs, today) %>修改</span><% } %>

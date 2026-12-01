@@ -54,7 +54,7 @@ button:focus-visible, input[type="radio"]:focus-visible, input[type="checkbox"]:
 .identity { display: flex; align-items: center; gap: 10px; margin: 0 6px 30px; }
 .identity strong, .identity small { display: block; }
 .identity strong { color: var(--text); font-size: var(--fs-md); font-weight: 600; letter-spacing: -.01em; }
-.identity small { margin-top: 2px; color: var(--faint); font-size: var(--fs-2xs); }
+.identity small { margin-top: 2px; color: var(--faint); font-size: var(--fs-xs); }
 .mark {
   width: 32px;
   height: 32px;
@@ -72,7 +72,7 @@ button:focus-visible, input[type="radio"]:focus-visible, input[type="checkbox"]:
 .stage-rail li > span { z-index: 1; width: 27px; height: 27px; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--faint) 52%, transparent); border-radius: 50%; background: var(--rail); font-size: var(--fs-2xs); font-weight: 600; transition: border-color var(--motion-base), background var(--motion-base), color var(--motion-base), transform var(--motion-spring); }
 .stage-rail li strong, .stage-rail li small { display: block; }
 .stage-rail li strong { padding-top: 1px; color: inherit; font-size: var(--fs-xs); font-weight: 600; }
-.stage-rail li small { margin-top: 2px; font-size: var(--fs-2xs); line-height: 1.4; }
+.stage-rail li small { margin-top: 2px; font-size: var(--fs-xs); line-height: 1.4; }
 .stage-rail li.is-active { color: var(--text); }
 .stage-rail li.is-active > span { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .stage-rail li.is-complete > span { border-color: var(--accent); background: var(--nav-active); color: var(--accent); }

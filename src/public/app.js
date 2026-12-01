@@ -987,14 +987,38 @@
     showFlash(pendingFlash);
   }
 
-  // 代码块右上角的「复制」。
-  for (const pre of document.querySelectorAll?.('.prose pre') || []) {
-    const code = pre.querySelector('code');
-    if (!code || pre.closest('.code-block')) continue;
+  // 代码块顶部的标题栏：左边是语言，右边是「复制」。按钮常驻在代码上方，横向滚动时也不会盖住代码。
+  const CODE_LANGUAGES = {
+    py: 'Python', python: 'Python', js: 'JavaScript', javascript: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
+    ts: 'TypeScript', typescript: 'TypeScript', jsx: 'JSX', tsx: 'TSX', json: 'JSON', yaml: 'YAML', yml: 'YAML',
+    toml: 'TOML', sh: 'Shell', bash: 'Shell', zsh: 'Shell', shell: 'Shell', console: 'Shell', powershell: 'PowerShell',
+    ps1: 'PowerShell', c: 'C', h: 'C', cpp: 'C++', 'c++': 'C++', cc: 'C++', cs: 'C#', java: 'Java', go: 'Go',
+    rs: 'Rust', rust: 'Rust', rb: 'Ruby', r: 'R', sql: 'SQL', html: 'HTML', xml: 'XML', css: 'CSS', md: 'Markdown',
+    markdown: 'Markdown', tex: 'LaTeX', latex: 'LaTeX', matlab: 'MATLAB', julia: 'Julia', lua: 'Lua', swift: 'Swift',
+    kotlin: 'Kotlin', kt: 'Kotlin', diff: 'Diff', dockerfile: 'Dockerfile', makefile: 'Makefile', ini: 'INI'
+  };
+  function codeLanguage(code) {
+    const name = String(code.className || '').match(/(?:^|\s)language-([^\s]+)/)?.[1] || '';
+    return CODE_LANGUAGES[name.toLowerCase()] || name;
+  }
+  function decorateCodeBlocks(scope) {
+    for (const pre of scope?.querySelectorAll?.('pre') || []) {
+      const code = pre.querySelector('code');
+      if (!code || pre.closest('.code-block') || !pre.closest('.prose')) continue;
+      addCodeBlock(pre, code);
+    }
+  }
+  function addCodeBlock(pre, code) {
     const wrapper = document.createElement('div');
     wrapper.className = 'code-block';
     pre.before(wrapper);
-    wrapper.append(pre);
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    const label = document.createElement('span');
+    label.className = 'code-lang';
+    label.textContent = codeLanguage(code);
+    head.append(label);
+    wrapper.append(head, pre);
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'code-copy';
@@ -1013,8 +1037,32 @@
       window.clearTimeout(timer);
       timer = window.setTimeout(() => { button.textContent = '复制'; button.classList.remove('is-done'); }, 1600);
     });
-    wrapper.append(button);
+    head.append(button);
   }
+  decorateCodeBlocks(document);
+  // 编辑器的实时预览每次重绘后也加上同样的标题栏，和阅读页一致。
+  window.workstationCodeBlocks = decorateCodeBlocks;
+
+  // 挖空只认背面。正面写了 {{…}} 时就地提醒一句，免得保存后才发现题面原样显示括号。
+  const CARD_FRONT = '[data-card-form] [name="front"], [data-card-editor] [name="front"]';
+  function updateClozeHint(field) {
+    const misplaced = /\{\{[^{}]*\S[^{}]*\}\}/.test(field.value || '');
+    let hint = field.nextElementSibling?.classList?.contains('cloze-front-hint') ? field.nextElementSibling : null;
+    if (!misplaced) { if (hint) hint.hidden = true; return; }
+    if (!hint) {
+      // 输入框在 <label> 里，提示用 span（label 里不能放段落）。
+      hint = document.createElement('span');
+      hint.className = 'cloze-front-hint';
+      hint.setAttribute('role', 'status');
+      hint.textContent = '挖空要写在背面；正面里的 {{ }} 会原样显示。';
+      field.after(hint);
+    }
+    hint.hidden = false;
+  }
+  document.addEventListener?.('input', event => {
+    if (event.target?.matches?.(CARD_FRONT)) updateClozeHint(event.target);
+  });
+  for (const field of document.querySelectorAll?.(CARD_FRONT) || []) updateClozeHint(field);
 
   document.addEventListener('keydown', event => {
     if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;

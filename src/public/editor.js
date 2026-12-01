@@ -466,6 +466,7 @@
           body.append(note);
         } else {
           body.innerHTML = payload.html;
+          window.workstationCodeBlocks?.(body);
         }
         syncScroll();
       } catch {

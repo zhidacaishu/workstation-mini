@@ -13,18 +13,20 @@
 
   /* 画布比第一版提亮一档：卡片层次靠描边和白底，不靠整片灰。 */
   --bg: #f8f9fa;
-  --graph-grid: #dee3e8;
-  --graph-edge: #adb8c6;
-  --graph-edge-active: #547eaf;
+  /* 关系图谱：四个分区色按 OKLCH 取值，明度错开、避开状态色（逾期橙、成功绿、强调蓝），
+     任意两色在红绿色弱模拟下 ΔE ≥ 11、正常视觉下 ≥ 17，对画布底色都过 3:1。
+     收件箱、月历和待建双链用中性灰；标签是另一种形状（菱形），用暖灰区分。 */
+  --graph-grid: #e3e7ec;
+  --graph-edge: #c6cdd6;
   --graph-label: #394556;
-  --graph-research: #4994d3;
-  --graph-experiments: #197650;
-  --graph-reading: #6b459c;
-  --graph-learning: #b08029;
-  --graph-inbox: #727e8d;
-  --graph-calendar: #9099a9;
-  --graph-tag: #578185;
-  --graph-missing: #808c9b;
+  --graph-research: #4081d2;
+  --graph-experiments: #3ca17b;
+  --graph-reading: #5b3a9b;
+  --graph-learning: #a82e59;
+  --graph-inbox: #7b8594;
+  --graph-calendar: #a8b0bb;
+  --graph-tag: #8b8074;
+  --graph-missing: #8a94a1;
   --rail: #eff1f3;
   --rail-line: #dde0e5;
   --surface: #ffffff;
@@ -129,7 +131,7 @@
   --motion-move: var(--dur-move) var(--ease-enter);
 
   /* 字号九档。相邻两档至少差 1px，层级一眼分得开；新样式只从这里取值。 */
-  --fs-2xs: 11px;  /* 侧栏标签、角标、kbd */
+  --fs-2xs: 11px;  /* 只放数字和字母：角标、行号、滑杆读数。中文至少用 --fs-xs */
   --fs-xs: 12px;   /* 元信息、标签、时间、计数 */
   --fs-sm: 13px;   /* 次要文字、按钮、分组标题 */
   --fs-md: 14px;   /* 界面正文、列表标题 */
@@ -158,18 +160,17 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0c0e11;
-    --graph-grid: #20252c;
-    --graph-edge: #414c59;
-    --graph-edge-active: #85a9d4;
+    --graph-grid: #1a1f25;
+    --graph-edge: #343c46;
     --graph-label: #c4ccd5;
-    --graph-research: #5596cb;
-    --graph-experiments: #25835c;
-    --graph-reading: #70529f;
-    --graph-learning: #ba8c42;
-    --graph-inbox: #8c97a4;
-    --graph-calendar: #737c88;
-    --graph-tag: #83a3a4;
-    --graph-missing: #8c98a7;
+    --graph-research: #5e9ae7;
+    --graph-experiments: #3ca17b;
+    --graph-reading: #6a56b5;
+    --graph-learning: #ab3a5f;
+    --graph-inbox: #8a94a3;
+    --graph-calendar: #5f6873;
+    --graph-tag: #a39889;
+    --graph-missing: #8a94a3;
     --rail: #08090b;
     --rail-line: #1c2026;
     --surface: #13161a;
@@ -187,7 +188,7 @@
     --text-2: #d3d7dc;
     --muted: #a7adb5;
     --faint: #9aa1ab;
-    --subtle: #7d848e;
+    --subtle: #838a94;
     --icon: #858c96;
 
     --accent: #8db4ff;

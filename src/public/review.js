@@ -200,6 +200,11 @@
     backEl.hidden = true;
     ratingsEl.hidden = true;
     revealBtn.hidden = false;
+    // 每个评分按钮下写出选它之后的下次复习间隔。
+    for (const button of ratingsEl.querySelectorAll?.('[data-rating]') || []) {
+      const slot = button.querySelector?.('[data-rating-interval]');
+      if (slot) slot.textContent = card.intervals?.[Number(button.dataset.rating) - 1] || '';
+    }
     deckEl.textContent = card.deck || '';
     if (createEl) createEl.dataset.cardCreate = card.deckFile || '';
     if (relearnEl) relearnEl.hidden = !card.relearn;
@@ -360,7 +365,8 @@
       saved: null
     };
     if (rating === 1) {
-      queue.push({ ...card, relearn: true });
+      // 重学时的间隔按「忘了」之后的记忆状态预演，和第一次出现时不同。
+      queue.push({ ...card, relearn: true, intervals: card.relearnIntervals || card.intervals });
       relearnedCards.add(card.id);
     }
     index += 1;

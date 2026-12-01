@@ -1,7 +1,7 @@
 const express = require('express');
 
 const { createReviewService } = require('../reviewService');
-const { RATING_LABELS, State } = require('../review');
+const { RATING_LABELS, State, previewIntervals } = require('../review');
 const { renderMarkdown } = require('../markdown');
 const { buildIndexResolver } = require('../vault/wikilink');
 const { isSafeRelativePath, isNotePath, basename, encodePath } = require('../vault/paths');
@@ -73,6 +73,7 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
     if (!cards.length) return [];
     resolve ||= resolver();
     const options = { readOnly: config.readOnly };
+    const current = (now || (() => new Date()))();
     return cards.map(card => ({
       id: card.id,
       deck: card.deck,
@@ -86,7 +87,9 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
       question: card.type === 'cloze' ? renderMarkdown(card.question, resolve, options) : '',
       state: card.state.state,
       reviewCount: card.state.reviewCount,
-      due: card.state.due
+      due: card.state.due,
+      // 评分按钮下显示的下次复习间隔；「忘了」后本轮重学时换用 relearnIntervals。
+      ...previewIntervals(card.state, current)
     }));
   }
 

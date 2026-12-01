@@ -236,7 +236,7 @@ function replay(events, cardIds) {
 
   const states = new Map();
   for (const [id, entry] of byCard) {
-    states.set(id, {
+    const state = {
       due: entry.card.due.toISOString(),
       stability: entry.card.stability,
       difficulty: entry.card.difficulty,
@@ -245,9 +245,44 @@ function replay(events, cardIds) {
       state: entry.card.state,
       lastReview: entry.card.last_review ? entry.card.last_review.toISOString() : null,
       reviewCount: entry.reviewCount
-    });
+    };
+    // 完整的 FSRS 卡片只供预览评分间隔使用；不可枚举，序列化和比较状态时都看不到它。
+    Object.defineProperty(state, 'fsrs', { value: entry.card });
+    states.set(id, state);
   }
   return states;
+}
+
+const PREVIEW_RATINGS = [Rating.Again, Rating.Hard, Rating.Good, Rating.Easy];
+let previewScheduler = null;
+
+/** 评分按钮下的「下次复习」间隔，用最常见的单位：分钟、小时、天、个月、年。 */
+function intervalLabel(ms) {
+  const minutes = ms / 60_000;
+  if (minutes < 1) return '1 分钟内';
+  if (minutes < 60) return `${Math.round(minutes)} 分钟`;
+  const hours = minutes / 60;
+  if (hours < 24) return `${Math.round(hours)} 小时`;
+  const days = hours / 24;
+  const tenth = value => String(Math.round(value * 10) / 10);
+  if (days < 30) return `${Math.round(days)} 天`;
+  if (days < 365) return `${tenth(days / 30)} 个月`;
+  return `${tenth(days / 365)} 年`;
+}
+
+/**
+ * 按当前记忆状态预演四种评分，得出各自的下次复习间隔。
+ * 「忘了」的卡会在本轮末尾重学，所以也预演一次「忘了」之后再出现时的间隔。
+ */
+function previewIntervals(state, now = new Date()) {
+  previewScheduler ||= fsrs(FSRS_PARAMETERS);
+  const at = now instanceof Date ? now : new Date(now);
+  const labels = preview => PREVIEW_RATINGS.map(rating => intervalLabel(Math.max(0, preview[rating].card.due.getTime() - at.getTime())));
+  const first = previewScheduler.repeat(state?.fsrs || createEmptyCard(at), at);
+  return {
+    intervals: labels(first),
+    relearnIntervals: labels(previewScheduler.repeat(first[Rating.Again].card, at))
+  };
 }
 
 /** 没复习过的新卡：立刻到期，state 为 New。 */
@@ -411,5 +446,7 @@ module.exports = {
   readEvents,
   replay,
   newCardState,
+  previewIntervals,
+  intervalLabel,
   createReviewStore
 };

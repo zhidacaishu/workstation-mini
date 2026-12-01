@@ -140,6 +140,10 @@ if (testUserDataDir && (!app.isPackaged || isSmokeTest)) {
   app.setPath('userData', path.resolve(testUserDataDir));
 }
 
+// 界面只有简体中文。让 Chromium 的原生控件（日期框、表单校验提示、文件选择按钮）也用中文排版，
+// 不随系统语言显示成 12/01/2026 这样的英文格式。须在 ready 之前设置。
+app.commandLine.appendSwitch('lang', 'zh-CN');
+
 const gotLock = app.requestSingleInstanceLock();
 
 function isSettingsDocumentUrl(value) {

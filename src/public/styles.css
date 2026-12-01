@@ -24,7 +24,11 @@ body {
   font-feature-settings: "tnum" 1;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  /* 换行避免末行只剩一两个字（中文尤其明显）；标题两行时上下行等长。输入区照常换行，打字时不跳动。 */
+  text-wrap: pretty;
 }
+h1, h2, h3, h4 { text-wrap: balance; }
+input, textarea { text-wrap: wrap; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 h1, h2, h3, h4 { margin: 0; color: var(--text); line-height: 1.35; }
@@ -45,7 +49,7 @@ kbd {
   border-radius: var(--radius-sm);
   background: var(--raised);
   color: var(--muted);
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   font-weight: 500;
   line-height: 1;
 }
@@ -132,7 +136,7 @@ kbd {
   padding: 9px 2px 7px;
   border-radius: var(--radius-md);
   color: var(--faint);
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   line-height: 1.3;
   text-align: center;
   text-decoration: none;
@@ -205,7 +209,7 @@ kbd {
   html.chrome-inset .workspace-sidebar { padding-top: 46px; }
   .workspace-sidebar .workspace-nav { gap: 5px; margin-top: 5px; }
   .workspace-sidebar .workspace-nav-link,
-  .workspace-sidebar .palette-trigger.workspace-search { padding: 4px 2px; gap: 2px; font-size: var(--fs-2xs); line-height: 13px; }
+  .workspace-sidebar .palette-trigger.workspace-search { padding: 4px 2px; gap: 2px; font-size: var(--fs-xs); line-height: 14px; }
   .workspace-sidebar .workspace-nav-link .nav-icon,
   .workspace-sidebar .palette-trigger.workspace-search .nav-icon { width: 18px; height: 18px; }
   .workspace-tools { padding-top: 6px; }
@@ -237,7 +241,7 @@ kbd {
   border-radius: var(--radius-md);
   background: var(--warn-soft);
   color: var(--warn-text);
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   font-weight: 600;
 }
 .readonly-status svg { width: 16px; height: 16px; }
@@ -278,7 +282,7 @@ kbd {
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--faint);
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   line-height: 1.3;
   transition: background var(--motion), color var(--motion), transform var(--motion-press);
 }
@@ -340,7 +344,9 @@ kbd {
 .button.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); font-weight: 600; }
 .button.primary:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--primary-hover); background: var(--primary-hover); }
 /* 按钮里的快捷键只做提示：去掉描边，用一层淡底色，避免「框里套框」。 */
-.button kbd { height: 17px; border: 0; background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; opacity: .75; }
+.button kbd { height: 17px; border: 0; background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; }
+/* 实心按钮上换成压暗的底：白字在提亮的底上不足 4.5:1。 */
+.button.primary kbd { background: rgba(0, 0, 0, 0.18); }
 .button.quiet { border-color: transparent; background: transparent; color: var(--muted); }
 .button.quiet:hover:not(:disabled, [aria-disabled="true"]) { background: var(--hover); color: var(--text); }
 .button.danger { color: var(--danger); }
@@ -417,10 +423,11 @@ kbd {
 .section-head > a::after { content: "→"; color: var(--subtle); transition: transform var(--motion), color var(--motion); }
 .section-head > a:hover::after { transform: translateX(2px); color: var(--text); }
 
+/* 操作按钮对齐标题行顶部：带副标题的页面（复习、全部卡片）和其他页面的按钮高度一致，切换时不跳。 */
 .page-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 24px;
@@ -599,7 +606,8 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: .6; cursor: poi
 .desk-layout { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .desk-main { grid-column: span 2; display: flex; flex-direction: column; gap: 28px; min-width: 0; }
 
-.desk-research { padding: 20px 24px 22px; }
+/* 与右栏「今天需要处理」同用面板的基准内边距，两栏标题在同一条线上。 */
+.desk-research { padding: 18px 20px 20px; }
 .research-entry.is-featured { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; }
 .research-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: var(--fs-xs); }
 .research-deadline { color: var(--muted); font-size: var(--fs-xs); }
@@ -870,7 +878,7 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: .6; cursor: poi
 .backlink-group { padding-top: 12px; }
 .backlink-source { justify-content: space-between; align-items: baseline; }
 .backlink-source-title { min-width: 0; color: var(--text); font-size: var(--fs-md); font-weight: 550; overflow-wrap: anywhere; }
-.relation-chip { display: inline-block; max-width: 100%; padding: 1px 6px; border-radius: var(--radius-xs); background: var(--chip); color: var(--muted); overflow-wrap: anywhere; font-size: var(--fs-2xs); }
+.relation-chip { display: inline-block; max-width: 100%; padding: 1px 6px; border-radius: var(--radius-xs); background: var(--chip); color: var(--muted); overflow-wrap: anywhere; font-size: var(--fs-xs); }
 .backlink-snippet { display: block; margin: 8px 0; padding: 1px 6px 1px 10px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: var(--fs-sm); line-height: 1.65; overflow-wrap: anywhere; overflow: hidden; }
 .backlink-snippet:hover, .backlink-snippet:focus-visible { border-color: var(--accent); color: var(--text); text-decoration: none; }
 .backlink-heading { display: block; font-size: var(--fs-xs); color: var(--subtle); }
@@ -944,29 +952,42 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: .6; cursor: poi
 .hljs-meta, .hljs-params .hljs-meta, .hljs-deletion, .hljs-tag { color: var(--hl-meta); }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
-/* 复制按钮：悬停或键盘聚焦到代码块时出现。 */
-.code-block { position: relative; }
-.code-block > pre { padding-top: 42px; }
-.code-copy {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  height: 26px;
-  padding: 0 9px;
+/* 代码块：边框和底色交给外层，顶部一条标题栏放语言名和「复制」，代码区上下留白对称。 */
+.prose .code-block {
+  margin: 0 0 1.05em;
+  overflow: hidden;
   border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+}
+.prose .code-block > pre { margin: 0; padding-top: 12px; border: 0; border-radius: 0; background: transparent; }
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 34px;
+  padding: 0 6px 0 16px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.code-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.code-copy {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
   border-radius: var(--radius-sm);
-  background: var(--raised);
+  background: transparent;
   color: var(--muted);
   font-family: var(--font-sans);
   font-size: var(--fs-xs);
-  opacity: 0;
-  transform: translate3d(0, 2px, 0);
-  transition: opacity var(--motion), transform var(--motion), background var(--motion), border-color var(--motion), color var(--motion);
+  transition: background var(--motion), color var(--motion), transform var(--motion-press);
 }
-.code-block:hover .code-copy, .code-copy:focus-visible { opacity: 1; transform: none; }
 .code-copy:hover { background: var(--hover); color: var(--text); }
 .code-copy:active { transform: scale(0.95); }
-.code-copy.is-done { border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); color: var(--ok); opacity: 1; transform: none; }
+.code-copy.is-done { color: var(--ok); }
 .prose table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-md); border-collapse: separate; border-spacing: 0; font-size: var(--fs-md); }
 .prose th, .prose td { padding: 8px 14px; border-bottom: 1px solid var(--line-soft); text-align: left; }
 .prose th { background: var(--inset); color: var(--faint); font-weight: 500; }
@@ -1366,7 +1387,8 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
 
 .plan-day-empty { color: var(--subtle); font-size: var(--fs-sm); }
 .calendar-note-form { display: flex; flex-direction: column; gap: 8px; }
-.calendar-note-form textarea { min-height: 96px; background: var(--inset); }
+/* 备注框随内容长高，面板里空着的地方不再浪费；太长时在上限内滚动。 */
+.calendar-note-form textarea { field-sizing: content; min-height: 132px; max-height: 52dvh; background: var(--inset); }
 .plan-note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .calendar-note-status { color: var(--subtle); font-size: var(--fs-xs); transition: color var(--motion); }
 .calendar-note-status.is-error { color: var(--danger); }
@@ -1421,7 +1443,7 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
 .board-deadline.is-today { background: var(--accent-soft); color: var(--accent-text); }
 .board-deadline.is-overdue { background: var(--warn-soft); color: var(--warn-text); }
 .board-next { margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; color: var(--text-2); font-size: var(--fs-md); line-height: 1.65; }
-.board-next > span { display: block; margin-bottom: 4px; color: var(--subtle); font-size: var(--fs-xs); }
+.board-next > span { display: block; margin-bottom: 4px; color: var(--muted); font-size: var(--fs-xs); }
 /* 聚焦前后保持同一尺寸，避免键盘浏览时挤动标题；当前状态由列标题及原生菜单表达。 */
 .board-card > .statusform { grid-column: 2; grid-row: 1; margin: -2px -6px 0 0; opacity: .65; transition: opacity var(--motion); }
 .board-card:hover > .statusform, .board-card > .statusform:focus-within { opacity: 1; }
@@ -1655,11 +1677,12 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
 .rating-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; width: min(100%, var(--review-measure)); }
 .rating {
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 1px;
   font-size: var(--fs-md);
   font-weight: 500;
+  line-height: 1.3;
   justify-content: center;
   height: var(--control-xl);
   padding: 0 8px;
@@ -1672,7 +1695,11 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
 .rating:hover:not(:disabled) { background: var(--button-hover); border-color: var(--line-strong); }
 .rating:active:not(:disabled), .rating.is-key-active { background: var(--nav-active); transform: scale(0.975); }
 .rating:disabled { opacity: .55; cursor: wait; }
-/* 四个评分权重相同，不预选、不用颜色暗示答案。快捷键保留在悬停提示中。 */
+/* 四个评分权重相同，不预选、不用颜色暗示答案。按钮上只写快捷键和选它之后的下次间隔，帮助如实评分。 */
+.rating-label { display: inline-flex; align-items: center; gap: 7px; }
+.rating-label kbd { height: 17px; min-width: 17px; padding: 0 4px; border: 0; background: color-mix(in srgb, currentColor 8%, transparent); color: var(--muted); }
+.rating-interval { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rating-interval:empty { display: none; }
 .review-retry { color: var(--warn-text); font-size: var(--fs-sm); }
 .review-done, .review-empty { min-height: calc(100dvh - 80px); padding: 36px; align-items: center; justify-content: center; text-align: center; }
 .review-empty h1 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-size: var(--fs-xl); font-weight: 600; }
@@ -1700,7 +1727,7 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
 .history-list a.is-active { background: var(--nav-active); }
 /* 主文字是笔记标题；类型、时间、路径排在下面一行，路径放最后，太长时截断。 */
 .history-title { overflow: hidden; font-size: var(--fs-md); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.history-path { min-width: 0; overflow: hidden; font-family: var(--font-mono); font-size: var(--fs-2xs); text-overflow: ellipsis; white-space: nowrap; }
+.history-path { min-width: 0; overflow: hidden; font-family: var(--font-mono); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
 .history-meta { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--subtle); font-size: var(--fs-xs); }
 .history-meta > :not(.history-path) { flex: none; }
 .history-kind { padding: 0 6px; border-radius: var(--radius-sm); background: var(--chip); color: var(--text-2); font-weight: 500; }
@@ -1746,7 +1773,7 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
 .diff-row.is-add { background: var(--diff-add); color: var(--diff-add-text); }
 .diff-row.is-del { background: var(--diff-del); color: var(--diff-del-text); }
 .diff-row.is-add .diff-sign, .diff-row.is-del .diff-sign { color: inherit; }
-.diff-skip { margin: 6px 0; padding: 2px 14px 2px 108px; border-block: 1px dashed var(--line); color: var(--subtle); font-family: var(--font-sans, inherit); font-size: var(--fs-2xs); }
+.diff-skip { margin: 6px 0; padding: 2px 14px 2px 108px; border-block: 1px dashed var(--line); color: var(--subtle); font-family: var(--font-sans, inherit); font-size: var(--fs-xs); }
 
 /* ---------- 资料库健康 ---------- */
 
@@ -1755,7 +1782,10 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
 .health-summary.is-ok .status-mark { border-color: var(--ok); background: var(--ok); }
 .health-summary.is-warn { background: var(--warn-soft); color: var(--warn-text); }
 .health-summary.is-warn .status-mark { border-color: var(--warn); background: var(--warn); }
-.health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+/* 五张卡排成「三 + 二」两整行：六等分栅格，前三张各占两格，后两张各占三格，右下角不留空位。 */
+.health-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+.health-grid > .health-tile { grid-column: span 2; }
+.health-grid > .health-tile:nth-child(n + 4):nth-last-child(-n + 2) { grid-column: span 3; }
 .health-tile {
   display: flex;
   flex-direction: column;
@@ -1890,7 +1920,7 @@ dialog { color: var(--text); }
   border-radius: var(--radius-sm);
   background: var(--chip);
   color: var(--faint);
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   font-weight: 500;
   text-align: center;
   transition: background var(--motion), color var(--motion);
@@ -1979,6 +2009,7 @@ body:has(.message-dialog[open]) .selection-form::backdrop { background: transpar
 .card-compose-face, .card-compose-destination label { color: var(--muted); font-size: var(--fs-sm); font-weight: 500; }
 .card-compose-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .card-compose-caption small { color: var(--subtle); font-size: var(--fs-xs); font-weight: 400; }
+.cloze-front-hint { display: block; margin-top: 2px; color: var(--warn-text); font-size: var(--fs-xs); font-weight: 400; line-height: 1.5; }
 .card-compose-face input[type="text"], .card-compose-face textarea, .card-compose-file input[type="text"] {
   min-width: 0; width: 100%; padding: 0; border: none; border-radius: 0; background: transparent;
   box-shadow: none; outline: none; color: var(--text); font-size: var(--fs-md); font-weight: 400;
@@ -2088,7 +2119,11 @@ body:has(.message-dialog[open]) .selection-form::backdrop { background: transpar
 }
 @media (max-width: 1040px) {
   .desk-layout { grid-template-columns: minmax(0, 1fr); }
-  .desk-main { grid-column: auto; }
+  /* 单栏时「今天需要处理」紧跟「继续研究」，不被最近的笔记挤到首屏以下。 */
+  .desk-main { display: contents; }
+  .desk-research { order: 1; }
+  .desk-side { order: 2; }
+  .desk-recent { order: 3; margin-top: 12px; }
   .plan-calendar-layout { grid-template-columns: minmax(0, 1fr) 264px; gap: 16px; }
   .plan-day-detail { padding: 16px; gap: 16px; }
   .calgrid-head span { padding-inline: 8px; }
@@ -2101,7 +2136,7 @@ body:has(.message-dialog[open]) .selection-form::backdrop { background: transpar
 @media (max-height: 740px) {
   .calday { min-height: 64px; gap: 2px; padding-block: 5px; }
   .calday-items { gap: 2px; }
-  .calpill { padding-inline: 5px; font-size: var(--fs-2xs); line-height: 1.5; }
+  .calpill { padding-inline: 5px; font-size: var(--fs-xs); line-height: 1.5; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2437,16 +2472,33 @@ inline-math.is-wide { overflow-x: auto; overflow-y: hidden; vertical-align: midd
 .guide-more p { margin-top: 8px; }
 
 .note-navigation-jump { display: none; }
+/* 窄窗时目录和反链排到正文下方，这个入口做成小按钮，看得出能点。 */
+.note-meta .note-navigation-jump {
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  transition: background var(--motion), border-color var(--motion), color var(--motion);
+}
+.note-meta .note-navigation-jump:hover { border-color: var(--line-strong); background: var(--hover); color: var(--text); }
+.note-navigation-jump svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 
 @media (max-width: 850px) {
   .page { padding-inline: 22px; }
   .note-layout, .plan-calendar-layout { grid-template-columns: minmax(0, 1fr); }
   .note-links { position: static; max-height: 45dvh; }
-  .note-navigation-jump { display: inline; }
+  .note-meta .note-navigation-jump { display: inline-flex; }
   .page.page-canvas:has(> [data-plan-view="calendar"]) { height: auto; min-height: 0; }
   .plan-calendar-layout { grid-template-rows: auto auto; }
   .calday { min-height: 56px; }
   .health-grid, .onboarding-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .health-grid > .health-tile, .health-grid > .health-tile:nth-child(n + 4):nth-last-child(-n + 2) { grid-column: auto; }
+  .health-grid > .health-tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
 @media (max-width: 640px) {
@@ -2489,6 +2541,12 @@ inline-math.is-wide { overflow-x: auto; overflow-y: hidden; vertical-align: midd
   .review-progress-row { gap: 6px; }
   .rating-row { gap: 5px; }
   .rating { padding: 0 4px; }
+  /* 窄窗阅读：标题独占一行，元信息和操作按钮依次排在下面，不再把标题挤成两行。 */
+  .note-header { gap: 10px; }
+  .note-title-row { display: contents; }
+  .note-title-row h1 { order: 1; flex: none; font-size: var(--fs-3xl); }
+  .note-meta { order: 2; }
+  .note-actions { order: 3; padding-top: 2px; }
   .board { grid-template-columns: minmax(0, 1fr); }
   .plan-header { gap: 8px; }
   .plan-quick-add:not(.is-compact) { height: auto; flex-wrap: wrap; gap: 6px; padding: 8px; }

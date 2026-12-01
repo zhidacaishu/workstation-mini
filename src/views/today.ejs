@@ -75,7 +75,7 @@
           <span class="desk-review-title">复习 <strong><%= reviewCount %></strong> 张卡片</span>
           <span class="desk-review-go" aria-hidden="true">开始 →</span>
         </span>
-        <small>全部卡组 · 到期 <b data-review-due><%= review.due || 0 %></b> 张 · 新卡 <b data-review-fresh><%= review.fresh || 0 %></b> 张</small>
+        <small>到期 <b data-review-due><%= review.due || 0 %></b> 张 · 新卡 <b data-review-fresh><%= review.fresh || 0 %></b> 张</small>
       </span>
     </a>
     <% if (!readOnly) { %>

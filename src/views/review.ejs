@@ -54,7 +54,8 @@
       <div class="rating-row" id="review-ratings" hidden>
         <% ratings.forEach(rating => { %>
           <button class="rating" type="button" data-rating="<%= rating.rating %>" aria-keyshortcuts="<%= rating.key %>" title="<%= rating.hint %>（快捷键 <%= rating.key %>）">
-            <%= rating.label %>
+            <span class="rating-label"><%= rating.label %><kbd aria-hidden="true"><%= rating.key %></kbd></span>
+            <span class="rating-interval" data-rating-interval></span>
           </button>
         <% }) %>
       </div>

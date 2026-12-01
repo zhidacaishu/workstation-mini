@@ -53,7 +53,7 @@ Save the following Markdown in `cards/experiments.md` to define a card:
 It lets another run reproduce the same sequence of random choices.
 ```
 
-During review, press **Space** to reveal the answer, **1–4** to rate recall, or **Z** to undo the last rating. Cards rated **忘了** are re-queued at the end of the current session. Editing a card's front, moving it to another deck, or suspending it preserves its review identity; suspending a card—either in-place from the card list or mid-review—can be undone immediately. Save shortcuts (`Ctrl+S` on Windows/Linux, `⌘S` on macOS) work consistently across note and card editors, calendar notes, selection-to-card dialogs, and Settings.
+During review, press **Space** to reveal the answer, **1–4** to rate recall, or **Z** to undo the last rating. Each rating button shows its key and the interval until the card's next review. Cards rated **忘了** are re-queued at the end of the current session. Editing a card's front, moving it to another deck, or suspending it preserves its review identity; suspending a card—either in-place from the card list or mid-review—can be undone immediately. Save shortcuts (`Ctrl+S` on Windows/Linux, `⌘S` on macOS) work consistently across note and card editors, calendar notes, selection-to-card dialogs, and Settings.
 
 ### Workspace Preview
 

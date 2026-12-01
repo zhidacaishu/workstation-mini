@@ -395,6 +395,7 @@ function fill(data) {
   lastServerSignature = serverSignature(data);
   externalData = null;
   syncThemeIndicator?.({ immediate: true });
+  revealPathEnds();
 }
 
 function collect() {
@@ -532,6 +533,22 @@ async function saveSettings() {
   }
 }
 
+// 路径很长时，框里默认露出的是开头；真正有用的是末尾的资料库目录名。
+// 不在编辑时把内容滚到末尾，完整路径放在悬停提示里。
+function revealPathEnds() {
+  const later = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : run => run();
+  later(() => {
+    for (const input of document.querySelectorAll?.('.path-control input') || []) {
+      input.title = input.value;
+      if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
+    }
+  });
+}
+document.addEventListener?.('focusout', event => {
+  if (event.target?.closest?.('.path-control')) revealPathEnds();
+});
+window.addEventListener?.('resize', revealPathEnds);
+
 async function chooseDirectory(button) {
   if (activeOperation) return;
   const name = button.dataset.chooseDir;
@@ -539,6 +556,7 @@ async function chooseDirectory(button) {
   try {
     const selected = await api.chooseDirectory(name);
     if (selected) field(name).value = selected;
+    revealPathEnds();
     settleOperation(selected ? '路径已选择，保存后生效。' : '');
   } catch (error) {
     failOperation(error);
@@ -636,6 +654,7 @@ discardButton?.addEventListener('click', () => {
   }
   syncThemeIndicator?.();
   updateDirtyState();
+  revealPathEnds();
   setMessage('已放弃未保存的更改。');
 });
 
