@@ -49,27 +49,47 @@ function wikilinkParts(match) {
   };
 }
 
+function isEscaped(source, index) {
+  let start = index;
+  while (start > 0 && source[start - 1] === '\\') start--;
+  return (index - start) % 2 === 1;
+}
+
+function* wikilinkMatches(source) {
+  for (const match of source.matchAll(WIKILINK_PATTERN)) {
+    if (isEscaped(source, match.index)) continue;
+    const bang = match.index - 1;
+    yield { match, isEmbed: source[bang] === '!' && !isEscaped(source, bang) };
+  }
+}
+
+// 沿用阅读页的附件扩展名规则，例如 v1.0 仍是笔记名。
+function isAttachmentTarget(target) {
+  return /\.[a-z0-9]{2,5}$/i.test(target) && !/\.md$/i.test(target);
+}
+
 /**
  * 从 Markdown 正文里解析出所有 wikilink。
  * 返回 [{ target, heading, display, index }]，target 使用双链写法并归一为正斜杠。
  */
-function parseWikilinks(markdown) {
-  const masked = maskMath(maskCode(markdown));
+function parseWikilinks(markdown, { mathRanges = null } = {}) {
+  const masked = maskMath(maskCode(markdown), mathRanges);
   const links = [];
 
-  for (const match of masked.matchAll(WIKILINK_PATTERN)) {
+  for (const { match, isEmbed } of wikilinkMatches(masked)) {
     // `![[图.png]]`、`![[录音.mp3]]` 嵌入的是附件，不是笔记：不算链接，否则每个附件都成了「待建」笔记。
     // `![[笔记]]` 和 `![[笔记.md]]` 仍按普通双链处理，和阅读页的渲染一致。
     const parts = wikilinkParts(match);
     const raw = toPosix(parts.target.trim());
-    if (match.index > 0 && masked[match.index - 1] === '!' && /\.[^./]+$/.test(raw) && !/\.md$/i.test(raw)) continue;
+    if (isEmbed && isAttachmentTarget(raw)) continue;
     const target = wikilinkTarget(raw);
     if (!target) continue;
     links.push({
       target,
       heading: (parts.heading || '').trim(),
       display: (match[3] || '').trim(),
-      index: match.index
+      index: match.index,
+      end: match.index + match[0].length
     });
   }
   return links;
@@ -125,12 +145,12 @@ function renderWikilinks(markdown, resolve, escapeHtml) {
   const masked = maskMath(maskCode(markdown));
   const replacements = [];
 
-  for (const match of masked.matchAll(WIKILINK_PATTERN)) {
+  for (const { match, isEmbed } of wikilinkMatches(masked)) {
     // `![[图.png]]`、`![[录音.mp3]]` 嵌入的是附件，不是笔记：不算链接，否则每个附件都成了「待建」笔记。
     // `![[笔记]]` 和 `![[笔记.md]]` 仍按普通双链处理，和阅读页的渲染一致。
     const parts = wikilinkParts(match);
     const raw = toPosix(parts.target.trim());
-    if (match.index > 0 && masked[match.index - 1] === '!' && /\.[^./]+$/.test(raw) && !/\.md$/i.test(raw)) continue;
+    if (isEmbed && isAttachmentTarget(raw)) continue;
     const target = wikilinkTarget(raw);
     if (!target) continue;
     const display = (match[3] || '').trim() || parts.target.trim();
@@ -160,6 +180,8 @@ function renderWikilinks(markdown, resolve, escapeHtml) {
 
 module.exports = {
   parseWikilinks,
+  wikilinkMatches,
+  isAttachmentTarget,
   wikilinkParts,
   buildResolver,
   buildIndexResolver,

@@ -8,7 +8,10 @@
   const deadline = isProject ? ui.toDateString(note.data.deadline) : '';
   const active = isProject && note.data.status !== 'done' && note.data.status !== 'abandoned';
   const next = isProject ? ui.fieldText(note.data.next) : '';
-  const hasSidebar = outline.length > 0 || backlinks.length > 0;
+  const hasSidebar = outline.length > 0 || backlinks.length > 0 || linkedCards.length > 0 || !cardSummary;
+  const backlinkCount = backlinks.length + linkedCards.length;
+  const reviewHref = `/review?note=${encodeURIComponent(note.path)}`;
+  const returnTo = `/note/${encodePath(note.path)}#note-panel-backlinks`;
   const sidebarView = outline.length ? 'outline' : 'backlinks';
 %>
 <div class="note-layout<%= hasSidebar ? '' : ' is-single' %>">
@@ -16,8 +19,9 @@
     <header class="note-header">
       <div class="note-title-row">
         <h1><%= note.title %></h1>
-        <% if (!readOnly) { %>
-          <div class="note-actions">
+        <div class="note-actions">
+          <% if (inGraph) { %><a id="note-local-graph" class="button icon-button" href="/graph?focus=<%= encodeURIComponent(note.path) %>&amp;depth=1" aria-label="在关系图谱中查看" title="在关系图谱中查看"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><%- ui.NAV_ICONS.graph %></svg></a><% } %>
+          <% if (!readOnly) { %>
             <a class="button" href="/edit/<%= encodePath(note.path) %>"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4ZM13 7l4 4"/></svg>编辑</a>
             <details class="note-more">
               <summary class="button icon-button" aria-label="更多操作" title="更多操作"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></summary>
@@ -30,8 +34,8 @@
                 </form>
               </div>
             </details>
-          </div>
-        <% } %>
+          <% } %>
+        </div>
       </div>
       <div class="note-meta">
         <% if (hasSidebar) { %><a class="note-navigation-jump" href="#note-navigation">目录与反向链接</a><% } %>
@@ -73,7 +77,7 @@
     <aside id="note-navigation" tabindex="-1" class="note-links" data-note-sidebar aria-label="笔记导航">
       <div class="note-sidebar-tabs" role="tablist" aria-label="笔记侧栏">
         <button id="note-tab-outline" type="button" role="tab" data-note-tab="outline" aria-controls="note-panel-outline" aria-selected="<%= sidebarView === 'outline' %>" tabindex="<%= sidebarView === 'outline' ? '0' : '-1' %>">目录</button>
-        <button id="note-tab-backlinks" type="button" role="tab" data-note-tab="backlinks" aria-controls="note-panel-backlinks" aria-selected="<%= sidebarView === 'backlinks' %>" tabindex="<%= sidebarView === 'backlinks' ? '0' : '-1' %>">反向链接<% if (backlinks.length) { %><span class="note-sidebar-count"><%= backlinks.length %></span><% } %></button>
+        <button id="note-tab-backlinks" type="button" role="tab" data-note-tab="backlinks" aria-controls="note-panel-backlinks" aria-selected="<%= sidebarView === 'backlinks' %>" tabindex="<%= sidebarView === 'backlinks' ? '0' : '-1' %>">反向链接<span class="note-sidebar-count"><%= backlinkCount %></span></button>
       </div>
       <div id="note-panel-outline" class="note-sidebar-panel" role="tabpanel" aria-labelledby="note-tab-outline" tabindex="0" data-note-panel="outline"<% if (sidebarView !== 'outline') { %> hidden<% } %>>
         <% if (outline.length) { %>
@@ -81,11 +85,42 @@
         <% } else { %><p class="note-links-empty">暂无标题</p><% } %>
       </div>
       <div id="note-panel-backlinks" class="note-sidebar-panel" role="tabpanel" aria-labelledby="note-tab-backlinks" tabindex="0" data-note-panel="backlinks"<% if (sidebarView !== 'backlinks') { %> hidden<% } %>>
-        <% if (backlinks.length) { %>
-          <ul class="notelist">
-            <% backlinks.forEach(link => { %><li><a href="/note/<%= encodePath(link.path) %>"><%= link.title %></a></li><% }) %>
-          </ul>
-        <% } else { %><p class="note-links-empty">暂无反向链接</p><% } %>
+        <section class="note-relations" aria-labelledby="backlinks-title">
+          <h2 id="backlinks-title">引用此笔记 <span class="note-sidebar-count"><%= backlinks.length %></span></h2>
+          <% if (backlinks.length) { %><ul class="relation-list">
+            <% backlinks.forEach((source, index) => { const href = `/note/${encodePath(source.path)}`; %>
+              <li class="backlink-group">
+                <div class="backlink-source"><a class="backlink-source-title" href="<%= href %>"><%= source.title %></a><span class="relation-chip"><%= ui.sectionName(source.section) %></span></div>
+                <% source.contexts.forEach((ctx, i) => { %>
+                  <% if (i === 3) { %><button type="button" class="backlink-toggle" aria-expanded="false" aria-controls="backlink-more-<%= index %>" data-more-label="展开其余 <%= source.contexts.length - 3 %> 处">展开其余 <%= source.contexts.length - 3 %> 处</button><div id="backlink-more-<%= index %>" hidden><% } %>
+                  <a class="backlink-snippet" href="<%= href %>#L<%= ctx.blockLine %>">
+                    <% if (ctx.heading) { %><span class="backlink-heading"><%= ctx.heading %></span><% } %>
+                    <span><%- ui.backlinkExcerptHtml(ctx.snippet, ctx.hitTargets) %></span>
+                  </a>
+                <% }); if (source.contexts.length > 3) { %></div><% } %>
+              </li>
+            <% }) %>
+          </ul><% } else { %><p class="note-links-empty">暂无反向链接</p><% } %>
+        </section>
+        <section class="note-relations" aria-labelledby="linked-cards-title">
+          <div class="relation-head">
+            <h2 id="linked-cards-title">关联卡片 <% if (cardSummary) { %><span class="note-sidebar-count"><%= linkedCards.length %></span><% } %></h2>
+            <% if (cardSummary?.activeCount) { %><a class="relation-review" href="<%= reviewHref + (sessionCount ? '' : '&mode=all') %>"><%= sessionCount ? `复习本篇 (${sessionCount})` : `提前巩固 (${cardSummary.activeCount})` %></a><% } %>
+          </div>
+          <% if (linkedCards.length) { %><ul class="relation-list">
+            <% linkedCards.forEach(card => { %>
+              <li class="linked-card is-<%= card.status %>">
+                <div class="linked-card-preview"><%- ui.cardPreview(card.front) %></div>
+                <div class="linked-card-meta">
+                  <span class="relation-chip linked-card-status"><%= card.statusLabel %></span>
+                  <% if (card.fragile) { %><span class="card-fragile">易忘 <%= card.state.lapses %> 次</span><% } %>
+                  <span class="linked-card-deck"><%= card.deck %></span>
+                  <% if (!readOnly) { %><a class="linked-card-edit" href="/cards/edit?id=<%= encodeURIComponent(card.id) %>&amp;returnTo=<%= encodeURIComponent(returnTo) %>">编辑</a><% } %>
+                </div>
+              </li>
+            <% }) %>
+          </ul><% } else if (cardSummary) { %><p class="note-links-empty">暂无关联卡片</p><% } else { %><p class="note-links-empty">关联卡片暂时无法读取。<a href="/health">查看资料库健康</a></p><% } %>
+        </section>
       </div>
     </aside>
   <% } %>

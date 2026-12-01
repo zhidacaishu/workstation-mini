@@ -33,7 +33,7 @@ function createElement(id = '') {
   };
 }
 
-async function loadReview(fetch, queue) {
+async function loadReview(fetch, queue, { scope = {}, storage, search = '', requestJson } = {}) {
   const elements = new Map([
     ['reviewer', createElement('reviewer')],
     ['review-front', createElement('review-front')],
@@ -50,7 +50,8 @@ async function loadReview(fetch, queue) {
     ['review-edit', createElement('review-edit')],
     ['review-suspend', createElement('review-suspend')]
   ]);
-  elements.get('reviewer').dataset.queue = encodeURIComponent(JSON.stringify(queue));
+  Object.assign(elements.get('reviewer').dataset, scope, { queue: encodeURIComponent(JSON.stringify(queue)) });
+  if (storage) elements.set('review-empty', createElement('review-empty'));
   elements.get('reviewer').append = child => {
     elements.get('reviewer').children.push(child);
     if (child.id) elements.set(child.id, child);
@@ -78,9 +79,11 @@ async function loadReview(fetch, queue) {
   const windowListeners = new Map();
   const source = await fs.readFile(path.join(__dirname, '..', 'src', 'public', 'review.js'), 'utf8');
   let uuid = 0;
-  vm.runInNewContext(source, {
+  const context = vm.createContext({
     document,
-    window: { addEventListener(type, handler) { windowListeners.set(type, handler); } },
+    window: { location: { search }, workstationUI: { requestJson }, addEventListener(type, handler) { windowListeners.set(type, handler); } },
+    sessionStorage: storage && { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    history: { replaceState() {} }, URLSearchParams,
     fetch,
     JSON,
     decodeURIComponent,
@@ -90,6 +93,8 @@ async function loadReview(fetch, queue) {
     crypto: { randomUUID: () => `event-${++uuid}` },
     setTimeout: callback => { callback(); return 1; }
   });
+  if (storage) vm.runInContext(await fs.readFile(path.join(__dirname, '..', 'src', 'public', 'review-round.js'), 'utf8'), context);
+  vm.runInContext(source, context);
 
   return {
     elements,
@@ -108,6 +113,42 @@ const CARD = { id: 'deck/card', front: '正面', back: '背面', question: '', d
 async function flush() {
   await new Promise(resolve => setImmediate(resolve));
 }
+
+test('编辑/刷新保持笔记、巩固模式和翻面，笔记/模式不匹配不恢复；兼容无新字段快照', async () => {
+  const note = 'reading/语义 & memory.md';
+  const scope = { note, mode: 'all' };
+  const card = { ...CARD, reviewCount: 2 };
+  const storage = new Map();
+  const calls = [];
+  const requestJson = async (route, { json }) => {
+    calls.push({ route, json: JSON.parse(JSON.stringify(json)) });
+    return { cards: [card], undoId: null };
+  };
+  const open = (scope, search = '', queue = [card]) => loadReview(null, queue, { scope, search, storage, requestJson });
+  const first = await open(scope);
+  first.reveal();
+  const saved = JSON.parse(storage.get('review-round-v1'));
+  assert.deepEqual([saved.note, saved.mode, saved.revealed], [note, 'all', true]);
+  const ret = new URL(first.elements.get('review-edit').href, 'http://localhost').searchParams.get('returnTo');
+  const round = new URL(ret, 'http://localhost');
+  assert.deepEqual(Object.fromEntries(round.searchParams), { note, mode: 'all', round: saved.token });
+  const restored = await open(scope, round.search, []);
+  await flush();
+  assert.deepEqual(calls, [{ route: '/api/review-round', json: { deck: '', note, mode: 'all', ids: [card.id], preview: false } }]);
+  assert.equal(restored.elements.get('review-front').innerHTML, card.front);
+  assert.equal(restored.elements.get('review-back').hidden, false);
+  for (const other of [{ note }, { note: 'other.md', mode: 'all' }, {}]) {
+    storage.set('review-round-v1', JSON.stringify(saved));
+    const fresh = await open(other, '?round=' + saved.token);
+    assert.equal(fresh.elements.get('review-back').hidden, true, '不同范围应开始新一轮');
+  }
+  assert.equal(calls.length, 1);
+  const { note: ignoredNote, mode: ignoredMode, ...legacy } = saved;
+  storage.set('review-round-v1', JSON.stringify(legacy));
+  await open({}, '?round=' + legacy.token, []);
+  await flush();
+  assert.deepEqual(calls.at(-1).json, { deck: '', ids: [card.id], preview: false });
+});
 
 test('focused button、select 和 audio 不被复习快捷键接管', async () => {
   for (const tag of ['BUTTON', 'SELECT', 'AUDIO']) {

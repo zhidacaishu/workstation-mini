@@ -1,22 +1,31 @@
 <%- include('partials/head') %>
+<% const noteHref = '/note/' + encodePath(notePath); %>
 
   <section id="review-empty" class="panel empty-state review-empty" tabindex="-1"<% if (queue.length) { %> hidden<% } %>>
-    <h1><%= deck ? `「${deck}」当前没有到期卡或新卡` : '当前没有到期卡或新卡' %></h1>
+    <h1><%= notePath ? (reviewMode === 'all' ? '本篇没有可复习的关联卡片' : '本篇当前没有到期卡或新卡') : deck ? `「${deck}」当前没有到期卡或新卡` : '当前没有到期卡或新卡' %></h1>
+    <% if (notePath) { %><p><%= noteTitle %></p><% } %>
     <div class="actions">
-      <a class="button" href="/decks">查看卡组</a>
-      <%- include('partials/card-create-button', { buttonClass: 'button primary', file: defaultFile }) %>
+      <% if (notePath) { %>
+        <% if (reviewMode !== 'all') { %><a id="review-early" class="button primary" href="/review?note=<%= encodeURIComponent(notePath) %>&amp;mode=all"<% if (!allLinkedCount) { %> hidden<% } %>>提前巩固全部 <%= allLinkedCount %> 张关联卡片</a><% } %>
+        <a class="button" href="<%= noteHref %>">返回笔记</a>
+      <% } else { %>
+        <a class="button" href="/decks">查看卡组</a>
+        <%- include('partials/card-create-button', { buttonClass: 'button primary', file: defaultFile }) %>
+      <% } %>
     </div>
   </section>
-  <section id="reviewer" class="reviewer"<% if (!queue.length) { %> hidden<% } %> tabindex="-1" data-queue="<%= encodeURIComponent(JSON.stringify(queue)) %>" data-return-to="<%= returnTo %>" data-deck="<%= deck %>">
-    <h1 class="visually-hidden"><%= deck ? `复习 · ${deck}` : '复习' %></h1>
+  <section id="reviewer" class="reviewer"<% if (!queue.length) { %> hidden<% } %> tabindex="-1" data-queue="<%= encodeURIComponent(JSON.stringify(queue)) %>" data-return-to="<%= returnTo %>" data-deck="<%= deck %>" data-note="<%= notePath %>" data-mode="<%= reviewMode %>">
+    <h1 class="<%= notePath ? 'review-context' : 'visually-hidden' %>"><%= notePath ? `${reviewMode === 'all' ? '提前巩固' : '本篇复习'} · ${noteTitle}` : title %></h1>
     <div class="review-progress">
       <div class="review-progress-row">
         <span>剩余 <strong id="review-remaining"><%= queue.length %></strong> 张</span>
         <%# 不再写「到期 N 张 · 新卡 N 张」：那是开场时的数，答几张就过时了；左边的「剩余」和下面的进度条会跟着变。 %>
         <div class="actions review-totals">
-          <a href="/decks">卡组总览</a>
-          <% if (deck) { %><a href="/review">全部卡组</a><% } %>
-          <%- include('partials/card-create-button', { buttonClass: 'review-tool', file: queue[0]?.deckFile || defaultFile }) %>
+          <% if (notePath) { %><a href="<%= noteHref %>">返回笔记</a><% } else { %>
+            <a href="/decks">卡组总览</a>
+            <% if (deck) { %><a href="/review">全部卡组</a><% } %>
+            <%- include('partials/card-create-button', { buttonClass: 'review-tool', file: queue[0]?.deckFile || defaultFile }) %>
+          <% } %>
         </div>
       </div>
       <div class="review-meter" aria-hidden="true"><span id="review-meter-fill"></span></div>
@@ -58,8 +67,10 @@
     <p id="review-failures" class="review-retry" role="alert" hidden></p>
     <div class="actions">
       <button id="review-undo-last" class="button" type="button" aria-keyshortcuts="Z" title="撤销最后一张的评分（快捷键 Z）" hidden>撤销最后一张</button>
-      <a class="button" href="/decks">卡组</a>
-      <%- include('partials/card-create-button', { buttonClass: 'button', file: defaultFile }) %>
+      <% if (notePath) { %><a class="button" href="<%= noteHref %>">返回笔记</a><% } else { %>
+        <a class="button" href="/decks">卡组</a>
+        <%- include('partials/card-create-button', { buttonClass: 'button', file: defaultFile }) %>
+      <% } %>
       <a class="button primary" href="<%= returnTo %>">再来一轮</a>
     </div>
   </section>

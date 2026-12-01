@@ -12,6 +12,7 @@
     { key: 'review', label: '复习', href: '/decks', active: matches('/decks', '/review', '/cards'), badge: counts.review, badgeLabel: '张到期' }
   ];
   const toolItems = [
+    { key: 'graph', label: '关系图谱', href: '/graph', active: matches('/graph') },
     { key: 'history', label: '历史与草稿', href: '/history', active: matches('/history', '/recover') },
     { key: 'health', label: '资料库健康', href: '/health', active: matches('/health') }
   ];
@@ -25,7 +26,7 @@
       : matches('/note')
         ? 'page-reading'
         // 计划页的列表和月历用同一个容器宽度，「列表 / 月历」切换钮切换时不会移位。
-        : matches('/board', '/plan', '/tasks', '/calendar', '/deadlines') ? 'page-canvas' : 'page-work';
+        : matches('/graph', '/board', '/plan', '/tasks', '/calendar', '/deadlines') ? 'page-canvas' : 'page-work';
 %>
 <!doctype html>
 <html lang="zh-CN"<% if (typeof insetChrome !== 'undefined' && insetChrome) { %> class="chrome-inset"<% } %>>

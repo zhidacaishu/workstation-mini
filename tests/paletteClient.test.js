@@ -352,6 +352,27 @@ test('只读模式隐藏写命令但保留搜索和笔记导航', async () => {
   assert.ok(ui.labels().includes('全文搜索「安全」'));
 });
 
+test('关系图谱命令可在只读模式打开；局部命令只在笔记页出现', async () => {
+  const ui = await loadPalette({ readOnly: true });
+  async function search() {
+    ui.dialog.showModal();
+    ui.input.value = '图谱'; ui.input.dispatch('input'); ui.runTimers(); await flush();
+  }
+  await search();
+  assert.ok(!ui.item('在局部图谱中查看当前笔记'));
+  ui.item('关系图谱').dispatch('click');
+  assert.equal(ui.location.href, '/graph');
+  ui.body.dataset.pagePath = '/note/inbox/test.md'; ui.body.dataset.notePath = 'inbox/笔记 #1.md';
+  await search();
+  assert.ok(!ui.item('在局部图谱中查看当前笔记'));
+  const href = '/graph?focus=' + encodeURIComponent(ui.body.dataset.notePath) + '&depth=1';
+  const find = ui.document.getElementById;
+  ui.document.getElementById = id => id === 'note-local-graph' ? { getAttribute: () => href } : find(id);
+  await search();
+  ui.item('在局部图谱中查看当前笔记').dispatch('click');
+  assert.equal(ui.location.href, href);
+});
+
 test('鼠标悬停只更新 active 状态，不替换待点击节点', async () => {
   const ui = await loadPalette();
   ui.keydown(shortcut('ctrl').event);

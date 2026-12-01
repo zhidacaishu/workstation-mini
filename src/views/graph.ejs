@@ -1,0 +1,86 @@
+<%- include('partials/head') %>
+<link rel="stylesheet" href="/static/graph.css">
+<%
+  const glyphs = {
+    graph: 'M7 7 17 5 M7 7l5 11 M17 5l-5 13',
+    settings: 'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 3v6m5 0v6m-7 0v6',
+    plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', fit: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
+    layout: 'M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1', refresh: 'M20 8a8 8 0 1 0 0 8M20 3v5h-5',
+    global: 'm10 6-6 6 6 6M4 12h16', legend: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01'
+  };
+  const icon = key => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${glyphs[key]}"/>${key === 'graph' ? '<circle cx="7" cy="7" r="2.8"/><circle cx="17" cy="5" r="2.1"/><circle cx="12" cy="18" r="3.2"/>' : ''}</svg>`;
+%>
+<section class="graph-workspace" data-graph data-focus="<%= focus %>" data-depth="<%= depth %>" data-readonly="<%= readOnly ? '1' : '0' %>" aria-labelledby="graph-heading">
+  <canvas class="graph-canvas" tabindex="0" aria-label="关系图谱画布" aria-describedby="graph-help"></canvas>
+  <p id="graph-help" class="visually-hidden">拖动节点调整布局，拖动空白平移。加号、减号缩放，0 居中，Esc 取消选择。也可以搜索节点或在图例中打开节点列表。</p>
+  <div class="graph-top">
+    <div class="graph-mode graph-panel">
+      <span class="graph-mode-symbol"><%- icon('graph') %></span>
+      <div class="graph-mode-copy">
+        <h1 id="graph-heading"><%= focus ? '局部图谱' : '全局图谱' %><% if (focus) { %><span class="graph-focus-title" title="<%= focusTitle %>"><%= focusTitle %></span><% } %></h1>
+        <p class="graph-count" aria-live="polite">正在读取关系…</p>
+      </div>
+      <% if (focus) { %>
+      <nav class="graph-depth" aria-label="局部图谱深度">
+        <% [1, 2, 3].forEach(n => { %><a href="/graph?focus=<%= encodeURIComponent(focus) %>&amp;depth=<%= n %>" aria-label="<%= n %> 跳" <%= n === depth ? 'aria-current=page' : '' %>><%= n %></a><% }) %><span aria-hidden="true">跳</span>
+      </nav>
+      <a href="/graph" class="graph-icon-action" title="返回全局图谱" aria-label="返回全局图谱"><%- icon('global') %></a>
+      <% } %>
+    </div>
+    <label class="graph-search graph-panel">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+      <input type="search" aria-label="搜索节点" placeholder="搜索节点" autocomplete="off" spellcheck="false">
+      <span class="graph-search-count" aria-live="polite"></span>
+    </label>
+  </div>
+  <aside class="graph-controls" aria-label="图谱设置">
+    <button type="button" class="graph-panel graph-toggle" aria-controls="graph-drawer" aria-expanded="false"><%- icon('settings') %><span>图谱设置</span></button>
+    <div id="graph-drawer" class="graph-panel graph-drawer" hidden>
+      <fieldset><legend>筛选</legend>
+        <div class="graph-check-grid">
+          <% for (const [key, label, on] of [['missing', '待建双链', true], ['isolates', '孤立笔记', true], ['tags', '标签节点', false], ['calendar', '月历备注', false]]) { %>
+          <label><input type="checkbox" data-filter="<%= key %>" <%= on ? 'checked' : '' %>><%= label %></label>
+          <% } %>
+        </div>
+        <div class="graph-sections" aria-label="分区筛选"></div>
+      </fieldset>
+      <fieldset><legend>显示</legend>
+        <% for (const [key, label, min, max, step, val] of [['nodeSize','节点大小',0.65,1.8,0.05,1],['labelThreshold','标签阈值',0,2,0.05,0.7]]) { %>
+        <label class="graph-slider"><span><%= label %></span><input aria-label="<%= label %>" type="range" data-option="<%= key %>" min="<%= min %>" max="<%= max %>" step="<%= step %>" value="<%= val %>"><output><%= val %></output></label>
+        <% } %>
+        <label class="graph-check"><input type="checkbox" data-filter="arrows">连线箭头</label>
+      </fieldset>
+      <fieldset><legend>力学</legend>
+        <% for (const [key, label, min, max, step, val] of [['centerStrength','中心引力',0,0.3,0.01,0.06],['repelStrength','节点斥力',50,800,5,260],['linkStrength','连线弹力',0.05,1,0.01,0.35],['linkDistance','连线距离',30,220,1,88]]) { %>
+        <label class="graph-slider"><span><%= label %></span><input aria-label="<%= label %>" type="range" data-option="<%= key %>" min="<%= min %>" max="<%= max %>" step="<%= step %>" value="<%= val %>"><output><%= val %></output></label>
+        <% } %>
+      </fieldset>
+      <button type="button" class="graph-reset" data-graph-reset>重置默认</button>
+    </div>
+  </aside>
+  <div class="graph-message" role="status" hidden>
+    <span class="graph-empty-mark"><%- icon('graph') %></span><h2></h2><p></p>
+    <a class="button small" hidden></a><button type="button" class="button small" hidden></button>
+  </div>
+  <div class="graph-tooltip graph-panel" role="tooltip" hidden><strong></strong><p></p><p></p></div>
+  <section class="graph-selection graph-panel" aria-label="所选节点" hidden>
+    <div><strong></strong><span></span></div><nav aria-label="节点操作"></nav>
+    <button type="button" class="graph-icon-action" title="取消选中" aria-label="取消选中"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  </section>
+  <details class="graph-legend graph-panel"><summary><%- icon('legend') %>图例</summary>
+    <ul></ul><button type="button" class="graph-reset" data-node-list>节点列表</button>
+  </details>
+  <div class="graph-tools graph-panel" role="group" aria-label="画布工具">
+    <% for (const [key, label] of [['plus','放大'],['minus','缩小'],['fit','自适应居中'],['layout','轻摇整理'],['refresh','刷新数据']]) { %>
+    <button type="button" class="graph-icon-action" data-graph-tool="<%= key %>" title="<%= label %>" aria-label="<%= label %>"><%- icon(key) %></button>
+    <% } %>
+  </div>
+  <dialog class="graph-directory" aria-labelledby="graph-list-title"><header><h2 id="graph-list-title">节点列表</h2><button type="button" class="button small" data-list-close>关闭</button></header>
+    <input type="search" aria-label="筛选节点列表" placeholder="筛选节点列表">
+    <div class="graph-table-scroll"><table><thead><tr><th scope="col">节点</th><th scope="col">分区</th><th scope="col">入链 / 出链</th><th scope="col">卡片 / 到期</th></tr></thead><tbody></tbody></table></div>
+    <footer><button type="button" class="button small" data-list-prev>上一页</button><span aria-live="polite"></span><button type="button" class="button small" data-list-next>下一页</button></footer>
+  </dialog>
+</section>
+<script src="/static/graph-physics.js" defer></script>
+<script src="/static/graph.js" defer></script>
+<%- include('partials/foot') %>

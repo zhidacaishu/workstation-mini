@@ -1,6 +1,8 @@
 const express = require('express');
 
 const { renderMarkdown } = require('../markdown');
+const { linkedCardsForNote, extractBacklinkContexts, readContextCards } = require('../noteContext');
+const { DEFAULT_NEW_LIMIT } = require('../reviewService');
 const { buildIndexResolver } = require('../vault/wikilink');
 const { isSafeRelativePath, isNotePath, toPosix, sectionOf, encodePath, withNoteExtension, basename } = require('../vault/paths');
 const { readNote, writeNote, deleteNote } = require('../vault/note');
@@ -8,7 +10,7 @@ const { enqueueNote } = require('../vault/note-queue');
 const { removeDraft } = require('../vault/history');
 const { httpError, blockWhenReadOnly, writeHandler, setFlash } = require('./http');
 
-function createNoteRoutes({ config, db, indexer, search, getIndexStatus }) {
+function createNoteRoutes({ config, db, indexer, search, review, now = () => new Date(), getIndexStatus }) {
   const router = express.Router();
   // 只读模式拒绝一切会改动 Markdown 的请求。
   const guard = blockWhenReadOnly(config, '不能修改笔记。');
@@ -74,8 +76,9 @@ function createNoteRoutes({ config, db, indexer, search, getIndexStatus }) {
     // 免得每次去翻格式；用户可以删掉不需要的行。
     const isProject = (notePath || `${folder}/`).startsWith('experiments/');
     const yamlTitle = title ? JSON.stringify(title) : '';
-    const rawReturn = String(req.query.returnTo || '');
-    const cancelHref = /^\/(?:$|search|plan|board\/experiment|decks|cards|history|health|guide)(?:[/?#]|$)/.test(rawReturn)
+    const rawReturn = req.query.returnTo;
+    const cancelHref = typeof rawReturn === 'string' && !/[\\\x00-\x1f\x7f]/.test(rawReturn)
+      && /^\/(?:search|plan|board\/experiment|decks|cards|history|health|guide|graph)?(?:[?#].*)?$/.test(rawReturn)
       ? rawReturn
       : isProject ? '/board/experiment' : '/';
     res.render('edit', {
@@ -113,27 +116,22 @@ function createNoteRoutes({ config, db, indexer, search, getIndexStatus }) {
         throw httpError(404, `这篇笔记已被删除或移动：${notePath}`);
       }
       if (!indexed && !note.parseError) indexer?.scan({ paths: [notePath] }).catch(() => {});
-      if (note.parseError) {
-        // frontmatter 写坏了：照样打开，显示原文和修复入口，而不是一个 500。
-        res.render('note', {
-          title: note.title,
-          note: { ...note, section: sectionOf(notePath), tags: [], data: {} },
-          html: '',
-          outline: [],
-          parseError: note.parseError,
-          backlinks: db.backlinks(notePath)
-        });
-        return;
-      }
+      const resolve = resolver();
+      const backlinks = db.backlinksWithBody(notePath).map(({ body, ...source }) => ({
+        ...source,
+        contexts: extractBacklinkContexts(body, notePath, resolve, { notePath: source.path, title: source.title, readOnly: config.readOnly })
+      }));
+      const cards = await readContextCards(review);
+      const cardSummary = cards && linkedCardsForNote(cards, notePath, resolve, { nowIso: now().toISOString(), today: res.locals.today });
       const outline = [];
-      // 非只读时阅读页的待办可以直接勾选，提交到 /tasks/update，和计划页同一条路径。
-      const html = renderMarkdown(note.body, resolver(), { notePath, today: res.locals.today, taskToggle: !config.readOnly, title: note.title, readOnly: config.readOnly, outline });
+      // frontmatter 写坏了仍显示原文和修复入口；非只读的正常正文才提供待办勾选。
+      const html = note.parseError ? '' : renderMarkdown(note.body, resolve, { notePath, today: res.locals.today, taskToggle: !config.readOnly, title: note.title, readOnly: config.readOnly, outline });
       res.render('note', {
         title: note.title,
-        note,
-        parseError: '',
-        html, outline,
-        backlinks: db.backlinks(notePath)
+        note: note.parseError ? { ...note, section: sectionOf(notePath), tags: [], data: {} } : note,
+        parseError: note.parseError || '', html, outline, backlinks, inGraph: Boolean(indexed),
+        linkedCards: cardSummary?.cards || [], cardSummary,
+        sessionCount: cardSummary ? cardSummary.dueCount + Math.min(cardSummary.freshCount, DEFAULT_NEW_LIMIT) : 0
       });
     } catch (error) {
       next(error);

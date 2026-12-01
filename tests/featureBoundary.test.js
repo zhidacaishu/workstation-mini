@@ -26,9 +26,9 @@ async function setup(t, readOnly = false) {
   return { app, vaultDir };
 }
 
-test('未接入的 AI、图谱、回顾模块和旧计划模板已移除', async () => {
+test('未接入的 AI、回顾模块和旧计划模板已移除', async () => {
   for (const relative of [
-    'src/llm.js', 'src/graph.js', 'src/highlights.js',
+    'src/llm.js', 'src/highlights.js',
     'src/views/tasks.ejs', 'src/views/calendar.ejs', 'src/views/deadlines.ejs'
   ]) {
     await assert.rejects(fs.access(path.join(__dirname, '..', relative)), { code: 'ENOENT' });

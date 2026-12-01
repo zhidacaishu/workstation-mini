@@ -13,6 +13,18 @@
 
   /* 画布比第一版提亮一档：卡片层次靠描边和白底，不靠整片灰。 */
   --bg: #f8f9fa;
+  --graph-grid: #dee3e8;
+  --graph-edge: #adb8c6;
+  --graph-edge-active: #547eaf;
+  --graph-label: #394556;
+  --graph-research: #4994d3;
+  --graph-experiments: #197650;
+  --graph-reading: #6b459c;
+  --graph-learning: #b08029;
+  --graph-inbox: #727e8d;
+  --graph-calendar: #9099a9;
+  --graph-tag: #578185;
+  --graph-missing: #808c9b;
   --rail: #eff1f3;
   --rail-line: #dde0e5;
   --surface: #ffffff;
@@ -146,6 +158,18 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0c0e11;
+    --graph-grid: #20252c;
+    --graph-edge: #414c59;
+    --graph-edge-active: #85a9d4;
+    --graph-label: #c4ccd5;
+    --graph-research: #5596cb;
+    --graph-experiments: #25835c;
+    --graph-reading: #70529f;
+    --graph-learning: #ba8c42;
+    --graph-inbox: #8c97a4;
+    --graph-calendar: #737c88;
+    --graph-tag: #83a3a4;
+    --graph-missing: #8c98a7;
     --rail: #08090b;
     --rail-line: #1c2026;
     --surface: #13161a;

@@ -59,6 +59,7 @@
   let reloadTimer = null;
 
   function commandCatalog(query) {
+    const localGraph = document.getElementById('note-local-graph');
     return [
       {
         // 输入里带斜杠或 .md 的当作路径，其余当作标题：新笔记按标题自动生成路径。
@@ -142,6 +143,15 @@
         keywords: ['复习', 'review'],
         run: () => navigate('/review')
       },
+      {
+        label: '关系图谱', hint: '浏览全库双链与标签', icon: '工具',
+        keywords: ['图谱', '双链', 'graph'], run: () => navigate('/graph')
+      },
+      ...(localGraph ? [{
+        label: '在局部图谱中查看当前笔记', hint: '', icon: '工具',
+        keywords: ['图谱', '关系图谱', 'graph'],
+        run: () => navigate(localGraph.getAttribute('href'))
+      }] : []),
       {
         label: '历史与草稿',
         hint: '查看旧版本与未保存草稿',

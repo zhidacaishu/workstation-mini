@@ -218,10 +218,12 @@ test('属性区写坏、从没进过索引的笔记照样能打开，显示原�
   for (const notePath of ['research/broken.md', 'research/evil.md']) {
     const page = await request(c.app).get('/note/' + notePath).expect(200);
     assert.match(page.text, /打开编辑器修复/, notePath);
+    assert.doesNotMatch(page.text, /id="note-local-graph"/, notePath);
     assert.match(page.text, notePath.includes('evil') ? /别执行我/ : /正文还在/);
   }
   const fresh = await request(c.app).get('/note/fresh.md').expect(200);
   assert.match(fresh.text, /还没扫到/);
+  assert.match(fresh.text, /id="note-local-graph"/);
   await c.indexer.idle?.();
   await request(c.app).get('/note/missing.md').expect(404);
   await fs.mkdir(path.join(c.notes, 'folder.md'));

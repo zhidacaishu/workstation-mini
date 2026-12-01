@@ -4,6 +4,7 @@ const katex = require('katex');
 const { toLocalDate } = require('./templates');
 const { addDays, weekdayOf } = require('./dates');
 const { createReviewService } = require('./reviewService');
+const { parseWikilinks, maskCode } = require('./vault/wikilink');
 
 // 界面字体随应用打包，不依赖在线字体服务。中文用思源黑体（Noto Sans SC）的
 // 可变字体，按 unicode-range 切成小块，浏览器只取页面实际用到的字。
@@ -51,7 +52,7 @@ const CARD_TYPES = {
 };
 
 function sectionName(value) {
-  return SECTION_NAMES[value] || value || '未分区';
+  return Object.hasOwn(SECTION_NAMES, value) ? SECTION_NAMES[value] : value || '未分区';
 }
 
 /** frontmatter 里的日期可能被 YAML 解析成 Date，也可能是字符串。 */
@@ -150,6 +151,11 @@ function plainSnippet(value) {
 const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => HTML_ESCAPES[char]);
 const PREVIEW_MATH = /\$\$([^$]+?)\$\$|\$([^$\n]+?)\$/g;
+function previewFormula(tex) {
+  try {
+    return katex.renderToString(tex, { output: 'html', trust: false, throwOnError: false, strict: 'ignore', maxExpand: 1000, maxSize: 20 });
+  } catch { return escapeHtml(tex); }
+}
 
 /**
  * 搜索结果摘要：去掉 Markdown 记号、行内公式排成 KaTeX、块公式省略，并把查询词标出来。
@@ -183,9 +189,49 @@ function excerptHtml(value, query = '') {
   // 先按公式占位符分段，再只对普通文本高亮；避免数字查询改坏占位符或 HTML 实体。
   return text.split(/\u0000(\d+)\u0000/g).map((part, index) => index % 2 === 0
     ? highlightText(part)
-    : formulas[part] === undefined ? '' : katex.renderToString(formulas[part], {
-      output: 'html', throwOnError: false, strict: 'ignore', trust: false, maxExpand: 1000, maxSize: 20
-    })).join('');
+    : formulas[part] === undefined ? '' : previewFormula(formulas[part])).join('');
+}
+
+/** 摘录不是可执行 Markdown：只允许可信的公式渲染和原文确实命中的双链标记。 */
+function backlinkExcerptHtml(snippet, hitTargets = []) {
+  const source = String(snippet ?? '').replace(/\u0000/g, '�');
+  const mathRanges = [];
+  const links = parseWikilinks(source, { mathRanges });
+  const spans = mathRanges.map(({ start, end, block }) => ({ start, end, html: block ? ' … ' : previewFormula(source.slice(start + 1, end - 1)) }));
+  const masked = maskCode(source);
+  const overlaps = (start, end) => spans.some(s => s.start < end && start < s.end);
+  // 单行 $$...$$ 也省略，代码里的美元符不参与配对。
+  for (const match of masked.matchAll(/\$\$[^$]+?\$\$/g)) {
+    const end = match.index + match[0].length;
+    if (!overlaps(match.index, end)) spans.push({ start: match.index, end, html: ' … ' });
+  }
+  const targets = new Set(hitTargets);
+  const exact = new Map([...targets].filter(hit => typeof hit === 'object').map(hit => [hit.index, hit]));
+  // 摘录窗口可能从跨行代码中间开始。优先用整篇扫描确认的偏移，不按同名普通文字着色。
+  for (const hit of exact.values()) spans.push({ start: hit.index, end: hit.end, html: `<mark class="backlink-hit">${escapeHtml(hit.label)}</mark>` });
+  for (const { index, end, target, display, heading } of links) {
+    if (exact.has(index)) continue;
+    const label = escapeHtml(display || [target.split('/').at(-1), heading].filter(Boolean).join(' › '));
+    spans.push({ start: index, end, html: targets.has(target) ? `<mark class="backlink-hit">${label}</mark>` : label });
+  }
+  // 也容许调用方传入已经截断的摘录：只丢弃省略号与孤立定界符之间的残片，
+  // 不跨越已经识别的链接/公式，也不移动上面按原文记录的位置。
+  if (source.startsWith('…') || source.endsWith('…')) {
+    const stray = [...masked.matchAll(/(?<!\\)\${1,2}/g)].filter(m => !overlaps(m.index, m.index + m[0].length));
+    const first = stray[0], last = stray.at(-1);
+    if (first && source.startsWith('…') && !overlaps(0, first.index + first[0].length)) spans.push({ start: 0, end: first.index + first[0].length, html: '…' });
+    if (last && source.endsWith('…') && !overlaps(last.index, source.length)) spans.push({ start: last.index, end: source.length, html: '…' });
+  }
+  const fragments = [];
+  let raw = '', cursor = 0;
+  for (const { start, end, html } of spans.sort((a, b) => a.start - b.start)) {
+    if (start < cursor) continue;
+    raw += source.slice(cursor, start) + `\u0000${fragments.push(html) - 1}\u0000`;
+    cursor = end;
+  }
+  // 尚未闭合的源码不是公式，保持纯文本。占位符先过转义再还原，不会高亮到 HTML 实体里。
+  return escapeHtml(plainSnippet((raw + source.slice(cursor)).replace(/\s+/g, ' ')))
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => fragments[i]);
 }
 
 /**
@@ -198,9 +244,7 @@ function cardPreview(value, limit = 240) {
   // 占位符用 \u0000 包住编号；原文里自带的 \u0000 先去掉，免得被当成占位符。
   const text = String(value || '').replace(/\u0000/g, '').replace(/\s+/g, ' ').trim().slice(0, limit)
     .replace(PREVIEW_MATH, (match, block, inline) => `\u0000${formulas.push(block ?? inline) - 1}\u0000`);
-  return escapeHtml(plainSnippet(text)).replace(/\u0000(\d+)\u0000/g, (match, index) => formulas[index] === undefined ? '' : katex.renderToString(formulas[index], {
-    output: 'html', throwOnError: false, strict: 'ignore', trust: false, maxExpand: 1000, maxSize: 20
-  }));
+  return escapeHtml(plainSnippet(text)).replace(/\u0000(\d+)\u0000/g, (match, index) => formulas[index] === undefined ? '' : previewFormula(formulas[index]));
 }
 
 /** 待办标题等单行文字：公式排出来，Markdown 记号去掉。 */
@@ -256,6 +300,7 @@ const NAV_ICONS = {
   projects: '<path d="M9 3h6M10 3v6l-6 10a1 1 0 0 0 1 2h14a1 1 0 0 0 1-2L14 9V3"/><path d="M8 15h8"/>',
   plan: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 11h18M8 15h2M14 15h2"/>',
   review: '<rect x="5" y="7" width="15" height="14" rx="2"/><path d="M3 16V4a1 1 0 0 1 1-1h12M10 14l2 2 4-4"/>',
+  graph: '<path d="m7 7 9 3M6 9l3 7m3 1 5-5"/><circle cx="5" cy="6" r="2.5"/><circle cx="18" cy="10" r="3"/><circle cx="10" cy="18" r="2.5"/>',
   history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   health: '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -280,6 +325,7 @@ module.exports = {
   plainSnippet,
   inlineTitle,
   excerptHtml,
+  backlinkExcerptHtml,
   cardPreview,
   dayDiff,
   addDays,

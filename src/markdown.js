@@ -4,13 +4,11 @@ const hljs = require('highlight.js/lib/core');
 const katex = require('katex');
 const { installMathSyntax, maskMath } = require('./mathSyntax');
 
-const { maskCode, headingFragment, wikilinkFragment, wikilinkParts } = require('./vault/wikilink');
+const { maskCode, headingFragment, wikilinkFragment, wikilinkParts, wikilinkMatches, isAttachmentTarget } = require('./vault/wikilink');
 const { toPosix, wikilinkTarget, encodePath } = require('./vault/paths');
 const { stripMachineDirectives } = require('./machineDirectives');
 const { isValidDateString } = require('./dates');
 const { toLocalDate } = require('./templates');
-
-const WIKILINK_PATTERN = /\[\[([^\]\n|#]+)(?:#([^\]\n|]+))?(?:\|([^\]\n]+))?\]\]/g;
 
 // 笔记在 vault 里位于 notes/ 之下，而二进制资源在 attachments/ 和 audio/。
 // 要把笔记里的相对路径解析成 vault 相对路径，就得先补回这一层。
@@ -187,7 +185,7 @@ md.inline.ruler.before('text', 'task_date', (state, silent) => {
     state.taskLinks = md.linkify.match(state.src) || [];
     if (state.src.includes('[[')) {
       const masked = maskMath(maskCode(state.src));
-      for (const match of masked.matchAll(WIKILINK_PATTERN)) {
+      for (const { match } of wikilinkMatches(masked)) {
         state.taskLinks.push({ index: match.index, lastIndex: match.index + match[0].length });
       }
     }
@@ -352,14 +350,13 @@ function replaceWikilinks(markdown, resolve, notePath = '', { linkMissing = true
   const masked = maskMath(maskCode(source));
   const replacements = [];
 
-  for (const match of masked.matchAll(WIKILINK_PATTERN)) {
+  for (const { match, isEmbed } of wikilinkMatches(masked)) {
     const parts = wikilinkParts(match);
     const literal = parts.target.trim();
     const section = parts.heading;
     const display = escapeMarkdownText((match[3] || '').trim() || literal);
 
     // 附件嵌入按文件类型渲染，笔记目标交给双链解析器。
-    const isEmbed = source[match.index - 1] === '!';
     // 嵌入的替换范围连同前面那个 `!` 一起，否则会剩下一个 `!![...]()`，
     // 或者把指向笔记的链接变成一张坏图。
     const start = isEmbed ? match.index - 1 : match.index;
@@ -371,7 +368,7 @@ function replaceWikilinks(markdown, resolve, notePath = '', { linkMissing = true
       replacements.push({ start, end: match.index + match[0].length, text: `[${display}](${markdownDestination(resolveResourceHref(literal, notePath))})` });
       continue;
     }
-    if (isEmbed && /\.[a-z0-9]{2,5}$/i.test(literal) && !/\.md$/i.test(literal)) {
+    if (isEmbed && isAttachmentTarget(literal)) {
       // PDF、压缩包等应用不提供的附件：只显示文件名，不生成坏图或死链。
       replacements.push({ start, end: match.index + match[0].length, text: display });
       continue;
@@ -433,16 +430,20 @@ function dropLeadingTitle(tokens, title) {
   tokens.splice(0, 3);
 }
 
+function headingText(inline) {
+  return (inline.children || []).map(child => {
+    if (['text', 'code_inline', 'image', 'math_inline'].includes(child.type)) return child.content;
+    return ['softbreak', 'hardbreak'].includes(child.type) ? ' ' : '';
+  }).join('').replace(/\s+/g, ' ').trim();
+}
+
 // 和正文共用解析结果与锚点，避免代码块伪标题、重复标题或被省略的页标题进入目录。
 function collectOutline(tokens, outline) {
   const parents = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index], inline = tokens[index + 1];
     if (token.type !== 'heading_open' || inline?.type !== 'inline' || !token.attrGet('id')) continue;
-    const text = (inline.children || []).map(child => {
-      if (['text', 'code_inline', 'image', 'math_inline'].includes(child.type)) return child.content;
-      return ['softbreak', 'hardbreak'].includes(child.type) ? ' ' : '';
-    }).join('').replace(/\s+/g, ' ').trim();
+    const text = headingText(inline);
     if (!text) continue;
     const heading = { id: token.attrGet('id'), level: Number(token.tag.slice(1)), text, children: [] };
     while (parents.length && parents.at(-1).level >= heading.level) parents.pop();
@@ -451,14 +452,36 @@ function collectOutline(tokens, outline) {
   }
 }
 
-function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = true, images = true, today = '', taskToggle = false, title = '', readOnly = false, outline = null } = {}) {
-  const visible = stripMachineDirectives(body);
-  const source = replaceWikilinks(visible, resolve, notePath, { linkMissing: !readOnly });
-  // 替换双链和去掉机器指令都不增删行，所以这里的行号与索引里的待办行号一致。
-  const env = { notePath, images, today, taskToggle };
+function readingTokens(visible, resolve, env, { title, readOnly, anchors = true }) {
+  const source = replaceWikilinks(visible.replace(/\r\n?/g, '\n'), resolve, env.notePath, { linkMissing: !readOnly });
   const tokens = md.parse(source, env);
   if (title) dropLeadingTitle(tokens, title);
   if (anchors) assignAnchors(tokens);
+  return tokens;
+}
+
+// 摘录取正文块的行区间，跳转则用真正获得 id 的元素。紧凑列表段落本身隐藏，
+// 继承 li 的锚点；表格单元格没有 map，用 tr 切摘录、用 table 的 id 跳转。
+function readingContextBlocks(visible, resolve, { notePath = '', title = '', readOnly = false } = {}) {
+  const tokens = readingTokens(visible, resolve, { notePath }, { title, readOnly });
+  const blocks = [], parents = [];
+  let heading = '';
+  for (const [i, token] of tokens.entries()) {
+    if (token.nesting < 0) { parents.pop(); continue; }
+    if (!token.nesting) continue;
+    const anchor = token.attrGet('id') || parents.at(-1);
+    parents.push(anchor);
+    if (anchor && token.map && ['paragraph_open', 'heading_open', 'tr_open'].includes(token.type)) {
+      blocks.push({ first: token.map[0] + 1, last: token.map[1], blockLine: Number(anchor.slice(1)), heading });
+    }
+    if (token.type === 'heading_open') heading = headingText(tokens[i + 1]);
+  }
+  return blocks;
+}
+
+function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = true, images = true, today = '', taskToggle = false, title = '', readOnly = false, outline = null } = {}) {
+  const env = { notePath, images, today, taskToggle };
+  const tokens = readingTokens(stripMachineDirectives(body), resolve, env, { title, readOnly, anchors });
   if (outline) collectOutline(tokens, outline);
   return md.renderer.render(tokens, md.options, env);
 }
@@ -482,4 +505,4 @@ function firstMarkdownHeading(body) {
   return index < 0 ? '' : tokens[index + 1].content.trim();
 }
 
-module.exports = { firstMarkdownHeading, renderMarkdown, replaceWikilinks, escapeMarkdownText, resolveResourceHref, listTaskItems };
+module.exports = { firstMarkdownHeading, renderMarkdown, readingContextBlocks, replaceWikilinks, escapeMarkdownText, resolveResourceHref, listTaskItems };

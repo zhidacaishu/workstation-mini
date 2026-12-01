@@ -3,12 +3,14 @@ const path = require('node:path');
 
 const { loadAllCards, listCardFiles } = require('./cards');
 const { createReviewStore, replay, newCardState, State } = require('./review');
+const { buildIndexResolver } = require('./vault/wikilink');
+const { cardNotePaths } = require('./noteContext');
 
 // 一次学习会话里最多引入多少张新卡。没有上限的话，新建一批卡片的当天
 // 会被几百张新卡淹没，接下来几天的复习量也跟着爆掉。
 const DEFAULT_NEW_LIMIT = 20;
 
-function createReviewService({ vaultDir, device, now = () => new Date() }) {
+function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
   const store = createReviewStore({ vaultDir, device, now });
 
   // 卡片文件的解析结果缓存。个人卡库就几千张，全量解析是毫秒级，
@@ -78,26 +80,39 @@ function createReviewService({ vaultDir, device, now = () => new Date() }) {
    * 到期的排前面（越早到期越靠前），新卡排后面并限量。先还债再学新的，
    * 否则积压会越滚越大。
    */
-  async function queue({ deck = '', newLimit = DEFAULT_NEW_LIMIT } = {}) {
+  async function queue({ deck = '', note = '', mode = '', cardIds, newLimit = DEFAULT_NEW_LIMIT, resolver } = {}) {
     const nowIso = now().toISOString();
     const all = await withStates();
-    // 暂停的卡不进复习队列，复习记录保留，恢复后接着排。
-    const scoped = all.filter(card => !card.suspended && (!deck || card.deck === deck));
-
-    const due = scoped
-      .filter(card => card.state.state !== State.New && card.state.due <= nowIso)
-      .sort((a, b) => (a.state.due < b.state.due ? -1 : a.state.due > b.state.due ? 1 : a.id.localeCompare(b.id)));
-
-    const fresh = scoped
-      .filter(card => card.state.state === State.New)
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .slice(0, Math.max(0, newLimit));
-
-    let nextDue = null;
-    for (const { state } of scoped) {
-      if (state.state !== State.New && state.due > nowIso && (!nextDue || state.due < nextDue)) nextDue = state.due;
+    const wanted = cardIds == null ? null : new Set(cardIds);
+    // 已算好关联集合的页面可传 ID；否则在取队列的同一份快照里解析笔记关联。
+    const resolve = note && !wanted ? resolver || buildIndexResolver(db) : null;
+    const due = [], newCards = [], upcoming = [];
+    let nextDue = null, activeCount = 0;
+    for (const card of all) {
+      if (card.suspended || (deck && card.deck !== deck) || (wanted && !wanted.has(card.id))) continue;
+      if (resolve && !cardNotePaths(card, resolve).has(note)) continue;
+      activeCount++;
+      if (card.state.state === State.New) newCards.push(card);
+      else if (card.state.due <= nowIso) due.push(card);
+      else {
+        if (!nextDue || card.state.due < nextDue) nextDue = card.state.due;
+        if (mode === 'all') upcoming.push(card);
+      }
     }
-    return { due, fresh, cards: [...due, ...fresh], nextDue };
+    const byId = (a, b) => a.id.localeCompare(b.id);
+    const byDue = (a, b) => a.state.due.localeCompare(b.state.due) || byId(a, b);
+    due.sort(byDue);
+    newCards.sort(byId);
+    const fresh = mode === 'all' ? newCards : newCards.slice(0, Math.max(0, newLimit));
+    if (mode !== 'all') return { due, fresh, cards: [...due, ...fresh], nextDue, activeCount };
+
+    // FSRS 的稳定性以天为单位；记忆不足一天或已失误多次的卡片值得先于新卡巩固。
+    const weak = [], rest = [];
+    for (const card of upcoming) {
+      (card.state.lapses >= 2 || card.state.stability < 1 ? weak : rest).push(card);
+    }
+    weak.sort((a, b) => b.state.lapses - a.state.lapses || a.state.stability - b.state.stability || byDue(a, b));
+    return { due, fresh, cards: [...due, ...weak, ...fresh, ...rest.sort(byDue)], nextDue, activeCount };
   }
 
   async function stats() {

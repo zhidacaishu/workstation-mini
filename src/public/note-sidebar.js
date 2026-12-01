@@ -1,6 +1,30 @@
 (() => {
+  // 来源笔记本身可能没有侧栏，行锚落点的提示仍须生效。
+  let flashed, clearFlash;
+  function flashAnchor() {
+    flashed?.classList.remove('is-anchor-flash');
+    clearTimeout(clearFlash);
+    const id = location.hash.slice(1);
+    flashed = /^L[1-9]\d*$/.test(id) ? document.getElementById(id) : null;
+    if (!flashed?.closest('.prose')) return;
+    flashed.classList.add('is-anchor-flash');
+    clearFlash = setTimeout(() => flashed?.classList.remove('is-anchor-flash'), 900);
+  }
+  window.addEventListener('hashchange', flashAnchor);
+  flashAnchor();
+
   const sidebar = document.querySelector('[data-note-sidebar]');
   if (!sidebar) return;
+
+  for (const button of sidebar.querySelectorAll('.backlink-toggle')) {
+    button.addEventListener('click', () => {
+      const extra = document.getElementById(button.getAttribute('aria-controls'));
+      const expanded = extra.hidden;
+      extra.hidden = !expanded;
+      button.setAttribute('aria-expanded', String(expanded));
+      button.textContent = expanded ? '收起摘录' : button.dataset.moreLabel;
+    });
+  }
 
   const tablist = sidebar.querySelector('.note-sidebar-tabs');
   const tabs = [...sidebar.querySelectorAll('[data-note-tab]')];
@@ -51,6 +75,11 @@
       selectTab(tabs[next], true);
     });
   });
+
+  if (location.hash === '#note-panel-backlinks') {
+    selectTab(tabs.find(tab => tab.dataset.noteTab === 'backlinks'));
+    document.getElementById('note-panel-backlinks').scrollIntoView({ block: 'nearest' });
+  }
 
   const entries = [...sidebar.querySelectorAll('[data-outline-target]')].map(link => ({
     link, heading: document.getElementById(link.dataset.outlineTarget)

@@ -373,6 +373,64 @@ test('按卡组筛选复习', async () => {
   }
 });
 
+test('本篇复习在只读模式跨组收集关联卡，空队列可提前复习、评分和撤销', async t => {
+  const ctx = await setup({ readOnly: true, cards: {
+    'a.md': '## 题目 A\n来自 [[reading/source|来源]]\n\n## 另一篇\n来自 [[elsewhere]]\n',
+    'b.md': '## [[source]] 的条件\n答案\n\n## 暂停\n<!-- workstation:card:v1 {"suspended":true} -->\n[[source]]\n'
+  } });
+  t.after(() => ctx.cleanup());
+  const note = 'reading/source.md';
+  await writeNote(ctx.notesDir, note, { body: '# 来源 & 方法' });
+  await writeNote(ctx.notesDir, 'elsewhere.md', { body: '# 另一篇' });
+  await ctx.indexer.scan();
+  const page = async mode => (await request(ctx.app).get('/review').query({ note, ...(mode && { mode }) }).expect(200)).text;
+  const first = await page();
+  const ids = queueIn(first).map(card => card.id);
+  assert.equal(ids.length, 2);
+  assert.match(first, /本篇复习 · 来源 &amp; 方法/);
+  assert.doesNotMatch(first, /id="review-edit"|data-card-create=/);
+  for (const [index, id] of ids.entries()) {
+    await request(ctx.app).post('/review/answer').send({ eventId: `learn-${index}`, cardId: id, rating: 4 }).expect(200);
+  }
+  const empty = await page();
+  assert.deepEqual(queueIn(empty), []);
+  assert.match(empty, /href="\/review\?note=reading%2Fsource.md&amp;mode=all">提前巩固全部 2 张关联卡片/);
+  assert.match(empty, /href="\/note\/reading\/source.md">返回笔记/);
+  const early = await page('all');
+  assert.deepEqual(new Set(queueIn(early).map(card => card.id)), new Set(ids));
+  await request(ctx.app).post('/review/answer').send({ eventId: 'early', cardId: ids[0], rating: 3 }).expect(200);
+  const restore = async preview => (await request(ctx.app).post('/api/review-round').send({
+    note, mode: 'all', ids: [...ids, 'a/另一篇', 'b/暂停'], preview
+  }).expect(200)).body;
+  assert.equal((await restore(false)).undoId, 'early');
+  assert.deepEqual(new Set((await restore(true)).cards.map(card => card.id)), new Set(ids));
+  // 编辑卡片后移除了来源双链，即使 ID 和复习次数没变也不能在原笔记的轮次里恢复。
+  await fs.writeFile(path.join(ctx.vaultDir, 'cards', 'a.md'), '## 题目 A\n来自 [[elsewhere]]\n');
+  assert.equal((await restore(false)).cards.length, 1);
+  await request(ctx.app).post('/review/undo').send({ eventId: 'early' }).expect(200);
+  assert.deepEqual(ctx.reviewLines().map(line => line.undo_event_id || line.event_id), ['learn-0', 'learn-1', 'early', 'early']);
+});
+
+test('定向复习参数不回退到全库，编辑返回地址只接受规范的站内页面', async t => {
+  const ctx = await setup({ cards: { 'ml.md': '## 题目\n答案' } });
+  t.after(() => ctx.cleanup());
+  for (const query of ['note=', 'note=..%2Fbad.md', 'note=a.md&note=b.md', 'mode=all',
+    'note=a.md&deck=ml', 'note=a.md&mode=ALL', 'note=a.md&mode=all&mode=all']) {
+    await request(ctx.app).get('/review?' + query).expect(400);
+  }
+  await request(ctx.app).post('/api/review-round').send({ ids: [], note: ['ok.md'] }).expect(400);
+  await request(ctx.app).post('/api/review-round').send({ ids: [], note: 'ok.md', mode: 'other' }).expect(400);
+  await request(ctx.app).get('/review?note=missing.md').expect(404);
+  const edit = async returnTo => (await request(ctx.app).get('/cards/edit').query({ id: 'ml/题目', returnTo }).expect(200)).text;
+  for (const value of ['/note/research/a.md', '/review?note=research%2Fa.md&mode=all&round=xyz-123']) {
+    assert.ok((await edit(value)).includes('name="returnTo" value="' + value.replaceAll('&', '&amp;') + '"'));
+  }
+  for (const value of ['//example.invalid', '/note/../ok.md', '/note/%2e%2e/invalid.md', '/cards/../other',
+    '/review?note=bad', '/review?mode=all', '/review?note=a.md&note=b.md', '/review?unknown=ok']) {
+    assert.match(await edit(value), /name="returnTo" value="\/cards\?deck=ml"/);
+  }
+});
+
 test('开始复习计数应用全局新卡上限，并保留全部到期卡', async () => {
   const cardBody = (deck, count) => ['---', 'deck: ' + deck, '---', '',
     ...Array.from({ length: count }, (_, index) => '## Question ' + index + '\n\nAnswer\n')].join('\n');

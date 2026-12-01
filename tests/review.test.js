@@ -299,6 +299,27 @@ test('崩溃留下的半行不会吞掉之后追加的评分', async () => {
   }
 });
 
+test('本篇队列只取指定 ID，提前巩固按到期、易忘/低稳定性、新卡、已学排序', async t => {
+  const { createReviewService } = require('../src/reviewService');
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  const service = createReviewService({ vaultDir, device: 'test', db: { listPaths: () => ['example.md'] }, now: () => new Date('2026-03-17T00:00:00Z') });
+  const names = ['stable', 'new-b', 'low', 'fragile', 'new-a', 'suspended', 'overdue'];
+  const raw = names.map(name => `## ${name}\n${name === 'suspended' ? '<!-- workstation:card:v1 {"suspended":true} -->\n' : ''}来自 [[example]]\n`);
+  await fs.writeFile(path.join(vaultDir, 'cards', 'd.md'), raw.join('\n') + '\n## unrelated\n[[other]]\n');
+  const at = '2026-03-17T00:00:00Z';
+  const answers = [['fragile', '2026-03-01', 4], ['fragile', '2026-03-08', 1], ['fragile', '2026-03-09', 4],
+    ['fragile', at, 1], ['low', at, 1], ['stable', at, 4], ['overdue', '2026-03-01', 2]];
+  writeLog(vaultDir, '2026-03-test.jsonl', answers.map(([name, ts, rating]) => ({ card_id: 'd/' + name, rating, ts })));
+  const cardIds = names.map(name => 'd/' + name);
+  const load = async opts => (await service.queue(opts)).cards.map(c => c.id.slice(2));
+  assert.deepEqual(await load({ cardIds, newLimit: 1 }), ['overdue', 'new-a']);
+  const expected = ['overdue', 'fragile', 'low', 'new-a', 'new-b', 'stable'];
+  assert.deepEqual(await load({ mode: 'all', newLimit: 1, cardIds: new Set(cardIds) }), expected);
+  assert.deepEqual(await load({ mode: 'all', note: 'example.md' }), expected);
+  assert.deepEqual(await load({ cardIds: [] }), []);
+});
+
 // ── 重放 ──────────────────────────────────────────────
 
 // 这是整个同步方案能成立的核心断言。

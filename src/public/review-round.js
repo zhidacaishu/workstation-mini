@@ -7,7 +7,10 @@
       const saved = JSON.parse(sessionStorage.getItem(key));
       if (typeof saved?.token !== 'string' || typeof saved.deck !== 'string' || !Number.isInteger(saved.steps)
         || !Array.isArray(saved.reviewed) || !Array.isArray(saved.relearned) || !Array.isArray(saved.remaining)) return null;
-      return saved;
+      // v1 的全库/卡组快照没有 note、mode；它们只属于原范围，不能在一篇笔记的复习中恢复。
+      const { note = '', mode = '' } = saved;
+      if (typeof note !== 'string' || (note && saved.deck) || (mode !== '' && !(mode === 'all' && note))) return null;
+      return { ...saved, note, mode };
     } catch { return null; }
   }
 
@@ -18,9 +21,11 @@
     } catch { /* 当前轮仍可在内存中继续。 */ }
   }
 
-  function url(deck, token) {
+  function url({ deck, note, mode, token }) {
     const params = new URLSearchParams();
     if (deck) params.set('deck', deck);
+    if (note) params.set('note', note);
+    if (mode) params.set('mode', mode);
     params.set('round', token);
     return '/review?' + params.toString();
   }
@@ -28,8 +33,9 @@
   async function load(snapshot, preview = false) {
     const ids = new Set(snapshot.remaining.map(item => item.id));
     if (snapshot.undo) ids.add(snapshot.undo.id);
+    const { deck, note, mode } = snapshot;
     return window.workstationUI.requestJson('/api/review-round', {
-      method: 'POST', json: { deck: snapshot.deck, ids: [...ids], preview }
+      method: 'POST', json: { deck, ...(note && { note }), ...(mode && { mode }), ids: [...ids], preview }
     });
   }
 
@@ -46,7 +52,7 @@
       const { cards } = await load(saved, true);
       const counts = new Map(cards.map(card => [card.id, card.reviewCount]));
       if (!saved.remaining.some(item => counts.get(item.id) === item.reviewCount)) return;
-      link.href = url(saved.deck, saved.token);
+      link.href = url(saved);
       link.hidden = false;
     } catch { /* 保留服务端的复习入口。 */ }
   }

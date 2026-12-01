@@ -28,8 +28,9 @@ function installMathSyntax(md, render = () => '') {
 }
 const scanner = installMathSyntax(new MarkdownIt({ html: false }));
 // Input already has code masked. Preserve offsets/newlines for source replacements.
-function maskMath(source) {
+function maskMath(source, collectRanges = null) {
   const text = String(source ?? '');
+  if (!text.includes('$')) return text;
   const starts = [0];
   for (const match of text.matchAll(/\r\n?|\n/g)) starts.push(match.index + match[0].length);
   const ranges = scanner.parse(text, {}).filter(token => token.type === 'math_block')
@@ -52,6 +53,11 @@ function maskMath(source) {
     if (blocksMasked[start] === '$' && slashes % 2 === 0 && rule(state, false)) {
       if (state.tokens.length > count && state.tokens.at(-1).type === 'math_inline') inlineRanges.push([start, state.pos]);
     } else state.pos += 1;
+  }
+  if (collectRanges) {
+    for (const [start, end] of ranges) collectRanges.push({ start, end, block: true });
+    for (const [start, end] of inlineRanges) collectRanges.push({ start, end, block: text.startsWith('$$', start) });
+    collectRanges.sort((a, b) => a.start - b.start);
   }
   return blank(blocksMasked, inlineRanges);
 }

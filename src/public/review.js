@@ -28,7 +28,7 @@
   const baseReturnTo = returnTo;
   const round = window.workstationRound;
   const emptyEl = document.getElementById('review-empty');
-  const deck = root.dataset.deck || '';
+  const scope = { deck: root.dataset.deck || '', note: root.dataset.note || '', mode: root.dataset.mode || '' };
   let token;
   let restoring = false;
   let previousSteps = 0;
@@ -76,7 +76,7 @@
       relearn: Boolean(lastAnswer.card.relearn), relearnAdded: lastAnswer.relearnAdded, firstRelearn: lastAnswer.firstRelearn
     };
     round.write({
-      token, deck, steps: previousSteps + index, revealed, undo, anySynced, syncMessage,
+      token, ...scope, steps: previousSteps + index, revealed, undo, anySynced, syncMessage,
       reviewed: [...reviewedCards], relearned: [...relearnedCards],
       remaining: queue.slice(index).map(card => ({
         id: card.id, relearn: Boolean(card.relearn), reviewCount: revisions.get(card.id)
@@ -88,7 +88,7 @@
   async function start() {
     const saved = round?.read();
     const requested = round && new URLSearchParams(window.location.search).get('round');
-    if (requested && requested === saved?.token && saved.deck === deck) {
+    if (requested && requested === saved?.token && saved.deck === scope.deck && saved.note === scope.note && saved.mode === scope.mode) {
       restoring = true;
       root.hidden = true;
       emptyEl.hidden = true;
@@ -113,7 +113,7 @@
           previousSteps -= 1;
           lastAnswer = { ...undo, card, index: 0, saved: true, payload: { eventId: undo.eventId } };
         }
-        returnTo = round.url(deck, token);
+        returnTo = round.url({ ...scope, token });
         restoring = false;
         updateUndo();
         render();
@@ -142,7 +142,7 @@
     if (round) {
       for (const card of queue) revisions.set(card.id, card.reviewCount);
       token = createEventId();
-      returnTo = round.url(deck, token);
+      returnTo = round.url({ ...scope, token });
       history.replaceState(history.state, '', returnTo);
     }
     render();
@@ -471,7 +471,12 @@
       history.replaceState(history.state, '', baseReturnTo);
       window.workstationNavigation?.remember?.();
       try {
-        const { cards } = await window.workstationUI.requestJson(baseReturnTo, { cache: 'no-store' });
+        const { cards, allLinkedCount } = await window.workstationUI.requestJson(baseReturnTo, { cache: 'no-store' });
+        const early = document.getElementById('review-early');
+        if (early) {
+          early.hidden = !allLinkedCount;
+          early.textContent = `提前巩固全部 ${allLinkedCount} 张关联卡片`;
+        }
         queue = cards;
         index = 0;
         previousSteps = 0;
@@ -572,7 +577,7 @@
       // 暂停唯一一张后 finish() 可能清掉了本轮 token，或前一轮已触发同步；这里一并恢复成可继续保存与同步的正式轮次状态。
       if (round && !token) {
         token = createEventId();
-        returnTo = round.url(deck, token);
+        returnTo = round.url({ ...scope, token });
         history.replaceState(history.state, '', returnTo);
       }
       anySynced = false;

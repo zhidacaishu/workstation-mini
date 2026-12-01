@@ -1,0 +1,489 @@
+(() => {
+  'use strict';
+  const root = document.querySelector('[data-graph]');
+  if (!root) return;
+  const $ = s => root.querySelector(s);
+  const canvas = $('canvas'), ctx = canvas.getContext('2d');
+  const search = $('.graph-search input'), drawer = $('#graph-drawer'), toggle = $('.graph-toggle');
+  const tip = $('.graph-tooltip'), selection = $('.graph-selection'), legend = $('.graph-legend');
+  const message = $('.graph-message'), directory = $('.graph-directory');
+  const focus = root.dataset.focus, depth = Number(root.dataset.depth), readOnly = root.dataset.readonly === '1';
+  const motion = matchMedia('(prefers-reduced-motion: reduce)'), wide = matchMedia('(min-width: 1080px)');
+  const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
+  const create = (tag, text) => { const el = document.createElement(tag); if (text != null) el.textContent = text; return el; };
+  const filterFields = [...root.querySelectorAll('[data-filter]')];
+  const sliders = [...root.querySelectorAll('[data-option]')];
+  const sectionKeys = ['research', 'experiments', 'reading', 'learning', 'inbox', 'calendar'];
+  const options = {}, flags = {}, prefsKey = 'graph-preferences-v1';
+  let excluded = new Set();
+  function preferences(saved = {}) {
+    for (const input of filterFields) {
+      const key = input.dataset.filter;
+      flags[key] = input.checked = typeof saved[key] === 'boolean' ? saved[key] : input.defaultChecked;
+    }
+    for (const input of sliders) {
+      const key = input.dataset.option;
+      input.value = Number.isFinite(saved[key]) ? saved[key] : input.defaultValue;
+      options[key] = input.valueAsNumber;
+      input.nextElementSibling.value = input.value;
+    }
+    excluded = new Set(Array.isArray(saved.excluded) ? saved.excluded.filter(s => typeof s === 'string') : []);
+  }
+  function save() {
+    try { localStorage.setItem(prefsKey, JSON.stringify({ ...flags, ...options, excluded: [...excluded] })); } catch { /* Storage is optional. */ }
+  }
+  try { preferences(JSON.parse(localStorage.getItem(prefsKey)) || {}); } catch { preferences(); }
+
+  let snapshot, sim, nodes = new Map(), edges = [], neighbors = new Map(), sections = new Map();
+  let selected = null, hovered = null, matches = new Set(), ranked = [];
+  let width = 0, height = 0, dpr = 1, scale = 1, tx = 0, ty = 0, autoFit = true;
+  let frame = 0, lastFrame = 0, drag = null, pinch = null;
+  const pointers = new Map();
+  let theme, dots;
+  const sectionColor = id => sectionKeys.includes(id) ? id : 'inbox';
+  const colorKey = n => n.type === 'note' ? sectionColor(n.section) : n.type;
+  const sectionLabel = n => n.type === 'tag' ? '标签' : n.type === 'missing' ? '待建双链' : sections.get(n.section) || n.section || '根目录';
+  const radius = n => (n.type === 'tag' ? 4.2 : clamp(4.8 + 1.55 * Math.sqrt(n.degree || 0), 4.8, 14.5)) * options.nodeSize;
+  const visualRadius = n => clamp(n.r * Math.pow(scale, 0.72), 1.8, 17 * options.nodeSize);
+  const nodeUrl = n => n.type === 'note' ? '/note/' + n.id.split('/').map(encodeURIComponent).join('/')
+    : n.type === 'tag' ? '/search?tag=' + encodeURIComponent(n.title)
+    : n.type === 'missing' && !readOnly ? '/new?path=' + encodeURIComponent(n.id.slice('missing:'.length)) : null;
+  function neighborsFor(list) {
+    const map = new Map();
+    for (const { source: a, target: b } of list) {
+      if (!map.has(a)) map.set(a, new Set());
+      if (!map.has(b)) map.set(b, new Set());
+      map.get(a).add(b); map.get(b).add(a);
+    }
+    return map;
+  }
+  function visibleGraph() {
+    let visible = snapshot.nodes.filter(n => n.id === focus || (n.type === 'missing' ? flags.missing : n.type === 'tag' ? flags.tags
+      : !excluded.has(n.section) && (!n.isCalendar || flags.calendar)));
+    const ids = new Set(visible.map(n => n.id));
+    const links = snapshot.edges.filter(e => ids.has(e.source) && ids.has(e.target));
+    const adj = neighborsFor(links);
+    if (focus) {
+      const visited = new Set([focus]);
+      let frontier = [focus];
+      for (let hop = 0; hop < depth && frontier.length; hop++) {
+        const next = [];
+        for (const id of frontier) for (const neighbor of adj.get(id) || []) {
+          if (!visited.has(neighbor)) { visited.add(neighbor); next.push(neighbor); }
+        }
+        frontier = next;
+      }
+      visible = visible.filter(n => visited.has(n.id));
+    }
+    visible = visible.filter(n => n.id === focus || adj.has(n.id) || (n.type === 'note' && flags.isolates));
+    const kept = new Set(visible.map(n => n.id));
+    return { visible, links: links.filter(e => kept.has(e.source) && kept.has(e.target)) };
+  }
+
+  function graphMessage(title, text, { label, href, action } = {}) {
+    message.hidden = !title;
+    message.querySelector('h2').textContent = title || '';
+    message.querySelector('p').textContent = text || '';
+    const a = message.querySelector('a'), button = message.querySelector('button');
+    a.hidden = !href; button.hidden = !action; button.onclick = action || null;
+    if (href) { a.href = href; a.textContent = label; }
+    if (action) button.textContent = label;
+  }
+  function rebuild() {
+    if (!snapshot) return;
+    cancelGesture();
+    const { visible, links } = visibleGraph();
+    const data = visible.map(n => {
+      const old = nodes.get(n.id);
+      return { ...n, r: radius(n), ...(old && { x: old.x, y: old.y }) };
+    });
+    sim = window.workstationGraphPhysics.createSimulation(data, links, options);
+    nodes = new Map(sim.nodes.map(n => [n.id, n]));
+    edges = links.map(e => ({ ...e, a: nodes.get(e.source), b: nodes.get(e.target), opacity: 1 }));
+    neighbors = neighborsFor(links);
+    ranked = [...sim.nodes].sort((a, b) => b.degree - a.degree || a.title.localeCompare(b.title, 'zh-CN'));
+    root.dataset.nodeCount = String(nodes.size); root.dataset.edgeCount = String(edges.length);
+    $('.graph-count').textContent = `${nodes.size} 个节点 · ${edges.length} 条连线` + (snapshot.cardsAvailable ? '' : ' · 关联卡片暂时无法读取');
+    setHover(null); select(nodes.get(selected?.id)); updateSearch();
+    if (!snapshot.nodes.length) {
+      graphMessage('图谱里还没有笔记', '笔记中的 [[双链]] 会在这里连接成图。', readOnly ? {} : { label: '新建笔记', href: '/new' });
+    } else if (!nodes.size) {
+      graphMessage('没有符合筛选的节点', '调整分区或节点类型，再看看其他关系。', { label: '重置筛选', action: reset });
+    } else graphMessage('');
+    sim.settle(motion.matches ? 200 : (data.length > 300 ? 6 : 40));
+    fit(); requestDraw();
+  }
+  function reset() { preferences(); save(); refreshSections(); rebuild(); }
+  function makeDot(key, cls) {
+    const dot = create('i'); dot.className = 'graph-dot' + (cls ? ' ' + cls : '');
+    dot.style.setProperty('--dot-color', `var(--graph-${key})`); dot.setAttribute('aria-hidden', 'true'); return dot;
+  }
+  function refreshSections() {
+    const chips = $('.graph-sections'), list = legend.querySelector('ul'); chips.replaceChildren(); list.replaceChildren();
+    const addLegend = (key, label, cls) => { const li = create('li'); li.append(makeDot(key, cls), document.createTextNode(label)); list.append(li); };
+    for (const [id, label] of sections) {
+      if (id === 'calendar') {
+        if (flags.calendar) addLegend('calendar', label);
+        continue;
+      }
+      const key = sectionColor(id), chip = create('button'); chip.type = 'button'; chip.className = 'graph-chip';
+      chip.setAttribute('aria-pressed', String(!excluded.has(id))); chip.append(makeDot(key), document.createTextNode(label));
+      chip.addEventListener('click', () => {
+        if (excluded.has(id)) excluded.delete(id); else excluded.add(id);
+        chip.setAttribute('aria-pressed', String(!excluded.has(id))); save(); rebuild();
+      });
+      chips.append(chip); addLegend(key, label);
+    }
+    if (flags.tags) addLegend('tag', '标签', 'is-tag');
+    if (flags.missing) addLegend('missing', '待建双链', 'is-missing');
+    addLegend('inbox', '有关联卡片', 'is-cards'); addLegend('learning', '有到期卡片', 'is-due');
+  }
+  let loading = false;
+  async function load() {
+    if (loading) return;
+    loading = true; $('[data-graph-tool="refresh"]').disabled = true;
+    try {
+      const response = await fetch('/api/graph', { cache: 'no-store' });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (focus && !data.nodes.some(n => n.id === focus)) { location.replace('/graph'); return; }
+      snapshot = data; sections = new Map(data.sections.map(s => [s.id, s.label || s.id || '根目录']));
+      refreshSections(); rebuild();
+    } catch {
+      $('.graph-count').textContent = '图谱数据未能载入';
+      graphMessage('暂时无法读取图谱', '可以重新获取资料库中的关系。', { label: '重试', action: load });
+    } finally { loading = false; $('[data-graph-tool="refresh"]').disabled = false; }
+  }
+
+  // World coordinates stay with the simulation. The camera and hit testing use CSS pixels,
+  // not backing-store pixels, so dragging, labels and 1.5px rings agree on Retina screens.
+  function viewport() {
+    const reserve = !drawer.hidden && wide.matches ? drawer.offsetWidth + 38 : 0;
+    const top = $('.graph-top').offsetHeight + 36, bottom = 65;
+    const w = Math.max(40, width - reserve - 52), h = Math.max(40, height - top - bottom);
+    return { x: (width - reserve) / 2, y: top + h / 2, w, h };
+  }
+  function fit() {
+    autoFit = true;
+    if (!sim?.nodes.length || !width || !height) return;
+    const v = viewport(); let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const n of sim.nodes) {
+      left = Math.min(left, n.x - n.r); right = Math.max(right, n.x + n.r);
+      top = Math.min(top, n.y - n.r); bottom = Math.max(bottom, n.y + n.r);
+    }
+    const center = nodes.get(focus), x = center?.x ?? (left + right) / 2, y = center?.y ?? (top + bottom) / 2;
+    scale = clamp(Math.min(v.w / (2 * Math.max(x-left, right-x) + 72), v.h / (2 * Math.max(y-top, bottom-y) + 56)), 0.035, 1.48);
+    tx = v.x - x * scale; ty = v.y - y * scale; requestDraw();
+  }
+  function zoom(factor, x, y) {
+    const next = clamp(scale * factor, 0.035, 5.5);
+    tx = x - (x - tx) * next / scale; ty = y - (y - ty) * next / scale;
+    autoFit = false; scale = next; requestDraw();
+  }
+  function centerOn(n) {
+    select(n); const v = viewport(); zoom(Math.max(1, 1.65 / scale), v.x, v.y);
+    tx = v.x - n.x * scale; ty = v.y - n.y * scale; requestDraw();
+  }
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
+    if (w === width && h === height && ratio === dpr) return;
+    tx += (w - width)/2; ty += (h - height)/2; width = w; height = h; dpr = ratio;
+    canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+    if (autoFit) fit(); requestDraw();
+  }
+  function colors() {
+    const style = getComputedStyle(root), token = name => style.getPropertyValue('--' + name).trim();
+    theme = Object.fromEntries(['grid','edge','edge-active','label','tag','missing',...sectionKeys].map(k => [k, token('graph-' + k)]));
+    for (const k of ['bg','accent','warn','font-sans']) theme[k] = token(k);
+    const tile = create('canvas'); tile.width = tile.height = 48;
+    const pen = tile.getContext('2d'); pen.fillStyle = theme.grid; pen.beginPath(); pen.arc(24,24,1.65,0,Math.PI*2); pen.fill();
+    dots = ctx.createPattern(tile, 'repeat'); requestDraw();
+  }
+  function requestDraw() { if (!frame && !document.hidden) frame = requestAnimationFrame(draw); }
+  const circle = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); };
+  function arrow(x, y, ux, uy) {
+    ctx.moveTo(x - ux * 5 - uy * 2.6, y - uy * 5 + ux * 2.6); ctx.lineTo(x, y);
+    ctx.lineTo(x - ux * 5 + uy * 2.6, y - uy * 5 - ux * 2.6);
+  }
+  function drawEdge(e, active) {
+    const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
+    if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) return;
+    ctx.strokeStyle = active ? theme['edge-active'] : theme.edge; ctx.lineWidth = active ? 1.5 : 1;
+    ctx.globalAlpha = e.opacity * (e.type === 'tag' ? 0.6 : 1);
+    ctx.setLineDash(e.type === 'missing' ? [3,4] : []); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    if (!flags.arrows || e.type !== 'link') return;
+    const d = Math.hypot(bx - ax, by - ay);
+    const ra = visualRadius(e.a), rb = visualRadius(e.b);
+    if (d < ra + rb + 14) return;
+    const ux = (bx - ax) / d, uy = (by - ay) / d;
+    ctx.beginPath(); arrow(bx - ux*(rb+2), by - uy*(rb+2), ux, uy);
+    if (e.bidirectional) arrow(ax + ux*(ra+2), ay + uy*(ra+2), -ux, -uy);
+    ctx.stroke();
+  }
+  function drawNode(n, emphasized) {
+    const x = n.sx = tx + n.x * scale, y = n.sy = ty + n.y * scale, r = visualRadius(n);
+    if (x < -r || y < -r || x > width+r || y > height+r) return;
+    ctx.globalAlpha = n.opacity; const ink = theme[colorKey(n)];
+    if (n.id === focus || emphasized) {
+      circle(x,y,r+6); ctx.fillStyle = theme.accent; ctx.globalAlpha *= 0.16; ctx.fill(); ctx.globalAlpha = n.opacity;
+      ctx.strokeStyle = theme.accent; ctx.lineWidth = 1.2; if (emphasized) ctx.stroke();
+    }
+    if (n.cardCount) { circle(x,y,r+3); ctx.strokeStyle = n.dueCardCount ? theme.warn : theme.missing; ctx.lineWidth = n.dueCardCount ? 1.5 : 0.8; ctx.stroke(); }
+    ctx.fillStyle = ink;
+    if (n.type === 'tag') {
+      ctx.beginPath(); ctx.moveTo(x,y-r); ctx.lineTo(x+r,y); ctx.lineTo(x,y+r); ctx.lineTo(x-r,y); ctx.closePath(); ctx.fill();
+    } else {
+      circle(x,y,r); if (n.type === 'missing') {
+        ctx.fillStyle = theme.bg; ctx.fill(); ctx.strokeStyle = ink; ctx.lineWidth = 1.4; ctx.setLineDash([3,2]); ctx.stroke(); ctx.setLineDash([]);
+      } else ctx.fill();
+    }
+  }
+  // Index screen-space rectangles in tiles. Test the actual bounds within a tile:
+  // two close labels need not collide just because they touched the same tile.
+  function labelIndex() {
+    const grid = new Map();
+    function visit(box, reserve) {
+      const { left, right, top, bottom } = box;
+      for (let row = Math.floor(top / 32); row <= Math.floor(bottom / 32); row++) {
+        for (let col = Math.floor(left / 32); col <= Math.floor(right / 32); col++) {
+          const key = row * 65536 + col, bucket = grid.get(key);
+          if (reserve) {
+            if (bucket) bucket.push(box); else grid.set(key, [box]);
+          } else if (bucket?.some(b => left < b.right && right > b.left && top < b.bottom && bottom > b.top)) return true;
+        }
+      }
+      return false;
+    }
+    return { reserve: box => visit(box, true), overlaps: box => visit(box, false) };
+  }
+  function labels(active, adjacent) {
+    const occupied = labelIndex(), done = new Set();
+    ctx.font = `12px ${theme['font-sans']}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
+    for (const n of nodes.values()) {
+      const r = visualRadius(n) + (n.cardCount ? 4 : 1);
+      if (n.sx + r >= 0 && n.sx - r < width && n.sy + r >= 0 && n.sy - r < height) {
+        occupied.reserve({ left: n.sx-r, right: n.sx+r, top: n.sy-r, bottom: n.sy+r });
+      }
+    }
+    function place(n, priority) {
+      if (!n || done.has(n.id)) return;
+      done.add(n.id);
+      const alpha = priority ? 1 : clamp((scale + Math.min(0.9, Math.sqrt(n.degree || 0)/5) - options.labelThreshold) / 0.42, 0, 1);
+      if (alpha < 0.05 || n.sx < 0 || n.sx > width || n.sy < 0 || n.sy > height) return;
+      const text = n.shortTitle ??= n.title.length > 22 ? [...n.title].slice(0,21).join('') + '…' : n.title;
+      const half = (n.labelWidth ??= ctx.measureText(text).width) / 2 + 2;
+      const gap = visualRadius(n) + (n.id === focus || priority ? 9 : n.cardCount ? 7 : 5);
+      const { sx, sy } = n;
+      const positions = [[sx, sy+gap], [sx, sy-gap-15], [sx+gap+half, sy-7], [sx-gap-half, sy-7],
+        [sx+half, sy+gap], [sx-half, sy+gap], [sx+half, sy-gap-15], [sx-half, sy-gap-15]];
+      for (const [x, y] of positions) {
+        const box = { left: x-half, right: x+half, top: y-1, bottom: y+14 };
+        if (box.left < 0 || box.right > width || box.top < 0 || box.bottom > height || occupied.overlaps(box)) continue;
+        occupied.reserve(box);
+        ctx.globalAlpha = n.opacity * alpha; ctx.strokeStyle = theme.bg; ctx.lineWidth = 3.5; ctx.strokeText(text,x,y);
+        ctx.fillStyle = theme.label; ctx.fillText(text,x,y);
+        return;
+      }
+    }
+    place(active,true); place(nodes.get(focus),true);
+    for (const n of matches) place(n,true);
+    if (adjacent) for (const id of adjacent) place(nodes.get(id),true);
+    for (const n of ranked) if (n.dueCardCount) place(n,false);
+    for (const n of ranked) place(n,false);
+  }
+  function draw(now) {
+    frame = 0; if (!ctx || !theme || !width || !height) return;
+    const busy = !motion.matches && sim?.tick();
+    // When a sleeping graph wakes, the idle time isn't part of the hover transition.
+    const increment = motion.matches ? 1 : clamp((now - lastFrame) / 140, 0.025, 0.20); lastFrame = now;
+    let fading = false;
+    const fade = (item, target) => {
+      const current = item.opacity ?? 1;
+      item.opacity = current + clamp(target-current, -increment, increment);
+      if (Math.abs(item.opacity-target) > 0.002) fading = true;
+    };
+    ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha = 1; ctx.fillStyle = theme.bg; ctx.fillRect(0,0,width,height);
+    // Octaves keep the grid legible at both a vault overview and close range.
+    if (dots) {
+      const unit = 0.5 * 2 ** (Math.log2(scale) - Math.floor(Math.log2(scale)));
+      dots.setTransform(new DOMMatrix().translate(tx,ty).scale(unit)); ctx.fillStyle = dots; ctx.fillRect(0,0,width,height);
+    }
+    const active = drag?.moved && drag.node || hovered || selected, adjacent = active && neighbors.get(active.id);
+    for (const e of edges) {
+      const hit = active && (e.a === active || e.b === active);
+      fade(e, active && !hit ? 0.12 : 1); drawEdge(e, hit);
+    }
+    ctx.setLineDash([]);
+    for (const n of nodes.values()) {
+      const match = matches.has(n); fade(n, active && n !== active && !adjacent?.has(n.id) && !match ? 0.12 : 1);
+      drawNode(n,n === active || match);
+    }
+    labels(active,adjacent); ctx.globalAlpha = 1;
+    if (busy || fading) requestDraw();
+  }
+
+  function updateSearch() {
+    const term = search.value.trim().toLocaleLowerCase();
+    matches = new Set(term ? ranked.filter(n => n.title.toLocaleLowerCase().includes(term) || n.id.toLocaleLowerCase().includes(term)) : []);
+    $('.graph-search-count').textContent = term ? (matches.size ? `${matches.size} 个` : '无匹配') : ''; requestDraw();
+  }
+  function select(n) {
+    selected = n || null; selection.hidden = !n;
+    if (n) {
+      selection.querySelector('strong').textContent = n.title; selection.querySelector('span').textContent = sectionLabel(n);
+      const nav = selection.querySelector('nav'); nav.replaceChildren();
+      const link = (label,href) => { const a = create('a',label); a.className = 'button small'; a.href = href; nav.append(a); };
+      if (n.type === 'note') {
+        link('打开笔记',nodeUrl(n)); link('看局部图谱','/graph?focus=' + encodeURIComponent(n.id) + '&depth=1');
+        if (n.activeCardCount) link('复习相关卡','/review?note=' + encodeURIComponent(n.id));
+      } else if (n.type === 'tag') {
+        link('查看标签笔记',nodeUrl(n));
+      } else if (nodeUrl(n)) link('创建笔记',nodeUrl(n));
+    }
+    requestDraw();
+  }
+  function setHover(n, p) {
+    canvas.classList.toggle('is-pointing', Boolean(n));
+    if (hovered !== n) {
+      hovered = n; tip.hidden = !n;
+      if (n) {
+        tip.querySelector('strong').textContent = n.title;
+        const [links, cards] = tip.querySelectorAll('p');
+        links.textContent = n.type === 'note' ? `${sectionLabel(n)} · ${n.inDegree} 入链 / ${n.outDegree} 出链` : `${sectionLabel(n)} · ${n.degree} 条连接`;
+        cards.textContent = n.type === 'note' && snapshot.cardsAvailable ? `关联卡片 ${n.cardCount} 张 · 到期 ${n.dueCardCount} 张` : '';
+      }
+      requestDraw();
+    }
+    if (n && p) {
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      const x = p.x + w + 18 < width ? p.x + 15 : p.x - w - 15;
+      const y = p.y + h + 18 < height ? p.y + 15 : p.y - h - 15;
+      tip.style.transform = `translate(${clamp(x,4,Math.max(4,width-w-4))}px,${clamp(y,4,Math.max(4,height-h-4))}px)`;
+    }
+  }
+  function point(event) { const box = canvas.getBoundingClientRect(); return { x: event.clientX-box.left, y: event.clientY-box.top }; }
+  function hit(p) {
+    let closest, distance = Infinity;
+    for (const n of nodes.values()) {
+      const d = Math.hypot(p.x-tx-n.x*scale, p.y-ty-n.y*scale);
+      if (d < Math.max(10, visualRadius(n)+3) && d < distance) { closest = n; distance = d; }
+    }
+    return closest || null;
+  }
+  function wake() {
+    if (motion.matches && !drag?.node) sim?.settle(200);
+    requestDraw();
+  }
+  function releaseNode() {
+    if (drag?.node) { delete drag.node.fx; delete drag.node.fy; sim.setAlphaTarget(0); }
+  }
+  function cancelGesture() { releaseNode(); drag = pinch = null; pointers.clear(); canvas.classList.remove('is-dragging'); }
+  function pair() {
+    const [a,b] = pointers.values(); return { x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)) };
+  }
+  canvas.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || pointers.size >= 2) return;
+    const p = point(event); canvas.setPointerCapture(event.pointerId); canvas.focus({preventScroll:true});
+    pointers.set(event.pointerId,p); setHover(null);
+    if (pointers.size === 2) { releaseNode(); drag = null; pinch = pair(); return; }
+    drag = { start:p, prev:p, node:hit(p), moved:false };
+  });
+  canvas.addEventListener('pointermove', event => {
+    const p = point(event);
+    if (!pointers.has(event.pointerId)) { if (!drag && !pinch && event.pointerType !== 'touch') setHover(hit(p),p); return; }
+    pointers.set(event.pointerId,p);
+    if (pinch && pointers.size === 2) {
+      const next = pair(); zoom(next.d/pinch.d,pinch.x,pinch.y); tx += next.x-pinch.x; ty += next.y-pinch.y; pinch = next; return;
+    }
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(p.x-drag.start.x,p.y-drag.start.y) < 4) return;
+    autoFit = false; canvas.classList.add('is-dragging');
+    if (drag.node) {
+      const n = drag.node;
+      if (!drag.moved) { n.fx = n.x; n.fy = n.y; sim.setAlphaTarget(0.30); sim.reheat(0.3); }
+      n.x = n.fx += (p.x-drag.prev.x)/scale; n.y = n.fy += (p.y-drag.prev.y)/scale;
+      if (motion.matches) sim.tick();
+    } else { tx += p.x-drag.prev.x; ty += p.y-drag.prev.y; }
+    drag.moved = true; drag.prev = p; requestDraw();
+  });
+  function endPointer(event, cancelled) {
+    if (!pointers.delete(event.pointerId)) return;
+    const click = !cancelled && !pinch && drag && !drag.moved;
+    const n = drag?.node; releaseNode(); drag = null; if (!pointers.size) pinch = null;
+    canvas.classList.remove('is-dragging'); if (click) select(n);
+    wake();
+  }
+  canvas.addEventListener('pointerup', e => endPointer(e,false));
+  for (const name of ['pointercancel','lostpointercapture']) canvas.addEventListener(name, e => endPointer(e,true));
+  canvas.addEventListener('pointerleave', () => setHover(null));
+  canvas.addEventListener('dblclick', event => { const n = hit(point(event)); if (n && nodeUrl(n)) location.assign(nodeUrl(n)); });
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault(); const p = point(event), delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
+    zoom(Math.exp(-clamp(delta,-400,400)*0.0025),p.x,p.y); setHover(null);
+  }, { passive:false });
+
+  let listPage = 0;
+  function renderList() {
+    const term = directory.querySelector('input').value.trim().toLocaleLowerCase();
+    const entries = ranked.filter(n => !term || n.title.toLocaleLowerCase().includes(term) || n.id.toLocaleLowerCase().includes(term));
+    const size = 30, pages = Math.max(1,Math.ceil(entries.length/size)), tbody = directory.querySelector('tbody');
+    listPage = clamp(listPage,0,pages-1); tbody.replaceChildren();
+    for (const n of entries.slice(listPage*size,(listPage+1)*size)) {
+      const tr = create('tr'), cell = create('td'), btn = create('button',n.title);
+      btn.type = 'button'; btn.addEventListener('click', () => { directory.close(); centerOn(n); selection.querySelector('a,button')?.focus(); });
+      cell.append(btn); tr.append(cell,create('td',sectionLabel(n)),create('td',n.type === 'note' ? `${n.inDegree} / ${n.outDegree}` : '—'),create('td',n.type === 'note' && snapshot.cardsAvailable ? `${n.cardCount} / ${n.dueCardCount}` : '—')); tbody.append(tr);
+    }
+    directory.querySelector('footer span').textContent = entries.length ? `${listPage+1} / ${pages}` : '无匹配节点';
+    $('[data-list-prev]').disabled = !listPage; $('[data-list-next]').disabled = listPage+1 >= pages;
+  }
+  $('[data-node-list]').addEventListener('click', () => { listPage = 0; directory.querySelector('input').value = ''; renderList(); directory.showModal(); directory.querySelector('input').focus(); });
+  $('[data-list-close]').addEventListener('click', () => directory.close());
+  $('[data-list-prev]').addEventListener('click', () => { listPage--; renderList(); });
+  $('[data-list-next]').addEventListener('click', () => { listPage++; renderList(); });
+  directory.querySelector('input').addEventListener('input', () => { listPage = 0; renderList(); });
+  search.addEventListener('input',updateSearch);
+  search.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && matches.size) { e.preventDefault(); centerOn(matches.values().next().value); } });
+  selection.querySelector('button').addEventListener('click', () => { select(null); canvas.focus(); });
+  for (const input of filterFields) input.addEventListener('change', () => {
+    flags[input.dataset.filter] = input.checked; save();
+    if (input.dataset.filter === 'arrows') requestDraw(); else { refreshSections(); rebuild(); }
+  });
+  for (const input of sliders) input.addEventListener('input', () => {
+    const key = input.dataset.option; options[key] = input.valueAsNumber; input.nextElementSibling.value = input.value; save();
+    if (key === 'nodeSize') { for (const n of nodes.values()) n.r = radius(n); sim?.reheat(0.36); }
+    else if (key !== 'labelThreshold') sim?.setOptions({ [key]:options[key] });
+    wake();
+  });
+  $('[data-graph-reset]').addEventListener('click', reset);
+  function setDrawer(open) { drawer.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); if (autoFit) fit(); }
+  setDrawer(wide.matches); legend.open = wide.matches;
+  toggle.addEventListener('click', () => setDrawer(drawer.hidden)); wide.addEventListener('change', () => { setDrawer(wide.matches); legend.open = wide.matches; });
+  root.addEventListener('click', event => {
+    const tool = event.target.closest('[data-graph-tool]')?.dataset.graphTool;
+    if (tool === 'plus' || tool === 'minus') { const v = viewport(); zoom(tool === 'plus' ? 1.25 : 0.8,v.x,v.y); }
+    else if (tool === 'fit') fit();
+    else if (tool === 'layout' && sim) {
+      // A small impulse unsticks a tight cluster without discarding its mental map.
+      sim.nodes.forEach((n, i) => {
+        n.vx += 7 * Math.cos(i * 2.39996); n.vy += 7 * Math.sin(i * 2.39996);
+      });
+      sim.reheat(0.72); wake();
+    }
+    else if (tool === 'refresh') load();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape') { setHover(null); select(null); if (!drawer.hidden) { setDrawer(false); toggle.focus(); } return; }
+    if (e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
+    if (['+', '=', '-', '0'].includes(e.key)) {
+      e.preventDefault(); const v = viewport(); if (e.key === '0') fit(); else zoom(e.key === '-' ? 0.8 : 1.25,v.x,v.y);
+    }
+  });
+  if (!ctx || !window.workstationGraphPhysics) { graphMessage('无法显示图谱','请重新打开页面再试。'); return; }
+  new ResizeObserver(resize).observe(canvas); window.addEventListener('resize',resize);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) requestDraw(); });
+  motion.addEventListener('change', () => { if (motion.matches) { cancelGesture(); sim?.settle(200); } requestDraw(); });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',colors);
+  document.fonts?.ready.then(() => { for (const n of nodes.values()) delete n.labelWidth; requestDraw(); });
+  resize(); colors(); load();
+})();

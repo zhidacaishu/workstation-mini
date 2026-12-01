@@ -28,7 +28,8 @@ const Database = require('better-sqlite3');
 // v14：notes 增加整数主键 id，notes_fts 的 rowid 与它对应。按 path 删全文索引行
 //      要扫整张 FTS 表（path 列不建索引），全量重建随笔记数平方增长。
 // v15：从旧项目的属性原文恢复带前导零的数字标题。
-const SCHEMA_VERSION = 15;
+// v16：按阅读页规则重算转义双链与带点笔记名的反向链接。
+const SCHEMA_VERSION = 16;
 
 const SCHEMA = `
   -- 每篇笔记一行。body_raw / title_raw 是原文缓存，供 LIKE 兜底和渲染使用；
@@ -275,6 +276,19 @@ function openDatabase(dbPath, { logger = console } = {}) {
       return db.prepare('SELECT path, title_raw AS title FROM notes').all();
     },
 
+    getNoteTitle(notePath) {
+      return db.prepare('SELECT title_raw FROM notes WHERE path = ?').pluck().get(notePath);
+    },
+
+    // 图谱只读三组窄列；不要把全库正文、frontmatter 或 FTS 数据带进画布快照。
+    graphRows() {
+      return {
+        notes: db.prepare('SELECT path, title_raw AS title, section, mtime_ms AS mtimeMs FROM notes ORDER BY path').all(),
+        links: db.prepare('SELECT from_path AS source, to_target AS target, to_path AS resolved FROM links ORDER BY from_path, to_target').all(),
+        tags: db.prepare('SELECT path, tag FROM tags ORDER BY path, tag').all()
+      };
+    },
+
     getNote(notePath) {
       return statements.getNote.get(notePath);
     },
@@ -333,6 +347,15 @@ function openDatabase(dbPath, { logger = console } = {}) {
         JOIN notes ON notes.path = links.from_path
         WHERE links.to_path = ? AND links.from_path != ?
         ORDER BY notes.path
+      `).all(notePath, notePath);
+    },
+
+    backlinksWithBody(notePath) {
+      // 先在轻量的路径列上去重，不让 DISTINCT 拷贝整篇正文。
+      return db.prepare(`
+        SELECT path, title_raw AS title, section, body_raw AS body FROM notes
+        WHERE path IN (SELECT from_path FROM links WHERE to_path = ? AND from_path != ?)
+        ORDER BY path
       `).all(notePath, notePath);
     },
 

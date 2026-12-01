@@ -3,6 +3,7 @@ const path = require('node:path');
 const express = require('express');
 
 const { createResourceRoutes } = require('./routes/resourceRoutes');
+const { createGraphRoutes } = require('./routes/graphRoutes');
 const { createNoteRoutes } = require('./routes/noteRoutes');
 const { createHistoryRoutes } = require('./routes/historyRoutes');
 const { createHealthRoutes } = require('./routes/healthRoutes');
@@ -48,7 +49,7 @@ function createApp(config, deps) {
   };
   // 整个应用共用一个复习服务：卡片和复习日志的缓存只建一份，今日、卡组、复习、
   // 侧栏角标看到的是同一份状态。
-  resolved.review ||= createReviewService({ vaultDir: config.vaultDir, device: config.device, now: resolved.now });
+  resolved.review ||= createReviewService({ vaultDir: config.vaultDir, device: config.device, db: resolved.db, now: resolved.now });
 
   // 界面跑在 Electron 里，而这个 HTTP 服务就在主进程内，所以 process.platform
   // 就是用户实际所在的平台 —— 前端不必去嗅探 userAgent。可注入是为了让回归测试
@@ -134,7 +135,7 @@ function createApp(config, deps) {
 
   // 侧栏角标只在真的渲染页面时才算：图片、媒体、JSON 接口和跳转都用不上它。
   // 同时消费写入成功后服务端写下的一次性提示 cookie（错误页不消费也不展示）。
-  const SAFE_FLASH_HREF = /^\/(?:$|search|plan|board\/experiment|decks|cards|history|health|guide)(?:[/?#]|$)/;
+  const SAFE_FLASH_HREF = /^\/(?:$|search|graph|plan|board\/experiment|decks|cards|history|health|guide)(?:[/?#]|$)/;
   app.use((req, res, next) => {
     const render = res.render.bind(res);
     res.render = (view, locals, callback) => {
@@ -166,6 +167,7 @@ function createApp(config, deps) {
   app.use(createReviewRoutes({ config, ...resolved }));
   app.use(createItemRoutes({ config, ...resolved }));
   app.use(createNoteRoutes({ config, ...resolved }));
+  app.use(createGraphRoutes(resolved));
   app.use(createHistoryRoutes({ config, ...resolved }));
   app.use(createHealthRoutes({ config, ...resolved }));
   app.use(createGuideRoutes({ config, ...resolved }));

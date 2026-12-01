@@ -4,16 +4,49 @@ const { createReviewService } = require('../reviewService');
 const { RATING_LABELS, State } = require('../review');
 const { renderMarkdown } = require('../markdown');
 const { buildIndexResolver } = require('../vault/wikilink');
-const { isSafeRelativePath } = require('../vault/paths');
+const { isSafeRelativePath, isNotePath, basename, encodePath } = require('../vault/paths');
+const { cardNotePaths } = require('../noteContext');
 const { CARD_TYPES, DEFAULT_TYPE, appendCard, updateCard, deleteCard, listDeckFiles, renderClozeAnswer } = require('../cards');
 const { toLocalDate } = require('../templates');
 const { httpError, blockWhenReadOnly, writeHandler, setFlash } = require('./http');
 
 const isTrue = value => value === true || value === 'true' || value === '1' || value === 'on';
 
+const validNote = value => typeof value === 'string' && !value.includes('\\') && isNotePath(value);
+
+function reviewScope({ deck, note, mode }) {
+  if (deck !== undefined && typeof deck !== 'string') throw httpError(400, '卡组无效。');
+  if (note !== undefined && !validNote(note)) throw httpError(400, '笔记路径不合法。');
+  if (deck && note) throw httpError(400, '请选择卡组或笔记中的一种复习范围。');
+  if (mode !== undefined && (mode !== 'all' || !note)) throw httpError(400, '复习模式无效。');
+  return { deck: deck || '', note: note || '', mode: mode || '' };
+}
+
+// 只接收应用实际生成的阅读/复习/卡组入口。先检查原始路径，再按各个入口的参数白名单重建 URL。
+function safeReturn(value, fallback) {
+  if (typeof value !== 'string' || /[\\\x00-\x1f\x7f]/.test(value)) return fallback;
+  try {
+    const reading = /^\/note\/([^?#]+)(#(?:note-panel-backlinks|L[1-9]\d*))?$/.exec(value);
+    if (reading) {
+      const note = decodeURIComponent(reading[1]);
+      return validNote(note) ? '/note/' + encodePath(note) + (reading[2] || '') : fallback;
+    }
+    const match = /^(\/review|\/cards|\/decks)(?:\?([^#]*))?$/.exec(value);
+    if (!match) return fallback;
+    const params = new URLSearchParams(match[2]);
+    const allowed = match[1] === '/review' ? ['deck', 'note', 'mode', 'round'] : match[1] === '/cards' ? ['deck'] : [];
+    for (const [name, item] of params) {
+      if (!allowed.includes(name) || params.getAll(name).length !== 1 || /[\x00-\x1f\x7f]/.test(item)) return fallback;
+    }
+    if (match[1] === '/review') reviewScope(Object.fromEntries(params));
+    if (params.has('round') && !/^[\w-]{1,128}$/.test(params.get('round'))) return fallback;
+    return match[1] + (params.size ? '?' + params.toString() : '');
+  } catch { return fallback; }
+}
+
 function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, review }) {
   const router = express.Router();
-  const service = review || createReviewService({ vaultDir: config.vaultDir, device: config.device, now });
+  const service = review || createReviewService({ vaultDir: config.vaultDir, device: config.device, db, now });
   const resolver = () => buildIndexResolver(db);
 
   // 只读模式拦的是「改笔记」，不是「记复习」。
@@ -36,9 +69,9 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
     }
   });
 
-  function renderCards(cards) {
+  function renderCards(cards, resolve) {
     if (!cards.length) return [];
-    const resolve = resolver();
+    resolve ||= resolver();
     const options = { readOnly: config.readOnly };
     return cards.map(card => ({
       id: card.id,
@@ -59,20 +92,24 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
 
   router.get('/review', async (req, res, next) => {
     try {
-      const deck = String(req.query.deck || '');
-      const { cards } = await service.queue({ deck });
-      const queue = renderCards(cards);
+      const { deck, note, mode } = reviewScope(req.query);
+      const resolve = note ? resolver() : null;
+      if (note && resolve(note) !== note) throw httpError(404, '找不到这篇笔记。');
+      const noteTitle = note ? resolve.titleOf(note) || basename(note) : '';
+      const { cards, activeCount: allLinkedCount } = await service.queue({ deck, note, mode, resolver: resolve });
+      const queue = renderCards(cards, resolve);
       res.vary('Accept');
       if (req.accepts(['html', 'json']) === 'json') {
-        res.set('Cache-Control', 'no-store').json({ cards: queue });
+        res.set('Cache-Control', 'no-store').json({ cards: queue, ...(note ? { allLinkedCount } : {}) });
         return;
       }
 
+      const noteReviewHref = `/review?note=${encodeURIComponent(note)}`;
       res.render('review', {
-        title: deck ? `复习 · ${deck}` : '复习',
-        deck,
+        title: noteTitle || deck ? `复习 · ${noteTitle || deck}` : '复习',
+        deck, notePath: note, noteTitle, reviewMode: mode, allLinkedCount,
         defaultFile: await defaultDeckFile(deck, cards),
-        returnTo: deck ? `/review?deck=${encodeURIComponent(deck)}` : '/review',
+        returnTo: note ? noteReviewHref + (mode ? '&mode=all' : '') : deck ? `/review?deck=${encodeURIComponent(deck)}` : '/review',
         queue,
         ratings: RATING_LABELS
       });
@@ -84,16 +121,18 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
   // 恢复时按 ID 重新读取卡片，包括本轮需要重学、但尚未到下次复习时间的卡。
   router.post('/api/review-round', async (req, res, next) => {
     try {
-      const { ids, deck } = req.body;
+      const { ids } = req.body;
+      const { deck, note } = reviewScope(req.body);
       if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw httpError(400, '卡片列表无效。');
       const wanted = new Set(ids);
-      const cards = (await service.withStates()).filter(card =>
-        wanted.has(card.id) && !card.suspended && (!deck || card.deck === deck));
+      const resolve = note ? resolver() : null;
+      const cards = (await service.withStates()).filter(card => wanted.has(card.id) && !card.suspended
+        && (!deck || card.deck === deck) && (!note || cardNotePaths(card, resolve).has(note)));
       if (req.body.preview === true) {
         res.json({ cards: cards.map(card => ({ id: card.id, reviewCount: card.state.reviewCount })) });
         return;
       }
-      res.json({ cards: renderCards(cards), undoId: await service.store.latestLocalEventId() });
+      res.json({ cards: renderCards(cards, resolve), undoId: await service.store.latestLocalEventId() });
     } catch (error) { next(error); }
   });
 
@@ -190,11 +229,6 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
 
   // ---------- 卡片管理 ----------
 
-  // 编辑完回到哪里：只认应用内这几个页面，挡住外部地址。
-  const safeReturn = (value, fallback) => {
-    const target = String(value || '');
-    return /^\/(review|cards|decks)(?:[/?#]|$)/.test(target) ? target : fallback;
-  };
   const wantsJson = req => (req.get('accept') || '').includes('application/json');
 
   function stateLabel(card, nowIso, today) {
