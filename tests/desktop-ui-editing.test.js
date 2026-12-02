@@ -1,7 +1,7 @@
 // 真实桌面窗口里走一遍第五轮新增的交互：编辑器的续列表、缩进、[[ 补全、贴图、分栏预览，
 // 计划页快速添加，复习的挖空就地显示和撤销，代码块复制按钮，以及设置窗口里的冲突选边。
 const test = require('node:test');
-const { waitForApi } = require('./desktop-test-utils');
+const { desktopLaunchOptions, waitForApi } = require('./desktop-test-utils');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
@@ -13,10 +13,7 @@ const { _electron: electron } = require('playwright-core');
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
 async function launch(userData) {
-  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  const app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-    ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-    : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+  const app = await electron.launch(desktopLaunchOptions(userData));
   try {
     const page = await app.firstWindow();
     page.setDefaultTimeout(5000);

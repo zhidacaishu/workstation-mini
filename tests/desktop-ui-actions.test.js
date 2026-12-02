@@ -1,5 +1,5 @@
 const test = require('node:test');
-const { waitForApi } = require('./desktop-test-utils');
+const { desktopLaunchOptions, waitForApi } = require('./desktop-test-utils');
 const { updateCard } = require('../src/cards');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -35,10 +35,7 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({
       schemaVersion: 1, vaultDir: vault, device: 'actions-smoke', syncEnabled: false
     }));
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData));
     const mainOutput = [];
     app.process().stdout?.on('data', chunk => mainOutput.push(String(chunk)));
     page = await app.firstWindow();

@@ -14,7 +14,7 @@ const { createSearch } = require('../src/search');
 const { parseNote } = require('../src/vault/note');
 const { parseWikilinks } = require('../src/vault/wikilink');
 const { parseCardFile, appendCard, deleteCard, loadAllCards } = require('../src/cards');
-const { readNote, writeNote } = require('../src/vault/note');
+const { readNote, writeNote, deleteNote } = require('../src/vault/note');
 const history = require('../src/vault/history');
 const { gitReport } = require('../src/health');
 const { createReviewStore } = require('../src/review');
@@ -618,4 +618,128 @@ test('没有硬链接时采用独占改名发布，安装能力检查失败则�
     await assert.rejects(save, /无法安全地独占移动/);
     assert.equal(fs.readFileSync(target, 'utf8'), '原稿');
   }
+});
+
+test('删除历史落盘失败时笔记留在原处；历史刚写完时的原地修改也能保留', async t => {
+  const env = makeVault();
+  t.after(env.cleanup);
+  const file = 'inbox/delete.md';
+  const target = path.join(env.notesDir, file);
+  const initial = await writeNote(env.notesDir, file, { raw: '原稿' });
+  const fsp = fs.promises;
+  const rename = fsp.rename;
+  let diskFull = true;
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    if (!/-delete-.*\.json$/.test(to)) return rename(from, to);
+    if (diskFull) throw Object.assign(new Error('磁盘已满'), { code: 'ENOSPC' });
+    await rename(from, to);
+    await fsp.writeFile(target, '外部修改');
+  });
+  const remove = () => deleteNote(env.notesDir, file, { expectedHash: initial.hash });
+  await assert.rejects(remove(), { code: 'HISTORY_WRITE_FAILED' });
+  assert.equal(await fsp.readFile(target, 'utf8'), '原稿');
+  diskFull = false;
+  await assert.rejects(remove(), { status: 409 });
+  assert.equal(await fsp.readFile(target, 'utf8'), '外部修改');
+  const [saved] = await history.listRecords(env.notesDir, file);
+  assert.equal((await history.getRecord(env.notesDir, saved.id)).raw, '原稿');
+  assert.deepEqual(await fsp.readdir(path.dirname(target)), ['delete.md']);
+  assert.deepEqual(await fsp.readdir(path.join(env.notesDir, history.DIRECTORY, 'pending-saves')), []);
+});
+
+for (const occupied of [false, true]) {
+  test('删除最终校验后换入的版本' + (occupied ? '在还原遇到同名文件时归档' : '独占还原到原路径'), async t => {
+    const env = makeVault();
+    t.after(env.cleanup);
+    const file = 'inbox/race.md';
+    const target = path.join(env.notesDir, file);
+    const external = path.join(env.notesDir, 'editor.tmp');
+    const initial = await writeNote(env.notesDir, file, { raw: '原稿' });
+    const fsp = fs.promises;
+    const rename = fsp.rename;
+    await fsp.writeFile(external, '外部修改');
+    t.mock.method(fsp, 'rename', async (from, to) => {
+      if (from !== target || path.basename(to) !== 'captured') return rename(from, to);
+      await rename(external, target);
+      await rename(from, to);
+      if (occupied) await fsp.writeFile(target, '再次修改');
+    });
+    await assert.rejects(deleteNote(env.notesDir, file, { expectedHash: initial.hash }), { status: 409 });
+    assert.equal(await fsp.readFile(target, 'utf8'), occupied ? '再次修改' : '外部修改');
+    const records = await history.listRecords(env.notesDir, file);
+    const versions = await Promise.all(records.map(async record => {
+      assert.equal(record.reason, 'delete');
+      return (await history.getRecord(env.notesDir, record.id)).raw;
+    }));
+    assert.deepEqual(new Set(versions), new Set(occupied ? ['原稿', '外部修改'] : ['原稿']));
+    assert.deepEqual(await fsp.readdir(path.dirname(target)), ['race.md']);
+    assert.deepEqual(await fsp.readdir(path.join(env.notesDir, history.DIRECTORY, 'pending-saves')), []);
+  });
+}
+
+test('删除捕获的外部版本归档失败后，恢复日志仍能找回它', async t => {
+  const env = makeVault();
+  t.after(env.cleanup);
+  const file = 'inbox/restore.md';
+  const target = path.join(env.notesDir, file);
+  const initial = await writeNote(env.notesDir, file, { raw: '原稿' });
+  const fsp = fs.promises;
+  const rename = fsp.rename;
+  let capture;
+  const interrupted = t.mock.method(fsp, 'rename', async (from, to) => {
+    if (from === target && path.basename(to) === 'captured') {
+      await fsp.writeFile(target, '捕获前的外部修改');
+      await rename(from, to);
+      capture = to;
+      await fsp.writeFile(target, '另一份修改');
+    } else if (capture && /-delete-.*\.json$/.test(to)) {
+      throw Object.assign(new Error('磁盘已满'), { code: 'ENOSPC' });
+    } else await rename(from, to);
+  });
+  await assert.rejects(deleteNote(env.notesDir, file, { expectedHash: initial.hash }), { code: 'HISTORY_WRITE_FAILED' });
+  assert.equal(await fsp.readFile(capture, 'utf8'), '捕获前的外部修改');
+  interrupted.mock.restore();
+  const { recoverInterruptedSaves } = require('../src/vault/publish-note');
+  await recoverInterruptedSaves(env.notesDir, console, { offlineCopy: true });
+  assert.equal(await fsp.readFile(target, 'utf8'), '另一份修改');
+  const records = await history.listRecords(env.notesDir, file);
+  const recovered = records.find(record => record.reason === 'conflict');
+  assert.equal((await history.getRecord(env.notesDir, recovered.id)).raw, '捕获前的外部修改');
+  assert.deepEqual(await fsp.readdir(path.dirname(target)), ['restore.md']);
+  assert.deepEqual(await fsp.readdir(path.join(env.notesDir, history.DIRECTORY, 'pending-saves')), []);
+});
+
+test('中断删除不能独占还原时，只有归档外部版本成功才清理捕获文件', async t => {
+  const env = makeVault();
+  t.after(env.cleanup);
+  const file = 'inbox/recover-delete.md';
+  const target = path.join(env.notesDir, file);
+  const journal = path.join(env.notesDir, history.DIRECTORY, 'pending-saves');
+  const initial = await writeNote(env.notesDir, file, { raw: '原稿' });
+  const fsp = fs.promises;
+  const rename = fsp.rename;
+  let capture, diskFull = true;
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    if (from === target && path.basename(to) === 'captured') {
+      await fsp.writeFile(target, '外部修改');
+      await rename(from, to);
+      capture = to;
+      throw new Error('捕获后中断');
+    }
+    if (diskFull && /-conflict-.*\.json$/.test(to)) throw Object.assign(new Error('磁盘已满'), { code: 'ENOSPC' });
+    return rename(from, to);
+  });
+  await assert.rejects(deleteNote(env.notesDir, file, { expectedHash: initial.hash }), /捕获后中断/);
+  t.mock.method(fsp, 'link', async () => { throw Object.assign(new Error('独占还原不可用'), { code: 'EACCES' }); });
+  const { recoverInterruptedSaves } = require('../src/vault/publish-note');
+  const recover = () => recoverInterruptedSaves(env.notesDir, console, { offlineCopy: true });
+  await assert.rejects(recover(), { code: 'HISTORY_WRITE_FAILED' });
+  assert.equal(await fsp.readFile(capture, 'utf8'), '外部修改');
+  assert.equal((await fsp.readdir(journal)).length, 1);
+  diskFull = false;
+  await recover();
+  const recovered = (await history.listRecords(env.notesDir, file)).find(record => record.reason === 'conflict');
+  assert.equal((await history.getRecord(env.notesDir, recovered.id)).raw, '外部修改');
+  assert.deepEqual(await fsp.readdir(journal), []);
+  assert.deepEqual(await fsp.readdir(path.dirname(target)), []);
 });

@@ -65,7 +65,7 @@ function createSearch(db) {
    *      「计量经济学」被切成「计量 / 经济 / 学的」，所以查「经济学」FTS5 命中不了，
    *      但原文确实包含它。个人笔记量级下全表 LIKE 是毫秒级的。
    *
-   * FTS5 的结果排在前面（有相关度排序），只有 LIKE 命中的补在后面。
+   * 普通查询按 FTS5 相关度优先；分词会丢掉标点和符号时，先保留原文命中。
    */
   function search(query, options = {}) {
     const text = String(query ?? '').trim();
@@ -77,60 +77,53 @@ function createSearch(db) {
     const results = [];
     const seen = new Set();
 
+    const params = [];
+    const clause = buildFilterClause(filters, params);
     const matchExpression = toMatchExpression(text);
-    if (matchExpression) {
-      const params = [matchExpression];
-      const clause = buildFilterClause(filters, params);
-      const rows = db.raw.prepare(`
+    // Intl.Segmenter 有时保留词内标点（如版本号中的点），unicode61 仍会丢掉它。
+    const literalFirst = /[^\p{L}\p{N}\p{M}\s]/u.test(text);
+
+    function fullTextRows() {
+      if (!matchExpression) return [];
+      return db.raw.prepare(`
         SELECT notes.path, notes.title_raw AS title, notes.section, notes.body_raw AS body,
-               bm25(notes_fts) AS score
+               'fts' AS via, bm25(notes_fts) AS score
         FROM notes_fts
         JOIN notes ON notes.id = notes_fts.rowid
         WHERE notes_fts MATCH ?${clause}
         ORDER BY score
-        LIMIT ${limit}
-      `).all(...params);
-
-      for (const row of rows) {
-        seen.add(row.path);
-        results.push({
-          path: row.path,
-          title: row.title,
-          section: row.section,
-          snippet: buildSnippet(row.body, text, row.title),
-          via: 'fts'
-        });
-      }
+        LIMIT ?
+      `).all(matchExpression, ...params, limit);
     }
 
-    let usedFallback = false;
-    if (results.length < limit) {
-      const params = [`%${escapeLike(text)}%`, `%${escapeLike(text)}%`];
-      const clause = buildFilterClause(filters, params);
-      const rows = db.raw.prepare(`
-        SELECT notes.path, notes.title_raw AS title, notes.section, notes.body_raw AS body
+    function literalRows() {
+      const pattern = `%${escapeLike(text)}%`;
+      return db.raw.prepare(`
+        SELECT notes.path, notes.title_raw AS title, notes.section, notes.body_raw AS body, 'like' AS via
         FROM notes
         WHERE (notes.body_raw LIKE ? ESCAPE '\\' OR notes.title_raw LIKE ? ESCAPE '\\')${clause}
-        ORDER BY notes.path
-        LIMIT ${limit}
-      `).all(...params);
+        ORDER BY (notes.title_raw LIKE ? ESCAPE '\\') DESC, notes.mtime_ms DESC, notes.path
+        LIMIT ?
+      `).all(pattern, pattern, ...params, pattern, limit);
+    }
 
-      for (const row of rows) {
+    for (const findRows of literalFirst ? [literalRows, fullTextRows] : [fullTextRows, literalRows]) {
+      for (const row of findRows()) {
         if (seen.has(row.path)) continue;
-        if (results.length >= limit) break;
         seen.add(row.path);
-        usedFallback = true;
         results.push({
           path: row.path,
           title: row.title,
           section: row.section,
           snippet: buildSnippet(row.body, text, row.title),
-          via: 'like'
+          via: row.via
         });
+        if (results.length >= limit) break;
       }
+      if (results.length >= limit) break;
     }
 
-    return { query: text, results, usedFallback };
+    return { query: text, results, usedFallback: results.some(row => row.via === 'like') };
   }
 
   /**

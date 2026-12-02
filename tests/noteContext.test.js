@@ -77,6 +77,24 @@ test('相关卡片按实际解析的正反面双链归属，统计、易忘优�
   assert.equal(linked[3].statusLabel, '下次 11/4');
 });
 
+test('含井号的来源路径在关联卡片与反链摘录中一致，并兼容旧来源行', () => {
+  const note = 'inbox/C# 基础.md';
+  const resolve = buildResolver([note]);
+  const body = '参考 [[inbox/C\\# 基础#小节]]\n\n来自 [[inbox/C# 基础]]';
+  const contexts = extractBacklinkContexts(body, note, resolve);
+  assert.deepEqual(contexts.map(c => backlinkExcerptHtml(c.snippet, c.hitTargets)), [
+    '参考 <mark class="backlink-hit">C# 基础 › 小节</mark>', '来自 <mark class="backlink-hit">C# 基础</mark>'
+  ]);
+  const card = (id, back) => ({ id, back, state: { state: State.New } });
+  const cards = [card('new', '来自 [[inbox/C\\# 基础]]'), card('legacy', '来自 [[inbox/C# 基础]]')];
+  assert.equal(linkedCardsForNote(cards, note, resolve).freshCount, 2);
+
+  // 两篇都存在时，未转义的 # 仍表示小节。
+  const both = buildResolver([note, 'inbox/C.md']);
+  assert.deepEqual([...cardNotePaths(cards[0], both)], [note]);
+  assert.deepEqual([...cardNotePaths(cards[1], both)], ['inbox/C.md']);
+});
+
 test('阅读页按来源分组、折叠多余摘录，编辑入口守只读规则但定向复习与局部图谱一直可用', async t => {
   const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-note-context-'));
   const notesDir = path.join(vaultDir, 'notes');

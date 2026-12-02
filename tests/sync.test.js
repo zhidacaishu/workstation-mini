@@ -608,6 +608,25 @@ test('只有未合并索引时拒绝自动中止，不使用破坏性恢复', as
   }
 });
 
+test('只读模式启用同步时，运行时说明仅同步复习记录', async () => {
+  const { startRuntime } = require('../src/runtime');
+  const { loadConfig } = require('../src/config');
+  const dir = await makeRepo();
+  let runtime;
+  try {
+    const config = loadConfig({ vaultDir: dir, dbPath: ':memory:', readOnly: true, syncEnabled: true, internalToken: 'test-session' });
+    runtime = await startRuntime(config, { logger: quietLogger });
+    const status = runtime.getSyncStatus();
+    assert.equal(status.phase, 'idle');
+    assert.equal(status.fullSyncEnabled, false);
+    assert.equal(status.reviewSyncEnabled, true);
+    assert.deepEqual(await runtime.syncNow(), { ok: true, skipped: '只读模式下不执行全库同步，仅同步复习记录' });
+  } finally {
+    await runtime?.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('复习同步只提交当前设备日志并保留其它工作区状态', async () => {
   const dir = await makeRepo();
   try {
@@ -1009,6 +1028,52 @@ test('应用管理 .gitattributes：没有就建，缺规则就补，用户自�
   }
 });
 
+test('补充 .gitattributes 时保留 Markdown 的换行、二进制和显式重置规则', async t => {
+  const dir = await makeRepo();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '.gitattributes');
+  const sync = createSync({ vaultDir: dir, logger: quietLogger });
+  for (const [attrs, text, eol] of [
+    ['text eol=crlf', 'set', 'crlf'], ['-text', 'unset', 'unspecified'],
+    ['binary', 'unset', 'unspecified'], ['!text', 'unspecified', 'unspecified'],
+    ['-binary', 'unspecified', 'unspecified']
+  ]) {
+    const existing = `*.md\t${attrs}\r\n*.jsonl diff\r\n`;
+    await fs.writeFile(file, existing);
+    assert.deepEqual(await sync.ensureGitattributes(), { ok: true, appended: true });
+    assert.equal(await fs.readFile(file, 'utf8'), existing +
+      '*.jsonl text eol=lf\r\n.gitignore text eol=lf\r\n.gitattributes text eol=lf\r\n', attrs);
+    assert.equal(git(dir, 'check-attr', '-z', 'text', 'eol', '--', 'note.md'),
+      `note.md\0text\0${text}\0note.md\0eol\0${eol}\0`, attrs);
+  }
+});
+
+test('通配规则已指定换行时 .gitattributes 保持原样', async t => {
+  const dir = await makeRepo();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '.gitattributes');
+  const existing = '* text=auto eol=crlf\n';
+  await fs.writeFile(file, existing);
+  const sync = createSync({ vaultDir: dir, logger: quietLogger });
+  assert.deepEqual(await sync.ensureGitattributes(), { ok: true, unchanged: true });
+  assert.equal(await fs.readFile(file, 'utf8'), existing);
+  assert.equal(git(dir, 'check-attr', 'eol', '--', 'note.md').trim(), 'note.md: eol: crlf');
+});
+
+test('创建 .gitattributes 时也考虑 .git/info/attributes 中的规则', async t => {
+  const dir = await makeRepo();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const info = path.join(dir, '.git', 'info');
+  await fs.mkdir(info, { recursive: true });
+  await fs.writeFile(path.join(info, 'attributes'), '*.md -text\n');
+  const sync = createSync({ vaultDir: dir, logger: quietLogger });
+  assert.deepEqual(await sync.ensureGitattributes(), { ok: true, created: true });
+  const content = await fs.readFile(path.join(dir, '.gitattributes'), 'utf8');
+  assert.doesNotMatch(content, /^\*\.md /m);
+  assert.match(content, /^\*\.jsonl text eol=lf$/m);
+  assert.deepEqual(await sync.ensureGitattributes(), { ok: true, unchanged: true });
+});
+
 test('远端不可访问时保留 fetch 错误，绝不报告冲突已解决', async () => {
   const fixture = await conflictFixture();
   try {
@@ -1346,8 +1411,18 @@ test('无远端时立即同步说明跳过远端，保留成功的本地提交',
   const dir = await makeRepo();
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'note.md'), '# local');
-  const result = await createSync({ vaultDir: dir, logger: quietLogger }).cycle('本机提交');
+  const sync = createSync({ vaultDir: dir, logger: quietLogger });
+  const result = await sync.cycle('本机提交');
   assert.equal(result.skipped, '没有配置远端');
+  assert.equal(result.committed, true);
+  assert.equal(result.pushSkipped, '没有配置远端');
   assert.equal(result.pushed.committed, true);
   assert.equal(result.pushed.pushed, false);
+  assert.equal(git(dir, 'show', 'HEAD:note.md'), '# local');
+  assert.deepEqual(sync.getStatus().lastResult, result);
+
+  const unchanged = await sync.cycle('再次同步');
+  assert.equal(unchanged.skipped, '没有配置远端');
+  assert.equal(unchanged.committed, false);
+  assert.equal(unchanged.pushSkipped, undefined);
 });

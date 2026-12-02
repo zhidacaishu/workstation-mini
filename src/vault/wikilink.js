@@ -4,7 +4,7 @@ const { maskMath } = require('../mathSyntax');
 const { toPosix, stripExtension, wikilinkTarget, basename, encodePath } = require('./paths');
 
 // [[目标]] / [[目标|显示文字]] / [[目标#小节]]
-const WIKILINK_PATTERN = /\[\[([^\]\n|#]+)(?:#([^\]\n|]+))?(?:\|([^\]\n]+))?\]\]/g;
+const WIKILINK_PATTERN = /\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]+))?\]\]/g;
 const LINE_FRAGMENT = /^L[1-9]\d*$/;
 
 /**
@@ -41,12 +41,30 @@ function wikilinkFragment(heading) {
  * 拆出双链的目标和小节。表格里 Obsidian 写成 [[目标\|别名]]：竖线前的反斜杠是转义，
  * 不属于目标（或小节）。阅读页渲染和反链索引共用，两边认的目标一致。
  */
-function wikilinkParts(match) {
-  const tableEscaped = match[3] !== undefined && /\\$/.test(match[2] ?? match[1]);
-  return {
-    target: tableEscaped && match[2] === undefined ? match[1].slice(0, -1) : match[1],
-    heading: tableEscaped && match[2] !== undefined ? match[2].slice(0, -1) : match[2]
-  };
+function wikilinkParts(match, resolve) {
+  const destination = match[2] === undefined ? match[1] : match[1].replace(/\\$/, '');
+  let hash = destination.indexOf('#');
+  while (hash !== -1 && isEscaped(destination, hash)) hash = destination.indexOf('#', hash + 1);
+  let literal = (hash === -1 ? destination : destination.slice(0, hash)).replaceAll('\\#', '#').trim();
+  let heading = hash === -1 ? '' : destination.slice(hash + 1).trim();
+  let target = wikilinkTarget(literal);
+  let resolved = target && resolve ? resolve(target) : '';
+  // 旧卡片可能直接写了文件名里的 #。优先照常解析小节，找不到笔记才尝试完整文件名。
+  if (resolve && target && !resolved && heading) {
+    const fullName = destination.replaceAll('\\#', '#').trim();
+    const fullTarget = wikilinkTarget(fullName);
+    resolved = resolve(fullTarget);
+    if (resolved) {
+      literal = fullName;
+      target = fullTarget;
+      heading = '';
+    }
+  }
+  return { literal, target, heading, display: (match[2] || '').trim(), resolved };
+}
+
+function escapeWikilinkTarget(target) {
+  return target.replaceAll('#', '\\#');
 }
 
 function isEscaped(source, index) {
@@ -72,22 +90,18 @@ function isAttachmentTarget(target) {
  * 从 Markdown 正文里解析出所有 wikilink。
  * 返回 [{ target, heading, display, index }]，target 使用双链写法并归一为正斜杠。
  */
-function parseWikilinks(markdown, { mathRanges = null } = {}) {
+function parseWikilinks(markdown, { mathRanges = null, resolve = null } = {}) {
   const masked = maskMath(maskCode(markdown), mathRanges);
   const links = [];
 
   for (const { match, isEmbed } of wikilinkMatches(masked)) {
     // `![[图.png]]`、`![[录音.mp3]]` 嵌入的是附件，不是笔记：不算链接，否则每个附件都成了「待建」笔记。
     // `![[笔记]]` 和 `![[笔记.md]]` 仍按普通双链处理，和阅读页的渲染一致。
-    const parts = wikilinkParts(match);
-    const raw = toPosix(parts.target.trim());
-    if (isEmbed && isAttachmentTarget(raw)) continue;
-    const target = wikilinkTarget(raw);
-    if (!target) continue;
+    const { literal, target, heading, display, resolved } = wikilinkParts(match, resolve);
+    if (!target || (isEmbed && isAttachmentTarget(literal))) continue;
     links.push({
-      target,
-      heading: (parts.heading || '').trim(),
-      display: (match[3] || '').trim(),
+      target, heading, display,
+      ...(resolve && { resolved }),
       index: match.index,
       end: match.index + match[0].length
     });
@@ -148,13 +162,10 @@ function renderWikilinks(markdown, resolve, escapeHtml) {
   for (const { match, isEmbed } of wikilinkMatches(masked)) {
     // `![[图.png]]`、`![[录音.mp3]]` 嵌入的是附件，不是笔记：不算链接，否则每个附件都成了「待建」笔记。
     // `![[笔记]]` 和 `![[笔记.md]]` 仍按普通双链处理，和阅读页的渲染一致。
-    const parts = wikilinkParts(match);
-    const raw = toPosix(parts.target.trim());
-    if (isEmbed && isAttachmentTarget(raw)) continue;
-    const target = wikilinkTarget(raw);
-    if (!target) continue;
-    const display = (match[3] || '').trim() || parts.target.trim();
-    const resolved = resolve(target);
+    const parts = wikilinkParts(match, resolve);
+    const { literal, target, resolved } = parts;
+    if (!target || (isEmbed && isAttachmentTarget(literal))) continue;
+    const display = parts.display || literal;
     const fragment = wikilinkFragment(parts.heading);
     const anchor = fragment ? `#${encodeURIComponent(fragment)}` : '';
     if (!resolved && resolve.isAmbiguous?.(target)) {
@@ -179,6 +190,8 @@ function renderWikilinks(markdown, resolve, escapeHtml) {
 }
 
 module.exports = {
+  WIKILINK_PATTERN,
+  escapeWikilinkTarget,
   parseWikilinks,
   wikilinkMatches,
   isAttachmentTarget,

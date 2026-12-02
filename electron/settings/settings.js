@@ -43,9 +43,10 @@ let revision = 0;
 let disabledBeforeBusy = new Map();
 let syncStatus = { phase: 'disabled', operation: '', recovery: null, lastResult: null };
 let capabilities = { launchAtLogin: true, isMac: false };
-// 冲突文件和已经做的选择。状态每变一次就重新问一遍主进程，选过的按路径留着。
+// 同一路径可能在后续提交中再次冲突，只为同一份冲突内容保留选择。
 let conflictFiles = [];
-let conflictChoices = new Map();
+const conflictChoices = new Map();
+let conflictFingerprints = new Map();
 let conflictSignature = '';
 let conflictToken = 0;
 
@@ -68,7 +69,7 @@ function readPlainSettings() {
     settings[name] = input.type === 'checkbox' ? input.checked : input.value;
   }
   const parsedInterval = Number(settings.syncIntervalMinutes);
-  if (!settings.syncEnabled) {
+  if (!formUsesSyncInterval()) {
     // 隐藏的同步间隔不阻止保存其他设置：无效值时回退到最近一次有效的已保存/外部间隔。
     const fallback = Number(externalData?.settings?.syncIntervalMinutes ?? baselineSettings.syncIntervalMinutes ?? 15);
     const validFallback = Number.isInteger(fallback) && fallback >= 1 && fallback <= 1440 ? fallback : 15;
@@ -95,6 +96,20 @@ function isDirty() {
   return loaded && snapshot() !== baseline;
 }
 
+function isReviewOnlySync() {
+  const applied = externalData?.settings || baselineSettings;
+  return syncStatus.phase !== 'disabled' && (
+    (syncStatus.fullSyncEnabled === false && syncStatus.reviewSyncEnabled === true)
+    || (Boolean(applied.readOnly) && Boolean(baselineSettings.syncEnabled))
+  );
+}
+
+function formUsesSyncInterval() {
+  if (!field('syncEnabled')?.checked || field('readOnly')?.checked) return false;
+  // 从只读切回可写时，允许在同一次保存里设好全库同步间隔。
+  return baselineSettings.readOnly || !isReviewOnlySync();
+}
+
 function updateActions() {
   const locked = phase === 'loading' || phase === 'busy';
   const dirty = isDirty();
@@ -104,17 +119,12 @@ function updateActions() {
     discardButton.disabled = locked;
   }
   reloadButton.hidden = phase !== 'conflict' || !externalData;
-  const syncUnavailable = ['disabled', 'running'].includes(syncStatus.phase) || Boolean(syncStatus.recovery);
-  syncButton.disabled = locked || !runtimeRunning || syncUnavailable;
-  syncButton.hidden = syncStatus.phase === 'disabled' || Boolean(syncStatus.recovery);
-  const syncEnabled = Boolean(field('syncEnabled')?.checked);
-  if (syncIntervalField) {
-    syncIntervalField.hidden = !syncEnabled;
-  }
+  syncButton.hidden = syncStatus.phase === 'disabled' || Boolean(syncStatus.recovery) || isReviewOnlySync();
+  syncButton.disabled = locked || !runtimeRunning || syncButton.hidden || syncStatus.phase === 'running';
+  const usesInterval = formUsesSyncInterval();
+  if (syncIntervalField) syncIntervalField.hidden = !usesInterval;
   const intervalInput = field('syncIntervalMinutes');
-  if (intervalInput) {
-    intervalInput.disabled = locked || !syncEnabled;
-  }
+  if (intervalInput) intervalInput.disabled = locked || !usesInterval;
   const readOnly = Boolean((externalData?.settings || baselineSettings).readOnly);
   abortGitButton.disabled = locked || readOnly || syncStatus.phase === 'running';
   if (resolveButton) resolveButton.disabled = locked || readOnly || syncStatus.phase === 'running' || !conflictsReady();
@@ -123,10 +133,17 @@ function updateActions() {
   document.getElementById('open-recovery').disabled = locked;
 }
 
+function localCommitPushSkipReason(result) {
+  if (!(result?.committed || result?.pushed?.committed) || result.pushed === true || result.pushed?.pushed) return '';
+  return result.pushSkipped || result.skipped || result.pushed?.skipped || result.pulled?.skipped || '';
+}
+
 function renderSyncStatusCopy() {
   const recovery = syncStatus.recovery;
+  const pushSkipped = localCommitPushSkipReason(syncStatus.lastResult);
   const enabledInForm = loaded && Boolean(field('syncEnabled')?.checked);
   const syncToggleDirty = loaded && enabledInForm !== Boolean(baselineSettings.syncEnabled);
+  abortGitButton.hidden = !recovery?.abortable;
   if (recovery) {
     const labels = { rebase: 'rebase', merge: 'merge', 'cherry-pick': 'cherry-pick', revert: 'revert', unmerged: '未合并文件' };
     syncStatusTitle.textContent = recovery.unmergedCount > 0 && recovery.abortable
@@ -135,33 +152,35 @@ function renderSyncStatusCopy() {
     syncStatusDetail.textContent = recovery.abortable
       ? `有 ${recovery.unmergedCount} 个文件两边都改过，同步已暂停。浏览和复习可以继续。可以在下面逐个选保留哪一边；也可以中止，回到同步前的状态（这期间保存的笔记修改会从正文撤掉并存进「历史与草稿」）。`
       : `有 ${recovery.unmergedCount} 个未合并文件，同步已暂停。这种状态应用里无法中止，请用 Git 工具处理后重启应用。`;
-    abortGitButton.hidden = !recovery.abortable;
   } else if (syncStatus.phase === 'running') {
     syncStatusTitle.textContent = 'Git 同步正在进行';
     syncStatusDetail.textContent = syncStatus.operation === 'abort' ? '正在中止当前 Git 操作…' : syncStatus.operation === 'resolve' ? '正在按选择解决冲突…' : '请稍候，本地内容仍可继续使用。';
-    abortGitButton.hidden = true;
   } else if (syncStatus.phase === 'error') {
     syncStatusTitle.textContent = '上次 Git 同步失败';
     syncStatusDetail.textContent = syncStatus.lastResult?.blocked === 'staged-current-review'
       ? '当前设备的复习日志已在 Git 暂存区；请先提交或取消暂存。'
       : syncStatus.lastResult?.error || '可检查网络和远端后重试。';
-    abortGitButton.hidden = true;
   } else if (syncToggleDirty && enabledInForm && syncStatus.phase === 'disabled') {
     syncStatusTitle.textContent = '自动同步尚未保存';
     syncStatusDetail.textContent = '点击右下角「保存设置」并确认后生效。';
-    abortGitButton.hidden = true;
   } else if (syncToggleDirty && !enabledInForm && syncStatus.phase !== 'disabled') {
     syncStatusTitle.textContent = '自动同步将在保存后关闭';
     syncStatusDetail.textContent = '点击右下角「保存设置」生效；本地编辑和索引不受影响。';
-    abortGitButton.hidden = true;
   } else if (syncStatus.phase === 'disabled') {
     syncStatusTitle.textContent = '自动同步已关闭';
     syncStatusDetail.textContent = '本地编辑和索引不受影响。';
-    abortGitButton.hidden = true;
+  } else if (isReviewOnlySync()) {
+    syncStatusTitle.textContent = '只读模式：仅同步复习记录';
+    syncStatusDetail.textContent = '只读模式不会自动提交或同步笔记修改，仅在复习后同步本设备的复习日志。';
+  } else if (pushSkipped) {
+    syncStatusTitle.textContent = '已保存本地提交';
+    syncStatusDetail.textContent = `未推送远端（${pushSkipped}）。`;
+  } else if (syncStatus.lastResult?.pushed === true || syncStatus.lastResult?.pushed?.pushed) {
+    syncStatusTitle.textContent = 'Git 同步就绪';
+    syncStatusDetail.textContent = '同步完成。';
   } else {
     syncStatusTitle.textContent = syncStatus.lastResult?.skipped ? '上次同步已跳过' : 'Git 同步就绪';
     syncStatusDetail.textContent = syncStatus.lastResult?.skipped || (syncStatus.lastResult?.ok === true ? '上次操作已完成。' : '本地编辑和索引不受影响。');
-    abortGitButton.hidden = true;
   }
 }
 
@@ -184,7 +203,8 @@ function conflictsReady() {
 function hideConflicts() {
   conflictToken += 1;
   conflictFiles = [];
-  conflictChoices = new Map();
+  conflictChoices.clear();
+  conflictFingerprints.clear();
   conflictSignature = '';
   if (conflictPanel) conflictPanel.hidden = true;
 }
@@ -246,11 +266,16 @@ function conflictDiff(diff) {
 }
 
 function showConflicts(files) {
-  const signature = JSON.stringify(files.map(file => [file.path, file.remote, file.local, file.current, file.markerLine, file.auto, file.diff?.added, file.diff?.removed]));
+  const nextFingerprints = new Map(files.map(file => [file.path, JSON.stringify([
+    file.remote, file.local, file.current, file.markerLine, file.auto,
+    file.diff?.added, file.diff?.removed, file.fingerprint ?? file.diff
+  ])]));
+  for (const path of conflictChoices.keys()) {
+    if (nextFingerprints.get(path) !== conflictFingerprints.get(path)) conflictChoices.delete(path);
+  }
+  conflictFingerprints = nextFingerprints;
+  const signature = JSON.stringify([...conflictFingerprints]);
   conflictFiles = files;
-  const known = new Set(files.map(file => file.path));
-  for (const path of [...conflictChoices.keys()]) if (!known.has(path)) conflictChoices.delete(path);
-  for (const file of files) if (conflictChoices.get(file.path) === 'current' && !file.current) conflictChoices.delete(file.path);
   conflictPanel.hidden = false;
   if (signature !== conflictSignature) {
     conflictSignature = signature;
@@ -387,13 +412,13 @@ function fill(data) {
   loaded = true;
   baselineSettings = readPlainSettings();
   baseline = snapshot();
+  externalData = null;
   renderSyncStatus(data.syncStatus);
   savedVaultDir = String(data.settings.vaultDir || '');
   runtimeStatus.textContent = runtimeRunning ? '工作台运行中' : '等待选择资料库';
   // 正常运行时不必说；只有还没选资料库、工作台没跑起来时才挂出来。
   runtimeStatus.hidden = runtimeRunning;
   lastServerSignature = serverSignature(data);
-  externalData = null;
   syncThemeIndicator?.({ immediate: true });
   revealPathEnds();
 }
@@ -473,6 +498,7 @@ async function handleExternalChange() {
     if (serverSignature(data) === lastServerSignature) return;
     if (isDirty()) {
       externalData = data;
+      renderSyncStatusCopy();
       setPhase('conflict');
       setMessage('外部设置已变化；本页未保存内容没有被覆盖。', 'conflict');
     } else {
@@ -510,6 +536,7 @@ async function saveSettings() {
       activeOperation = '';
       unlockControls();
       externalData = result.latest;
+      renderSyncStatusCopy();
       setPhase('conflict');
       setMessage('设置已在其它位置更新；本页未保存内容没有被覆盖。', 'conflict');
       return;
@@ -579,7 +606,9 @@ syncButton.addEventListener('click', async () => {
         : `同步失败：${result.error || '未知错误'}`;
       throw new Error(detail);
     }
-    settleOperation(result.skipped ? `同步跳过：${result.skipped}` : '同步完成。');
+    const pushSkipped = localCommitPushSkipReason(result);
+    if (pushSkipped) settleOperation(`已保存本地提交；未推送远端（${pushSkipped}）。`);
+    else settleOperation(result.skipped ? `同步跳过：${result.skipped}` : '同步完成。');
   } catch (error) {
     failOperation(error);
   }
@@ -616,6 +645,10 @@ resolveButton?.addEventListener('click', async () => {
   try {
     const result = await api.resolveGitConflicts(choices);
     if (result.ok === false) throw new Error(result.error || '冲突没有解决。');
+    if (result.more) {
+      hideConflicts();
+      refreshConflicts();
+    }
     const preserved = result.preserved || [];
     const notes = preserved.filter(item => item.kind === 'history').length;
     const copies = preserved.filter(item => item.kind === 'file');

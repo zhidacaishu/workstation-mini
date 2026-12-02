@@ -18,7 +18,7 @@
 </header>
 
 <% if (typeof failures !== 'undefined' && failures.length) { %>
-  <section class="notice is-warn" role="alert"><strong>部分卡组无法读取</strong><p>其它卡组仍可复习。请修复以下文件后刷新：</p><ul>
+  <section class="notice is-warn" role="alert"><strong>部分卡组或目录无法读取</strong><p>其它卡组仍可复习。请检查以下路径的权限或文件格式后刷新。</p><ul>
     <% failures.forEach(failure => { %><li><code><%= failure.path %></code>：<%= failure.message %></li><% }) %>
   </ul></section>
 <% } %>

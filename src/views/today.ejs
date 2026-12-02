@@ -27,11 +27,15 @@
   <div class="desk-main">
     <section class="panel desk-research" aria-labelledby="continue-title">
       <div class="section-head"><h2 id="continue-title">继续研究</h2><a href="/board/experiment">全部项目</a></div>
-      <% if (featured) { const deadline = ui.toDateString(featured.data.deadline); %>
+      <% if (featured) {
+        const deadline = ui.toDateString(featured.data.deadline);
+        const invalidDeadline = !deadline && ui.invalidDateValue(featured.data.deadline);
+      %>
         <article class="research-entry is-featured">
           <div class="research-context">
             <span class="status-label is-<%= featured.status %>"><span class="status-mark" aria-hidden="true"></span><%= featured.statusLabel %></span>
-            <% if (deadline) { %><span class="research-deadline<%= deadline < date ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, date) %> · <%= ui.dueRelative(deadline, date) %></span><% } %>
+            <% if (deadline) { %><span class="research-deadline<%= deadline < date ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, date) %> · <%= ui.dueRelative(deadline, date) %></span>
+            <% } else if (invalidDeadline) { %><span class="research-deadline is-overdue" title="请使用有效日期（YYYY-MM-DD）">期限日期无效：<%= invalidDeadline %></span><% } %>
           </div>
           <h3><a href="/note/<%= encodePath(featured.path) %>"><%= featured.title %></a></h3>
           <% if (featured.data.next) { %>

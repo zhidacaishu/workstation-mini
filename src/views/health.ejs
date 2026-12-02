@@ -86,9 +86,11 @@
 <% if (report.reviews.deckScanFailed) { %>
   <p class="notice is-warn" role="alert">卡组扫描未完成。请检查资料库中的 cards/ 目录及其子目录是否可以读取。</p>
 <% } %>
-<% if (report.reviews.deckFailures.length) { %>
-  <section class="panel health-failures"><h2>无法读取的卡组</h2><ul>
-    <% report.reviews.deckFailures.forEach(file => { %><li><code><%= file %></code><a href="/history?deck=<%= encodeURIComponent(file) %>">查看卡组历史</a></li><% }) %>
+<% if (report.reviews.deckFailures.length) { const directories = new Set(report.reviews.unreadableDeckDirectories); %>
+  <section class="panel health-failures"><h2>无法读取的卡组或目录</h2><ul>
+    <% report.reviews.deckFailures.forEach(file => { %>
+      <li><code><%= file %></code><% if (directories.has(file)) { %><span>目录无法读取，请检查权限</span><% } else { %><a href="/history?deck=<%= encodeURIComponent(file) %>">查看卡组历史</a><% } %></li>
+    <% }) %>
   </ul></section>
 <% } %>
 <% if (needsGitRecovery) { %>

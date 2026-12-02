@@ -29,7 +29,8 @@ const Database = require('better-sqlite3');
 //      要扫整张 FTS 表（path 列不建索引），全量重建随笔记数平方增长。
 // v15：从旧项目的属性原文恢复带前导零的数字标题。
 // v16：按阅读页规则重算转义双链与带点笔记名的反向链接。
-const SCHEMA_VERSION = 16;
+// v17：支持转义井号（\#）双链，并保留未加引号的无效项目期限原文以便提示修正。
+const SCHEMA_VERSION = 17;
 
 const SCHEMA = `
   -- 每篇笔记一行。body_raw / title_raw 是原文缓存，供 LIKE 兜底和渲染使用；

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const request = require('supertest');
 const { createApp } = require('../src/app');
 const { loadConfig } = require('../src/config');
@@ -119,4 +120,99 @@ test('阅读页、索引和关联卡片对转义符、笔记嵌入和附件采�
     ['literal.md', 'real.md', 'v1.0.md']);
   assert.deepEqual(db.backlinks('skip.md'), []);
   assert.deepEqual(db.backlinks('v1.0.md').map(row => row.path), ['source.md']);
+});
+
+async function graphWindow(cookies, storage = new Map(), { wide = true } = {}) {
+  function element() {
+    const children = new Map();
+    return {
+      dataset: {}, style: { setProperty() {} }, setAttribute() {}, append() {}, replaceChildren() {},
+      addEventListener(name, handler) { this[name] = handler; },
+      querySelector(selector) {
+        if (!children.has(selector)) children.set(selector, element());
+        return children.get(selector);
+      }
+    };
+  }
+  const root = element(), select = selector => root.querySelector(selector);
+  const tags = Object.assign(element(), { dataset: { filter: 'tags' }, defaultChecked: false });
+  const distance = Object.assign(element(), { dataset: { option: 'linkDistance' }, defaultValue: '88', nextElementSibling: {} });
+  Object.defineProperty(distance, 'valueAsNumber', { get: () => Number(distance.value) });
+  root.querySelectorAll = selector => selector === '[data-filter]' ? [tags] : [distance];
+  select('canvas').getContext = () => null;
+  const document = {
+    hidden: true, querySelector: () => root, createElement: element, createTextNode: text => text, addEventListener() {},
+    get cookie() { return [...cookies.values()].map(line => line.split(';')[0]).join('; '); },
+    set cookie(line) { cookies.set(line.slice(0, line.indexOf('=')), line); }
+  };
+  vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/public/graph.js'), 'utf8'), {
+    document, matchMedia: query => ({ matches: !query.includes('min-width') || wide, addEventListener() {} }),
+    localStorage: storage && { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
+  });
+  return { tags, distance, drawer: select('#graph-drawer'), toggle: select('.graph-toggle'), reset: select('[data-graph-reset]') };
+}
+
+test('切换端口后图谱仍能恢复筛选、滑块和宽窗抽屉，重置后恢复默认值', async () => {
+  const cookies = new Map(), firstPort = new Map();
+  const first = await graphWindow(cookies, firstPort);
+  assert.equal(first.drawer.hidden, true);
+  first.tags.checked = true; first.tags.change();
+  first.distance.value = '100'; first.distance.input();
+  first.toggle.click();
+  assert.equal(JSON.parse(firstPort.get('graph-preferences-v1')).linkDistance, 100);
+  assert.equal(firstPort.get('graph-drawer-open'), '1');
+  for (const name of ['graph_prefs', 'graph_drawer']) {
+    const cookie = cookies.get(name);
+    for (const attr of ['Path=/', 'Max-Age=31536000', 'SameSite=Strict']) assert.ok(cookie.split('; ').includes(attr));
+    assert.doesNotMatch(cookie, /;\s*Domain=/i);
+  }
+  const second = await graphWindow(cookies);
+  assert.equal(second.tags.checked, true);
+  assert.equal(second.distance.valueAsNumber, 100);
+  assert.equal(second.drawer.hidden, false);
+  second.reset.click(); second.toggle.click();
+  const back = await graphWindow(cookies, firstPort);
+  assert.equal(back.tags.checked, false);
+  assert.equal(back.distance.valueAsNumber, 88);
+  assert.equal(back.drawer.hidden, true);
+});
+
+test('图谱迁移旧端口的分区偏好，任一存储不可用时仍可读取和保存', async () => {
+  const id = '分区; = % 🗂️';
+  const legacy = new Map([
+    ['graph-preferences-v1', JSON.stringify({ tags: true, excluded: [id] })],
+    ['graph-drawer-open', '1']
+  ]);
+  const cookies = new Map();
+  const migrated = await graphWindow(cookies, legacy, { wide: false });
+  assert.equal(migrated.drawer.hidden, true, '窄窗也迁移已保存的宽窗抽屉偏好');
+  assert.equal(migrated.tags.checked, true);
+  const encoded = cookies.get('graph_prefs').split(';')[0].slice('graph_prefs='.length);
+  assert.deepEqual(JSON.parse(decodeURIComponent(encoded)).excluded, [id]);
+  assert.match(cookies.get('graph_drawer'), /^graph_drawer=1;/);
+  const cookieOnly = await graphWindow(cookies, null);
+  assert.equal(cookieOnly.tags.checked, true);
+  assert.equal(cookieOnly.drawer.hidden, false);
+  cookieOnly.reset.click(); cookieOnly.toggle.click();
+  assert.equal((await graphWindow(cookies)).tags.checked, false);
+  assert.equal((await graphWindow(cookies)).drawer.hidden, true);
+  const localOnly = await graphWindow(null, legacy);
+  assert.equal(localOnly.tags.checked, true);
+  localOnly.reset.click(); localOnly.toggle.click();
+  assert.equal(JSON.parse(legacy.get('graph-preferences-v1')).tags, false);
+  assert.equal(legacy.get('graph-drawer-open'), '0');
+});
+
+test('分区名编码后超过 cookie 容量时仍能保存开关和滑块', async () => {
+  const excluded = Array.from({ length: 150 }, (_, i) => '未归档研究资料' + i);
+  const local = new Map([['graph-preferences-v1', JSON.stringify({ linkDistance: 113, excluded })]]);
+  const cookies = new Map();
+  await graphWindow(cookies, local);
+  const cookie = cookies.get('graph_prefs');
+  assert.ok(Buffer.byteLength(cookie) < 4096);
+  const saved = JSON.parse(decodeURIComponent(cookie.split(';')[0].slice('graph_prefs='.length)));
+  assert.ok(saved.excluded.length > 0 && saved.excluded.length < excluded.length);
+  assert.deepEqual(saved.excluded, excluded.slice(0, saved.excluded.length));
+  assert.deepEqual(JSON.parse(local.get('graph-preferences-v1')).excluded, excluded);
+  assert.equal((await graphWindow(cookies)).distance.valueAsNumber, 113);
 });

@@ -5,7 +5,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { hostname } = require('node:os');
 const { bundledHelperPath, isHelperAvailable } = require('../recovery/rename-exclusive');
-const { ensureSafeFilePath, isNotePath, toPosix } = require('./paths');
+const { ensureSafeFilePath, ensureSafeTargetParent, isNotePath, toPosix } = require('./paths');
 const { replaceFile, retryRename } = require('./atomic');
 const { saveVersion } = require('./history');
 
@@ -103,26 +103,43 @@ async function cleanup(root, files) {
   await fs.rm(path.join(root, files.journal), { force: true });
 }
 
-async function publishNote(root, relative, temporary, previous, replaceNative = nativeReplace) {
+async function prepareCapture(root, relative, hash, operation) {
   const id = randomUUID();
   const files = locations(relative, id);
+  const journal = await ensureSafeFilePath(root, files.journal, { createParents: true, allowMissing: true });
+  const pendingJournal = journal + '.tmp-' + id;
+  const handle = await fs.open(pendingJournal, 'wx', 0o600);
+  try {
+    try {
+      await handle.writeFile(JSON.stringify({ path: relative, hash, pid: process.pid, host: hostname(), operation }));
+      await handle.sync();
+    } finally { await handle.close(); }
+    await fs.rename(pendingJournal, journal);
+  } catch (error) {
+    await fs.rm(pendingJournal, { force: true });
+    throw error;
+  }
+  try {
+    const directory = path.join(root, files.dir);
+    await ensureSafeTargetParent(root, directory);
+    await fs.mkdir(directory, { mode: 0o700 });
+  } catch (error) {
+    await fs.rm(journal);
+    throw error;
+  }
+  return files;
+}
+
+async function publishNote(root, relative, temporary, previous, replaceNative = nativeReplace) {
   const target = await ensureSafeFilePath(root, relative);
-  const capture = path.join(root, files.captured);
-  const exchange = path.join(root, files.exchange);
   const guard = async () => {
     const current = await readIfPresent(root, relative);
     if (current?.hash !== previous.hash || current.mode !== previous.mode) throw conflict();
   };
   await guard();
-  const journal = await ensureSafeFilePath(root, files.journal, { createParents: true, allowMissing: true });
-  const pendingJournal = journal + '.tmp-' + id;
-  const handle = await fs.open(pendingJournal, 'wx', 0o600);
-  try {
-    await handle.writeFile(JSON.stringify({ path: relative, hash: previous.hash, pid: process.pid, host: hostname() }));
-    await handle.sync();
-  } finally { await handle.close(); }
-  await fs.rename(pendingJournal, journal);
-  await fs.mkdir(path.join(root, files.dir), { mode: 0o700 });
+  const files = await prepareCapture(root, relative, previous.hash);
+  const capture = path.join(root, files.captured);
+  const exchange = path.join(root, files.exchange);
   // 通过已暂存文件的句柄收紧权限，即使此时目标路径又被替换，也不会动到别的文件。
   const staged = process.platform === 'win32' ? null : await fs.open(temporary, 'r');
   let displaced;
@@ -167,6 +184,44 @@ async function publishNote(root, relative, temporary, previous, replaceNative = 
   } finally { await staged?.close(); }
 }
 
+async function deleteNote(root, relative, { expectedHash } = {}) {
+  const changed = () => Object.assign(new Error('笔记已在别处修改，请刷新后再删除。'), { status: 409 });
+  const previous = await require('./note').readNote(root, relative, { tolerateInvalid: true });
+  if (expectedHash !== undefined && previous.hash !== expectedHash) throw changed();
+  await saveVersion(root, relative, previous.raw, 'delete');
+
+  const target = await ensureSafeFilePath(root, relative, { allowMissing: true });
+  const files = await prepareCapture(root, relative, previous.hash, 'delete');
+  const capture = path.join(root, files.captured);
+  try {
+    await replaceFile(target, capture, async () => {
+      await ensureSafeTargetParent(root, capture);
+      const current = await readIfPresent(root, relative);
+      if (current?.hash !== previous.hash) throw changed();
+    });
+  } catch (error) {
+    if (!await readIfPresent(root, files.captured)) await cleanup(root, files);
+    if (error.code === 'ENOENT' || error.code === 'ELOOP') throw changed();
+    throw error;
+  }
+
+  // 校验与改名之间也可能换入新文件。只在实际移出的内容已有副本时才清理。
+  const captured = await readIfPresent(root, files.captured);
+  if (!captured) throw new Error('删除时无法读取移出的笔记。');
+  if (captured.hash !== previous.hash) {
+    try {
+      await ensureSafeTargetParent(root, target);
+      await installExclusive(capture, target);
+    } catch {
+      // 原路径已被占用，或文件系统不支持独占还原。历史写入失败则保留日志及原件。
+      await saveVersion(root, relative, captured.raw, 'delete');
+    }
+    await cleanup(root, files);
+    throw changed();
+  }
+  await cleanup(root, files);
+}
+
 async function recoverInterruptedSaves(root, logger = console, { cardsOnly = false, offlineCopy = false } = {}) {
   let records;
   try {
@@ -188,7 +243,10 @@ async function recoverInterruptedSaves(root, logger = console, { cardsOnly = fal
       const captured = await readIfPresent(root, files.captured);
       if (captured && !await readIfPresent(root, record.path)) {
         try { await installExclusive(path.join(root, files.captured), target); }
-        catch (error) { if (error.code !== 'EEXIST') throw error; }
+        catch (error) {
+          // 删除前已存过原版；无法独占还原时，下面先归档不同的捕获内容再清理。
+          if (error.code !== 'EEXIST' && record.operation !== 'delete') throw error;
+        }
       }
       const saved = captured || await readIfPresent(root, files.exchange);
       if (saved && saved.hash !== record.hash) await saveVersion(root, record.path, saved.raw, 'conflict');
@@ -200,4 +258,4 @@ async function recoverInterruptedSaves(root, logger = console, { cardsOnly = fal
   }
 }
 
-module.exports = { publishNote, recoverInterruptedSaves };
+module.exports = { publishNote, deleteNote, recoverInterruptedSaves };

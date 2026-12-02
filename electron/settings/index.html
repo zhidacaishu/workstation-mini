@@ -61,8 +61,8 @@
       <section id="sync" class="settings-section">
         <div class="section-heading"><div><h2 tabindex="-1">Git 同步</h2><p>资料库必须是 Git 工作树的根目录。</p></div></div>
         <div class="field-grid">
-          <label class="toggle"><input name="syncEnabled" type="checkbox"><span><strong>启用自动同步</strong><small>自动提交并同步修改；发生 Git 冲突时会停止同步，保留冲突现场。</small></span></label>
-          <label class="field" id="sync-interval-field"><span>同步间隔（分钟）</span><input name="syncIntervalMinutes" type="number" min="1" max="1440" step="1" required></label>
+          <label class="toggle"><input name="syncEnabled" type="checkbox"><span><strong>启用自动同步</strong><small>可写时自动提交并同步修改，只读时仅同步复习记录。发生 Git 冲突时会停止同步，保留冲突现场。</small></span></label>
+          <label class="field" id="sync-interval-field"><span>全库同步间隔（分钟）</span><input name="syncIntervalMinutes" type="number" min="1" max="1440" step="1" required></label>
         </div>
         <div class="sync-status" id="sync-status" data-phase="disabled">
           <div><strong id="sync-status-title">自动同步已关闭</strong><p id="sync-status-detail">本地编辑和索引不受影响。</p></div>

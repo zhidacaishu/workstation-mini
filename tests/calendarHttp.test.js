@@ -76,6 +76,21 @@ test('跨年翻月展示外部 Markdown 备注和截止事项，并保护外部�
   assert.deepEqual((await readNote(config.notesDir, notePath)).tags, ['计划']);
 });
 
+test('计划排除不存在的项目期限，项目页、看板和今日页都提示原值', async t => {
+  const { app, config, indexer } = await setup(t);
+  await writeNote(config.notesDir, 'experiments/invalid.md', {
+    raw: '---\ntitle: 实验排期\nstatus: running\ndeadline: "2026-02-31"\n---\n'
+  });
+  await indexer.scan();
+  const plan = await request(app).get('/plan?filter=deadlines').expect(200);
+  assert.doesNotMatch(plan.text, /2026-02-31|实验排期/);
+  for (const url of ['/note/experiments/invalid.md', '/board/experiment', '/']) {
+    const page = await request(app).get(url).expect(200);
+    assert.match(page.text, /title="请使用有效日期（YYYY-MM-DD）">期限日期无效：2026-02-31<\/span>/, url);
+    assert.doesNotMatch(page.text, /datetime="2026-02-31"|截止 2\/31/, url);
+  }
+});
+
 test('只读模式可浏览备注，无法保存修改', async t => {
   const { app, config } = await setup(t, { readOnly: true });
   await writeNote(config.notesDir, 'calendar/2026-10-24.md', { body: '今天的备忘' });
@@ -95,4 +110,28 @@ test('frontmatter 结尾无换行时保存月历备注不破坏 YAML 分隔符',
   const updated = await readNote(config.notesDir, notePath);
   assert.equal(updated.data.title, '2026-10-25 月历备注');
   assert.equal(updated.body, '新备注内容');
+});
+
+test('清空月历备注前外部编辑已写回时返回冲突，保留最新正文', async t => {
+  const { app, config } = await setup(t);
+  const date = '2026-10-24';
+  const file = 'calendar/' + date + '.md';
+  const target = path.join(config.notesDir, file);
+  const original = await writeNote(config.notesDir, file, { raw: '原稿' });
+  const open = fs.open;
+  let edited = false;
+  t.mock.method(fs, 'open', async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name === target && !edited) {
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        edited = true;
+        await fs.writeFile(target, '刚保存的外部版本');
+      };
+    }
+    return handle;
+  });
+  await save(app, date, '', original.hash).expect(409);
+  assert.equal(await fs.readFile(target, 'utf8'), '刚保存的外部版本');
 });

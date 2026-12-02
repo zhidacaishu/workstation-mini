@@ -234,6 +234,11 @@
     replaceRange(area, from, end, text, from + text.length + (closing ? 0 : 2));
   }
 
+  // 文件名里的 \# 可以继续补全，小节和别名则已离开文件名部分。
+  function inSuggestTarget(typed) {
+    return !/[\]\n|#]/.test(typed.replace(/\\[\\#]/g, ''));
+  }
+
   async function updateSuggest(area) {
     const position = area.selectionStart;
     if (position !== area.selectionEnd) { closeSuggest(); return; }
@@ -241,7 +246,7 @@
     const open = before.lastIndexOf('[[');
     const typed = open === -1 ? null : before.slice(open + 2);
     // 只在「[[ 之后、还没写 ]]、没有换行、还没写别名」时补全。
-    if (typed === null || /[\]\n|#]/.test(typed)) { closeSuggest(); return; }
+    if (typed === null || !inSuggestTarget(typed)) { closeSuggest(); return; }
     const from = position - typed.length;
     const token = {};
     suggest = { area, from, query: typed, items: suggest?.items || [], active: 0, token };
@@ -268,7 +273,7 @@
     if (position !== area.selectionEnd || position < suggest.from) return null;
     if (area.value.slice(suggest.from - 2, suggest.from) !== '[[') return null;
     const typed = area.value.slice(suggest.from, position);
-    return /[\]\n|#]/.test(typed) ? null : typed;
+    return inSuggestTarget(typed) ? typed : null;
   }
 
   function suggestKey(event) {

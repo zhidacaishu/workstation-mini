@@ -21,6 +21,8 @@
   const onMac = typeof isMac !== 'undefined' && isMac;
   const primaryModifier = onMac ? 'meta' : 'control';
   const paletteHint = onMac ? '⌘K' : 'Ctrl K';
+  const sourcePath = typeof note !== 'undefined' && note?.path ? note.path
+    : typeof isNew !== 'undefined' && !isNew && typeof notePath === 'string' && notePath.trim() ? notePath : '';
   const pageMode = matches('/review', '/edit', '/new')
       ? 'page-focus'
       : matches('/note')
@@ -59,7 +61,7 @@
   <% if (!readOnly) { %><script src="/static/editor.js" defer></script><% } %>
   <% if (!readOnly) { %><script src="/static/selection-card.js" defer></script><% } %>
 </head>
-<body class="<%= pageMode %><%= readOnly ? ' is-readonly' : '' %>" data-page-path="<%= routePath %>" data-primary-modifier="<%= primaryModifier %>"<% if (typeof note !== 'undefined' && note) { %> data-note-path="<%= note.path %>"<% } %>>
+<body class="<%= pageMode %><%= readOnly ? ' is-readonly' : '' %>" data-page-path="<%= routePath %>" data-primary-modifier="<%= primaryModifier %>"<% if (sourcePath) { %> data-note-path="<%= sourcePath %>"<% } %>>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="app-shell">
     <aside class="workspace-sidebar" aria-label="应用导航">

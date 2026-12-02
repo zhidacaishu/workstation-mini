@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { _electron: electron } = require('playwright-core');
+const { desktopLaunchOptions } = require('./desktop-test-utils');
 
 const progressIs = text => document.querySelector('[data-guide-progress]').textContent === text;
 
@@ -45,10 +46,9 @@ test('界面导览、上手清单与上手指南：首次显示、进度、跳�
   const userData = path.join(root, 'user');
   const vault = path.join(root, "vault's notes");
   let app, page, passed = false;
-  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  const launch = () => electron.launch(process.env.WORKSTATION_EXECUTABLE
-    ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env, timeout: 20000 }
-    : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+  const options = desktopLaunchOptions(userData);
+  if (options.executablePath) options.timeout = 20000;
+  const launch = () => electron.launch(options);
   async function close() { await app.evaluate(({ app }) => app.exit(0)); await app.close().catch(() => {}); app = null; }
   try {
     await fs.mkdir(path.join(vault, 'notes'), { recursive: true });

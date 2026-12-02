@@ -15,6 +15,23 @@
   const sliders = [...root.querySelectorAll('[data-option]')];
   const sectionKeys = ['research', 'experiments', 'reading', 'learning', 'inbox', 'calendar'];
   const options = {}, flags = {}, prefsKey = 'graph-preferences-v1';
+  // 桌面服务每次启动可能换端口。cookie 按主机共享，旧端口里的偏好在可读时迁移。
+  function readCookie(name) {
+    try {
+      const pair = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith(name + '='));
+      return pair ? decodeURIComponent(pair.slice(name.length + 1)) : null;
+    } catch { return null; }
+  }
+  function writeCookie(name, value) {
+    try { document.cookie = name + '=' + encodeURIComponent(value) + '; Path=/; Max-Age=31536000; SameSite=Strict'; }
+    catch { /* 禁用 cookie 时仍可使用当前端口的偏好。 */ }
+  }
+  function readLocal(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  function writeLocal(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* 本地存储不可用时仍写 cookie。 */ }
+  }
   let excluded = new Set();
   function preferences(saved = {}) {
     for (const input of filterFields) {
@@ -30,9 +47,28 @@
     excluded = new Set(Array.isArray(saved.excluded) ? saved.excluded.filter(s => typeof s === 'string') : []);
   }
   function save() {
-    try { localStorage.setItem(prefsKey, JSON.stringify({ ...flags, ...options, excluded: [...excluded] })); } catch { /* Storage is optional. */ }
+    const saved = { ...flags, ...options, excluded: [...excluded] };
+    writeLocal(prefsKey, JSON.stringify(saved));
+    // 分区名可能包含中文。按编码后的长度给 cookie 留出头部空间，本地仍保存完整列表。
+    saved.excluded = [];
+    let length = encodeURIComponent(JSON.stringify(saved)).length;
+    for (const id of excluded) {
+      const extra = encodeURIComponent(JSON.stringify(id)).length + (saved.excluded.length ? 3 : 0);
+      if (length + extra > 3800) continue;
+      saved.excluded.push(id); length += extra;
+    }
+    writeCookie('graph_prefs', JSON.stringify(saved));
   }
-  try { preferences(JSON.parse(localStorage.getItem(prefsKey)) || {}); } catch { preferences(); }
+  function parsePreferences(value) {
+    try {
+      const saved = JSON.parse(value);
+      return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : null;
+    } catch { return null; }
+  }
+  const cookiePrefs = parsePreferences(readCookie('graph_prefs'));
+  const legacyPrefs = cookiePrefs ? null : parsePreferences(readLocal(prefsKey));
+  preferences(cookiePrefs || legacyPrefs || {});
+  if (legacyPrefs) save();
 
   let snapshot, sim, nodes = new Map(), edges = [], neighbors = new Map(), sections = new Map();
   let selected = null, hovered = null, matches = new Set(), ranked = [];
@@ -462,13 +498,22 @@
   $('[data-graph-reset]').addEventListener('click', reset);
   // 设置面板默认收起，画布完整可见；用户在宽窗里打开过就记住，下次照旧展开。
   const drawerKey = 'graph-drawer-open';
-  const drawerWanted = () => { try { return localStorage.getItem(drawerKey) === '1'; } catch { return false; } };
+  function drawerWanted() {
+    const saved = readCookie('graph_drawer');
+    if (saved === '0' || saved === '1') return saved === '1';
+    const legacy = readLocal(drawerKey);
+    if (legacy === '0' || legacy === '1') writeCookie('graph_drawer', legacy);
+    return legacy === '1';
+  }
   function setDrawer(open, remember) {
     drawer.hidden = !open; toggle.setAttribute('aria-expanded', String(open));
-    if (remember && wide.matches) { try { localStorage.setItem(drawerKey, open ? '1' : '0'); } catch { /* Storage is optional. */ } }
+    if (remember && wide.matches) {
+      const value = open ? '1' : '0';
+      writeLocal(drawerKey, value); writeCookie('graph_drawer', value);
+    }
     if (autoFit) fit();
   }
-  setDrawer(wide.matches && drawerWanted()); legend.open = wide.matches;
+  setDrawer(drawerWanted() && wide.matches); legend.open = wide.matches;
   toggle.addEventListener('click', () => setDrawer(drawer.hidden, true));
   wide.addEventListener('change', () => { setDrawer(wide.matches && drawerWanted()); legend.open = wide.matches; });
   root.addEventListener('click', event => {

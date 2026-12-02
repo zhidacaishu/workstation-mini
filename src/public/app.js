@@ -594,7 +594,10 @@
         if (samePath && isNew) isNew.value = '0';
         if (samePath && autoPath) autoPath.value = '0';
         if (samePath) pathInput?.removeAttribute?.('data-auto-path');
-        if (samePath && wasNew) lockPath = true;
+        if (samePath && wasNew) {
+          lockPath = true;
+          document.body.dataset.notePath = savedPath;
+        }
         const savedSnapshot = new URLSearchParams(submitted);
         savedSnapshot.set('path', savedPath);
         if (payload.hash) savedSnapshot.set('expectedHash', payload.hash);

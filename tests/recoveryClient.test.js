@@ -284,6 +284,31 @@ test('恢复完成后重新进入设置会清除仅存在 renderer 的目录选�
   assert.equal(ui.elements.get('start').disabled, true);
 });
 
+test('取消后重复收到 cancelled 不会清空重新选择的目录，可以再次开始本地恢复', async () => {
+  const ui = await loadRecovery({ mode: 'restore', phase: 'idle' }, {
+    start: () => ({ mode: 'restore', phase: 'copying', canCancel: true })
+  });
+  ui.sourceKind.value = 'local';
+  await ui.elements.get('choose-local-source').dispatch('click');
+  await ui.elements.get('choose-destination').dispatch('click');
+  await ui.form.dispatch('submit');
+  await flushUntil(() => ui.body.dataset.phase === 'copying');
+  await ui.elements.get('cancel').dispatch('click');
+  assert.equal(ui.body.dataset.phase, 'cancelled');
+  assert.equal(ui.elements.get('start').disabled, true);
+
+  await ui.elements.get('choose-local-source').dispatch('click');
+  assert.equal(ui.elements.get('local-source-path').textContent, 'C:/backup');
+  assert.equal(ui.elements.get('start').disabled, true);
+  await ui.elements.get('choose-destination').dispatch('click');
+  assert.equal(ui.elements.get('destination-parent').textContent, 'D:/vaults');
+  assert.equal(ui.elements.get('start').disabled, false);
+
+  await ui.form.dispatch('submit');
+  await flushUntil(() => ui.body.dataset.phase === 'copying');
+  assert.equal(ui.calls.starts.length, 2);
+});
+
 test('Git 地址只有与最近成功检查值一致时才允许开始', async () => {
   const state = { mode: 'restore', phase: 'idle' };
   const ui = await loadRecovery(state, {
@@ -471,13 +496,51 @@ test('fatal 文案取自主进程权威错误并按 retryability 显示操作', 
 
   assert.equal(ui.elements.get('phase-label').textContent, '需要处理');
   assert.equal(ui.elements.get('title').textContent, '恢复没有完成');
-  assert.equal(ui.elements.get('status-message').textContent, failed.error.message);
+  assert.equal(ui.elements.get('status-message').textContent, '请按下方建议修复后重试。');
   assert.equal(ui.fatal.hidden, false);
   assert.equal(ui.fatal.strong.textContent, failed.error.message);
   assert.equal(ui.fatal.paragraph.textContent, failed.error.remediation);
   assert.equal(ui.elements.get('retry').hidden, false);
   assert.equal(ui.elements.get('activate').hidden, true);
   assert.equal(ui.elements.get('discard-staging').hidden, true);
+});
+
+test('检查本地路径形式的远端地址只标记来源步骤失败，提示修正地址', async () => {
+  const { createRecoveryService } = require('../src/recovery/service');
+  const service = createRecoveryService({ journal: {} });
+  const ui = await loadRecovery(service.getState(), {
+    getState: service.getState,
+    inspectRemote: service.inspectRemote
+  });
+  ui.elements.get('remote').value = './backup';
+  await ui.elements.get('inspect-remote').dispatch('click');
+
+  assert.equal(ui.body.dataset.phase, 'failed');
+  assert.equal(ui.fatal.hidden, false);
+  assert.equal(ui.fatal.strong.textContent, 'Git 远端地址不合法。');
+  assert.match(ui.fatal.paragraph.textContent, /支持的 Git 远端地址/);
+  assert.doesNotMatch(ui.fatal.paragraph.textContent, /SSH agent|登录/);
+  assert.ok(!ui.elements.get('status-message').textContent.includes(ui.fatal.strong.textContent));
+  for (const [i, stage] of ui.stages.entries()) {
+    assert.equal(stage.classList.contains('is-active'), i === 0);
+    assert.equal(stage.classList.contains('is-error'), i === 0);
+    assert.equal(stage.classList.contains('is-complete'), false);
+  }
+});
+
+test('失败阶段只将之前的步骤标为完成', async () => {
+  const ui = await loadRecovery({ mode: 'restore', phase: 'idle' });
+  for (const [stage, expected] of [
+    ['git', 0], ['copy', 0], ['vault', 0], ['unknown', 0],
+    ['destination', 1], ['staging', 1], ['index', 2], ['activate', 3], ['activation', 3]
+  ]) {
+    ui.emit({ phase: 'failed', error: { stage } });
+    for (const [i, step] of ui.stages.entries()) {
+      assert.equal(step.classList.contains('is-error'), i === expected, stage);
+      assert.equal(step.classList.contains('is-active'), i === expected, stage);
+      assert.equal(step.classList.contains('is-complete'), i < expected, stage);
+    }
+  }
 });
 
 test('completed 文案和操作可见性要求用户复核后手工启用同步', async () => {
@@ -511,27 +574,63 @@ test('pending 与进度状态维护 aria-busy 和 progressbar 属性', async () 
   await ui.elements.get('choose-local-source').dispatch('click');
   await ui.elements.get('choose-destination').dispatch('click');
 
-  assert.equal(ui.elements.get('progress').attributes['aria-valuemin'], '0');
-  assert.equal(ui.elements.get('progress').attributes['aria-valuemax'], '100');
-  assert.equal(ui.elements.get('progress').attributes['aria-valuenow'], '0');
-  assert.equal(ui.elements.get('progress').attributes['aria-valuetext'], '选择来源和一个全新的目标目录。');
+  const progress = ui.elements.get('progress');
+  const bar = progress.querySelector('span');
+  const currentPath = ui.elements.get('current-path');
+  assert.equal(progress.attributes['aria-valuemin'], '0');
+  assert.equal(progress.attributes['aria-valuemax'], '100');
+  assert.equal(progress.attributes['aria-valuenow'], '0');
+  assert.equal(progress.attributes['aria-valuetext'], '选择来源和一个全新的目标目录。');
 
   await ui.form.dispatch('submit');
   await flushUntil(() => ui.form.attributes['aria-busy'] === '');
   assert.equal(ui.elements.get('start').disabled, true);
 
-  ui.emit({
-    mode: 'restore',
-    phase: 'copying',
-    canCancel: true,
-    progress: { current: 2, total: 5, unit: '个文件', currentPath: 'attachments/reference.bin' }
-  });
-  assert.equal(ui.elements.get('progress').attributes['aria-valuenow'], '40');
-  assert.equal(ui.elements.get('progress').attributes['aria-valuetext'], '2 / 5 个文件');
-  assert.equal(ui.elements.get('current-path').textContent, 'attachments/reference.bin');
-  assert.equal(ui.elements.get('current-path').hidden, false);
+  const counts = { current: 2, total: 0, unit: 'files', currentPath: 'attachments/reference.bin' };
+  ui.emit({ phase: 'copying', progress: counts });
+  assert.equal(progress.dataset.indeterminate, 'true');
+  assert.equal(progress.attributes['aria-valuenow'], undefined);
+  assert.equal(progress.attributes['aria-valuetext'], '已复制 2 个文件');
+  assert.equal(currentPath.textContent, '已复制 2 个文件 · attachments/reference.bin');
+  assert.equal(currentPath.hidden, false);
 
-  running.resolve({ mode: 'restore', phase: 'completed', outcome: 'complete' });
+  ui.emit({ phase: 'copying', progress: { ...counts, total: 5 } });
+  assert.equal(progress.dataset.indeterminate, 'false');
+  assert.equal(progress.attributes['aria-valuenow'], '40');
+  assert.equal(progress.attributes['aria-valuetext'], '2 / 5 个文件');
+  assert.equal(bar.style.transform, 'scaleX(0.4)');
+  assert.equal(currentPath.textContent, counts.currentPath);
+  assert.equal(currentPath.hidden, false);
+
+  ui.emit({ phase: 'validating-vault', progress: counts });
+  assert.equal(progress.dataset.indeterminate, 'true');
+  assert.equal(currentPath.textContent, '');
+  assert.equal(currentPath.hidden, true);
+
+  ui.emit({ phase: 'ready-to-activate', progress: counts });
+  assert.equal(progress.dataset.indeterminate, 'false');
+  assert.equal(progress.attributes['aria-valuenow'], '100');
+  assert.equal(progress.attributes['aria-valuetext'], '复制与索引已完成');
+  assert.equal(bar.style.transform, 'scaleX(1)');
+  assert.equal(currentPath.textContent, '');
+  assert.equal(currentPath.hidden, true);
+
+  running.resolve({ phase: 'completed', outcome: 'complete', progress: counts });
   await flushUntil(() => !('aria-busy' in ui.form.attributes));
   assert.equal(ui.form.attributes['aria-busy'], undefined);
+  assert.equal(progress.dataset.indeterminate, 'false');
+  assert.equal(progress.attributes['aria-valuenow'], '100');
+  assert.equal(progress.attributes['aria-valuetext'], '已完成');
+  assert.equal(bar.style.transform, 'scaleX(1)');
+  assert.equal(currentPath.textContent, '');
+  assert.equal(currentPath.hidden, true);
+
+  for (const phase of ['idle', 'failed', 'cancelled']) {
+    ui.emit({ phase, progress: { ...counts, total: 5 } });
+    assert.equal(progress.dataset.indeterminate, 'false');
+    assert.equal(progress.attributes['aria-valuenow'], '0');
+    assert.equal(bar.style.transform, 'scaleX(0)');
+    assert.equal(currentPath.textContent, '');
+    assert.equal(currentPath.hidden, true);
+  }
 });

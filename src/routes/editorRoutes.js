@@ -4,7 +4,7 @@ const fsp = require('node:fs/promises');
 const { renderMarkdown } = require('../markdown');
 const { renderClozeAnswer } = require('../cards');
 const { parseNote } = require('../vault/note');
-const { buildIndexResolver } = require('../vault/wikilink');
+const { buildIndexResolver, escapeWikilinkTarget } = require('../vault/wikilink');
 const { enqueueFile } = require('../vault/note-queue');
 const { ensureSafeFilePath, isNotePath, toPosix, wikilinkTarget, basename, withNoteExtension } = require('../vault/paths');
 const { toLocalDate } = require('../templates');
@@ -63,7 +63,7 @@ function createEditorRoutes({ config, db, now = () => new Date() }) {
    * 否则写完整路径 —— 和解析器认的两种写法一致（见 wikilink.buildResolver）。
    */
   router.get('/api/link-suggest', (req, res) => {
-    const query = String(req.query.q || '').trim().toLowerCase();
+    const query = String(req.query.q || '').replaceAll('\\#', '#').trim().toLowerCase();
     const terms = query.split(/\s+/).filter(Boolean);
     const rows = db.listNoteTitles();
     const basenameCount = new Map();
@@ -89,7 +89,7 @@ function createEditorRoutes({ config, db, now = () => new Date() }) {
       if (row.path.startsWith('calendar/')) score -= 30;
       const name = basename(row.path);
       const target = basenameCount.get(name) === 1 ? path.split('/').pop() : path;
-      scored.push({ score, title: title || name, path: row.path, target });
+      scored.push({ score, title: title || name, path: row.path, target: escapeWikilinkTarget(target) });
     }
     scored.sort((left, right) => right.score - left.score || left.title.localeCompare(right.title, 'zh-Hans-CN'));
     res.json({ results: scored.slice(0, SUGGEST_LIMIT).map(({ title, path, target }) => ({ title, path, target })) });

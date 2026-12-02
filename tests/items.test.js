@@ -7,6 +7,7 @@ const path = require('node:path');
 const { openDatabase } = require('../src/db');
 const { createIndexer } = require('../src/vault/indexer');
 const { createItems } = require('../src/items');
+const { createAggregator } = require('../src/aggregate');
 const { writeNote, readNote } = require('../src/vault/note');
 const { extractTasks, sortTasks, summarize } = require('../src/tasks');
 const workflows = require('../src/workflows');
@@ -84,6 +85,23 @@ test('项目按状态分列，普通阅读和投稿笔记不会变成其他工�
   assert.equal(board.columns.find(column => column.key === 'running').items[0].title, '基线');
   assert.deepEqual(ctx.items.list('chapter'), []);
   assert.deepEqual(ctx.items.board('submission'), { workflow: null, columns: [] });
+});
+
+test('项目的无效期限留在笔记里，计划只收录真实的日历日期', async t => {
+  const { notesDir, db, indexer } = await setup(t);
+  for (const deadline of ['2026-02-28', '2026-02-31']) {
+    await writeNote(notesDir, `experiments/${deadline}.md`, { data: { status: 'running', deadline }, body: '' });
+  }
+  await writeNote(notesDir, 'experiments/unquoted.md', {
+    raw: '---\nstatus: running\nday: &d 2026-02-31\ndeadline: *d\n---\n'
+  });
+  await indexer.scan();
+  const aggregate = createAggregator({ config: { notesDir, vaultDir: notesDir }, db });
+  assert.deepEqual(aggregate.datedEntries('2026-02-01').map(e => e.date), ['2026-02-28']);
+  assert.equal((await readNote(notesDir, 'experiments/2026-02-31.md')).data.deadline, '2026-02-31');
+  const { data } = await readNote(notesDir, 'experiments/unquoted.md');
+  assert.equal(data.deadline, '2026-02-31');
+  assert.ok(data.day instanceof Date);
 });
 
 test('旧审稿和习题元数据保留原样，但不再生成专属派生字段', async t => {

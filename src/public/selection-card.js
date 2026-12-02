@@ -3,7 +3,6 @@
   const createButton = document.querySelector('[data-card-create]');
   if (!prose && !createButton) return;
 
-  const notePath = document.body.dataset.notePath || '';
   const ui = window.workstationUI || {};
   const notify = ui.notify || (() => {});
   const requestJson = ui.requestJson || (async (url, options = {}) => {
@@ -226,7 +225,7 @@
         front: front.value.trim(),
         back: form.querySelector('[name=back]').value,
         deckFile: deckField.value.trim() || 'inbox',
-        source: notePath
+        source: document.body.dataset.notePath || ''
       };
       if (!payload.front) {
         showStatus('正面不能为空。', true);
@@ -268,6 +267,9 @@
           if (trigger) document.querySelector('#reviewer:not([hidden])')?.focus({ preventScroll: true });
           window.workstationReviewCounts?.refresh();
           notify(`已存到 ${result.path}`);
+          if (payload.source && !document.querySelector('[data-editor-form]')) {
+            window.workstationNoteSidebar?.refreshLinkedCards().catch(() => {}); // 卡片已保存，刷新失败仍可继续阅读。
+          }
         }
       } catch (error) {
         showStatus(`保存失败：${error.message}`, true);

@@ -155,7 +155,8 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
       if (!cardId) throw httpError(400, '缺少 cardId。');
 
       const recorded = await service.answer(cardId, rating, req.body.elapsedMs, eventId);
-      res.json({ ok: true, ...recorded });
+      const updated = (await service.withStates()).find(card => card.id === cardId);
+      res.json({ ok: true, ...recorded, ...(updated && previewIntervals(updated.state, new Date(recorded.ts))) });
     } catch (error) {
       if (/Unknown rating/.test(error.message)) {
         next(httpError(400, '评分不合法。'));

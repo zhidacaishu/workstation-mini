@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const paths = require('../src/vault/paths');
 const note = require('../src/vault/note');
-const { parseWikilinks, buildResolver, renderWikilinks } = require('../src/vault/wikilink');
+const { parseWikilinks, buildResolver, renderWikilinks, escapeWikilinkTarget } = require('../src/vault/wikilink');
 
 async function makeVault() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'ws-vault-'));
@@ -212,6 +212,17 @@ test('笔记写入仍可创建普通嵌套目录', async () => {
   }
 });
 
+test('删除前核对提交的版本，过期请求不会写入删除历史', async t => {
+  const vault = await makeVault();
+  t.after(() => fs.rm(vault, { recursive: true, force: true }));
+  const saved = await note.writeNote(vault, 'note.md', { raw: '当前正文' });
+  await assert.rejects(note.deleteNote(vault, 'note.md', { expectedHash: 'stale' }), {
+    status: 409, message: '笔记已在别处修改，请刷新后再删除。'
+  });
+  assert.equal((await note.readNote(vault, 'note.md')).hash, saved.hash);
+  assert.deepEqual(await fs.readdir(vault), ['note.md']);
+});
+
 test('通过 vault 根目录的外层符号链接仍可正常访问笔记', async t => {
   const vault = await makeVault();
   const linkParent = await makeVault();
@@ -339,6 +350,18 @@ test('解析 wikilink 的各种写法', () => {
   assert.equal(links[3].target, 'a/b');
   assert.equal(links[3].heading, '节');
   assert.equal(links[3].display, '显示');
+});
+
+test('双链文件名里的井号可以转义，并可继续指定小节与表格别名', () => {
+  const name = 'inbox/C# 基础';
+  const escaped = escapeWikilinkTarget(name);
+  assert.equal(escaped, 'inbox/C\\# 基础');
+  const links = parseWikilinks('[[' + escaped + ']] [[' + escaped + '#小节]] [[' + escaped + '#小节\\|表内别名]]');
+  assert.deepEqual(links.map(({ target, heading, display }) => [target, heading, display]),
+    [[name, '', ''], [name, '小节', ''], [name, '小节', '表内别名']]);
+  assert.equal(parseWikilinks('[[\\#C\\#]]')[0].target, '#C#');
+  const html = renderWikilinks('[[' + escaped + ']]', buildResolver([name + '.md']), value => value);
+  assert.match(html, /href="\/note\/inbox\/C%23%20%E5%9F%BA%E7%A1%80\.md">inbox\/C# 基础<\/a>/);
 });
 
 test('代码块与行内代码里的 [[ ]] 不算链接', () => {

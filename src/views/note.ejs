@@ -6,6 +6,7 @@
     : [];
   const outcome = isProject ? ['result', 'conclusion'].map(key => [key === 'result' ? '结果' : '结论', ui.fieldText(note.data[key])]).filter(([, value]) => value) : [];
   const deadline = isProject ? ui.toDateString(note.data.deadline) : '';
+  const invalidDeadline = isProject && !deadline && ui.invalidDateValue(note.data.deadline);
   const active = isProject && note.data.status !== 'done' && note.data.status !== 'abandoned';
   const next = isProject ? ui.fieldText(note.data.next) : '';
   const hasSidebar = outline.length > 0 || backlinks.length > 0 || linkedCards.length > 0 || !cardSummary;
@@ -49,7 +50,8 @@
       <section class="project-summary" aria-label="项目信息">
         <p class="project-summary-head">
           <span class="status-label is-<%= note.data.status %>"><span class="status-mark" aria-hidden="true"></span><%= ui.PROJECT_STATUS[note.data.status] || note.data.status %></span>
-          <% if (deadline) { %><span class="research-deadline<%= active && deadline < today ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, today) %><% if (active) { %> · <%= ui.dueRelative(deadline, today) %><% } %></span><% } %>
+          <% if (deadline) { %><span class="research-deadline<%= active && deadline < today ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, today) %><% if (active) { %> · <%= ui.dueRelative(deadline, today) %><% } %></span>
+          <% } else if (invalidDeadline) { %><span class="research-deadline is-overdue" title="请使用有效日期（YYYY-MM-DD）">期限日期无效：<%= invalidDeadline %></span><% } %>
         </p>
         <% if (next && active) { %><p class="research-next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span><%= next %></span></p><% } %>
         <% outcome.forEach(([label, value]) => { %><p class="project-outcome"><span><%= label %></span><%= value %></p><% }) %>
@@ -102,7 +104,7 @@
             <% }) %>
           </ul><% } else { %><p class="note-links-empty">暂无反向链接</p><% } %>
         </section>
-        <section class="note-relations" aria-labelledby="linked-cards-title">
+        <section class="note-relations" aria-labelledby="linked-cards-title" data-linked-cards>
           <div class="relation-head">
             <h2 id="linked-cards-title">关联卡片 <% if (cardSummary) { %><span class="note-sidebar-count"><%= linkedCards.length %></span><% } %></h2>
             <% if (cardSummary?.activeCount) { %><a class="relation-review" href="<%= reviewHref + (sessionCount ? '' : '&mode=all') %>"><%= sessionCount ? `复习本篇 (${sessionCount})` : `提前巩固 (${cardSummary.activeCount})` %></a><% } %>

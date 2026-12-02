@@ -100,6 +100,7 @@ test('冲突列表：标出两边各自有没有这个文件、差在哪里，�
     const list = await sync.listConflicts();
     assert.equal(list.resolvable, true);
     assert.deepEqual(list.files.map(file => file.path), ['notes/gone.md', 'notes/x.md', 'reviews/2026-11-dev.jsonl']);
+    for (const file of list.files) assert.match(file.fingerprint, /^[0-9a-f]{64}$/);
     const [gone, x, reviews] = list.files;
     assert.deepEqual([gone.remote, gone.local, gone.current], [false, true, false], '远端删了、本机改了');
     assert.deepEqual([x.remote, x.local, x.current], [true, true, false], '文件里还有冲突标记，不能选「现在的内容」');
@@ -197,8 +198,13 @@ test('已经在编辑器里手工合并好的文件，可以按现在的内容�
     assert.equal(stillMarked.recovery.kind, 'rebase');
 
     const merged = '# X\n\n第一行（两边合起来）\n第二行\n第三行\n本机加的第四行\n';
+    write(env.B, { 'notes/x.md': merged + '还在编辑\n' });
+    const draft = (await sync.listConflicts()).files[0];
     write(env.B, { 'notes/x.md': merged });
-    assert.equal((await sync.listConflicts()).files[0].current, true);
+    const final = (await sync.listConflicts()).files[0];
+    assert.equal(draft.current, true);
+    assert.equal(final.current, true);
+    assert.notEqual(draft.fingerprint, final.fingerprint);
     const result = await sync.resolveConflicts({ 'notes/x.md': 'current' });
     assert.equal(result.ok, true, result.error);
     assert.equal(read(env.B, 'notes/x.md'), merged);
@@ -316,6 +322,37 @@ test('本机有两个提交都冲突：解决第一处后停在第二处，再�
     assert.equal(read(env.B, 'notes/x.md'), LOCAL_X);
     assert.equal(read(env.B, 'notes/y.md'), '# Y\n\n远端改的\n');
     assert.equal((await sync.cycle('再同步')).ok, true);
+  } finally { await env.cleanup(); }
+});
+
+test('同一笔记连续两次变基冲突时，即使差异行数相同也能区分两轮内容', async () => {
+  const file = 'notes/温度.md';
+  const env = twoDevices({ [file]: '20℃\n' });
+  try {
+    commit(env.A, { [file]: '22℃\n' }, 'remote', { push: true });
+    commit(env.B, { [file]: '18℃\n' }, 'local 1');
+    commit(env.B, { [file]: '23℃\n' }, 'local 2');
+    const sync = syncFor(env);
+    assert.equal((await sync.cycle('同步')).recovery.kind, 'rebase');
+
+    const first = (await sync.listConflicts()).files[0];
+    assert.equal(first.path, file);
+    assert.match(first.fingerprint, /^[0-9a-f]{64}$/);
+    assert.equal((await sync.listConflicts()).files[0].fingerprint, first.fingerprint);
+    assert.deepEqual(first.diff.hunks[0].rows.map(row => row.text), ['22℃', '18℃']);
+
+    const result = await sync.resolveConflicts({ [file]: 'remote' });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.more, true);
+    const second = (await sync.listConflicts()).files[0];
+    assert.equal(second.path, file);
+    assert.notEqual(second.fingerprint, first.fingerprint);
+    assert.equal(second.diff.added, first.diff.added);
+    assert.equal(second.diff.removed, first.diff.removed);
+    assert.deepEqual(second.diff.hunks[0].rows.map(row => row.text), ['22℃', '23℃']);
+
+    assert.equal((await sync.resolveConflicts({ [file]: 'local' })).continued, 'rebase');
+    assert.equal(read(env.B, file), '23℃\n');
   } finally { await env.cleanup(); }
 });
 

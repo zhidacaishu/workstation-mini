@@ -1,5 +1,5 @@
 const test = require('node:test');
-const { waitForApi } = require('./desktop-test-utils');
+const { desktopLaunchOptions, waitForApi } = require('./desktop-test-utils');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -24,10 +24,7 @@ test('公式离线显示、窄屏、源码建卡、保存与复习', { timeout: 
     await fs.writeFile(path.join(vault, 'cards', 'math.md'), '## 公式挖空\n答案 {{ ' + math + ' }}');
     await fs.writeFile(path.join(userData, 'workstation-data', 'guide.json'), JSON.stringify({ step: 7, status: 'completed' }));
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({ schemaVersion: 1, vaultDir: vault, device: 'math-smoke', syncEnabled: false }));
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData));
     app.process().stdout?.on('data', recordStartup);
     app.process().stderr?.on('data', recordStartup);
     try {

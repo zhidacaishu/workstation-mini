@@ -165,6 +165,26 @@
     return queue[index];
   }
 
+  function showIntervals(card) {
+    for (const button of ratingsEl.querySelectorAll('[data-rating]')) {
+      const slot = button.querySelector?.('[data-rating-interval]');
+      if (slot) slot.textContent = card.intervals?.[Number(button.dataset.rating) - 1] || '';
+    }
+  }
+
+  function updateRelearnIntervals(id, { intervals, relearnIntervals }) {
+    if (!Array.isArray(intervals) || !Array.isArray(relearnIntervals)) return;
+    // 已经答过的条目留给撤销，只更新本轮还会出现的重学卡。
+    for (let position = index; position < queue.length; position += 1) {
+      const card = queue[position];
+      if (card.id === id && card.relearn) {
+        card.intervals = intervals;
+        card.relearnIntervals = relearnIntervals;
+        if (position === index) showIntervals(card);
+      }
+    }
+  }
+
   function updateBusyState() {
     if (pendingAnswers > 0 || undoing || suspending) root.setAttribute('aria-busy', 'true');
     else root.removeAttribute('aria-busy');
@@ -200,11 +220,7 @@
     backEl.hidden = true;
     ratingsEl.hidden = true;
     revealBtn.hidden = false;
-    // 每个评分按钮下写出选它之后的下次复习间隔。
-    for (const button of ratingsEl.querySelectorAll?.('[data-rating]') || []) {
-      const slot = button.querySelector?.('[data-rating-interval]');
-      if (slot) slot.textContent = card.intervals?.[Number(button.dataset.rating) - 1] || '';
-    }
+    showIntervals(card);
     deckEl.textContent = card.deck || '';
     if (createEl) createEl.dataset.cardCreate = card.deckFile || '';
     if (relearnEl) relearnEl.hidden = !card.relearn;
@@ -309,19 +325,19 @@
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify(payload)
         });
+        const body = await Promise.resolve().then(() => response.json()).catch(() => ({}));
         if (response.ok) {
           retryingAnswers.delete(payload.eventId);
           updateSaveNotice();
-          return true;
+          return body || {};
         }
-        const body = await Promise.resolve().then(() => response.json()).catch(() => ({}));
         serverMessage = body?.message || `服务端返回 ${response.status}`;
         if (response.status >= 400 && response.status < 500) {
           lastFailureMessage = serverMessage;
           retryingAnswers.delete(payload.eventId);
           failedAnswers.add(payload.eventId);
           updateSaveNotice();
-          return false;
+          return null;
         }
       } catch {
         serverMessage = '连接不上本地服务';
@@ -331,7 +347,7 @@
         retryingAnswers.delete(payload.eventId);
         failedAnswers.add(payload.eventId);
         updateSaveNotice();
-        return false;
+        return null;
       }
       retryingAnswers.add(payload.eventId);
       updateSaveNotice();
@@ -381,7 +397,9 @@
     entry.saved = saveTail ? saveTail.then(() => submitAnswer(payload)) : submitAnswer(payload);
     saveTail = entry.saved;
     try {
-      if (await entry.saved) {
+      const result = await entry.saved;
+      if (result) {
+        updateRelearnIntervals(card.id, result);
         revisions.set(card.id, (revisions.get(card.id) || 0) + 1);
         window.workstationReviewCounts?.refresh();
         answered += 1;

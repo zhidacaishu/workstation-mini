@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const cards = require('../src/cards');
 const review = require('../src/review');
+const { createReviewService } = require('../src/reviewService');
 const { Rating } = require('ts-fsrs');
 
 async function makeVault() {
@@ -300,7 +301,6 @@ test('崩溃留下的半行不会吞掉之后追加的评分', async () => {
 });
 
 test('本篇队列只取指定 ID，提前巩固按到期、易忘/低稳定性、新卡、已学排序', async t => {
-  const { createReviewService } = require('../src/reviewService');
   const vaultDir = await makeVault();
   t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
   const service = createReviewService({ vaultDir, device: 'test', db: { listPaths: () => ['example.md'] }, now: () => new Date('2026-03-17T00:00:00Z') });
@@ -318,6 +318,41 @@ test('本篇队列只取指定 ID，提前巩固按到期、易忘/低稳定性�
   assert.deepEqual(await load({ mode: 'all', newLimit: 1, cardIds: new Set(cardIds) }), expected);
   assert.deepEqual(await load({ mode: 'all', note: 'example.md' }), expected);
   assert.deepEqual(await load({ cardIds: [] }), []);
+});
+
+test('扫描时单个卡组丢失或不可访问，其它卡片仍可复习', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  const failures = new Map([['gone.md', 'ENOENT'], ['locked.md', 'EACCES']]);
+  for (const file of ['inbox.md', ...failures.keys()]) {
+    await fs.writeFile(path.join(vaultDir, 'cards', file), '## 问题\n答案\n');
+  }
+  const service = createReviewService({ vaultDir, device: 'test' });
+  assert.equal((await service.allCards()).length, 3);
+  const lstat = fs.lstat;
+  t.mock.method(fs, 'lstat', (file, ...args) => {
+    const code = failures.get(path.basename(file));
+    if (code) throw Object.assign(new Error(code), { code });
+    return lstat(file, ...args);
+  });
+  const stats = await service.stats();
+  assert.deepEqual(stats.failures.map(failure => failure.path), ['cards/gone.md', 'cards/locked.md']);
+  assert.deepEqual((await service.queue()).cards.map(card => card.id), ['inbox/问题']);
+});
+
+test('暂停后拒绝陈旧队列评分，暂停前已记录的评分仍可幂等重试', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(vaultDir, 'cards', 'd.md'), '## A\n答案\n## B\n答案\n');
+  const service = createReviewService({ vaultDir, device: 'test' });
+  const [fresh, reviewed] = (await service.queue()).cards;
+  const rate = (card, eventId) => service.answer(card.id, Rating.Good, 100, eventId);
+  assert.equal((await rate(reviewed, 'saved')).duplicate, false);
+  for (const card of [fresh, reviewed]) await cards.updateCard(vaultDir, { id: card.id, suspended: true });
+  await assert.rejects(rate(fresh, 'stale'), { status: 409, message: '这张卡片已暂停复习，请刷新队列。' });
+  assert.equal((await rate(reviewed, 'saved')).duplicate, true);
+  assert.deepEqual((await service.withStates()).map(card => card.state.reviewCount), [0, 1]);
+  assert.deepEqual((await review.readEvents(vaultDir)).map(event => event.eventId), ['saved']);
 });
 
 // ── 重放 ──────────────────────────────────────────────

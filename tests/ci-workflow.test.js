@@ -1,7 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { desktopLaunchOptions } = require('./desktop-test-utils');
 
 function normalizeLineEndings(value) {
   return String(value).replace(/\r\n?/g, '\n');
@@ -9,6 +11,7 @@ function normalizeLineEndings(value) {
 
 const workflowSource = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
 const workflow = normalizeLineEndings(workflowSource);
+const release = normalizeLineEndings(fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8'));
 
 function job(name, next, source = workflow) {
   const start = source.indexOf(`  ${name}:\n`);
@@ -42,9 +45,58 @@ test('CI 工作流检查兼容 CRLF checkout', () => {
 });
 
 test('CI 与发布流程使用受支持的 Apple Silicon runner', () => {
-  const release = normalizeLineEndings(fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8'));
   assert.match(job('verify-mac'), /runs-on: macos-15\s/);
   assert.match(job('macos', 'publish', release), /runs-on: macos-15\s/);
+});
+
+test('CI 和发布流程先验证打包的可执行文件，再强制使用它运行桌面测试', () => {
+  for (const macos of [job('verify-mac'), job('macos', 'publish', release)]) {
+    assert.doesNotMatch(macos, /\becho\b[^\n]*\$\([^)]*verify-mac-package/);
+    assert.match(macos, /^\s*exec_path="\$\(npm run --silent verify-mac-package\)"$/m);
+    assert.match(macos, /if \[ -z "\$exec_path" \] \|\| \[ ! -x "\$exec_path" \]; then[^]*?exit 1\s+fi/);
+    assert.match(macos, /printf 'WORKSTATION_EXECUTABLE=%s\\n' "\$exec_path" >> "\$GITHUB_ENV"/);
+    assert.match(macos, /printf 'WORKSTATION_EXPECT_PACKAGED=1\\n' >> "\$GITHUB_ENV"[^]*?run: npm run test:desktop/);
+  }
+  for (const windows of [job('verify', 'verify-mac'), job('windows', 'macos', release)]) {
+    assert.match(windows, /"WORKSTATION_EXECUTABLE=[^\n]+\$env:GITHUB_ENV[^\n]*\n\s*"WORKSTATION_EXPECT_PACKAGED=1"[^\n]+\$env:GITHUB_ENV[^]*?run: npm run test:desktop/);
+  }
+});
+
+test('桌面测试只在未指定打包模式或可执行路径时启动源码', t => {
+  for (const key of ['WORKSTATION_EXECUTABLE', 'WORKSTATION_EXPECT_PACKAGED']) {
+    const original = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    });
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-launch-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const userDataArg = '--workstation-user-data=' + root;
+  const dev = desktopLaunchOptions(root);
+  assert.deepEqual(dev.args, [path.resolve(__dirname, '..'), userDataArg]);
+  assert.equal(dev.executablePath, undefined);
+
+  process.env.WORKSTATION_EXPECT_PACKAGED = '1';
+  assert.throws(() => desktopLaunchOptions(root), /non-empty WORKSTATION_EXECUTABLE/);
+  delete process.env.WORKSTATION_EXPECT_PACKAGED;
+  process.env.WORKSTATION_EXECUTABLE = '';
+  assert.throws(() => desktopLaunchOptions(root), /non-empty WORKSTATION_EXECUTABLE/);
+  process.env.WORKSTATION_EXECUTABLE = root;
+  assert.throws(() => desktopLaunchOptions(root), /WORKSTATION_EXECUTABLE must point to an existing file/);
+  const executable = path.join(root, 'Workstation Mini.exe');
+  process.env.WORKSTATION_EXECUTABLE = executable;
+  assert.throws(() => desktopLaunchOptions(root), /WORKSTATION_EXECUTABLE must point to an existing file/);
+  fs.writeFileSync(executable, '', { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    assert.throws(() => desktopLaunchOptions(root), /WORKSTATION_EXECUTABLE is not executable/);
+    fs.chmodSync(executable, 0o700);
+  }
+  const packaged = desktopLaunchOptions(root, { timeout: 20000 });
+  assert.equal(packaged.executablePath, executable);
+  assert.deepEqual(packaged.args, ['--workstation-smoke-test', userDataArg]);
+  assert.equal(packaged.timeout, 20000);
 });
 
 test('CI 保留跨平台构建与打包态冒烟门禁', () => {
@@ -91,7 +143,6 @@ test('手动验证和推送回归分属不同并发组，不会互相取消', ()
 });
 
 test('macOS 验证和发布都先跑核心回归，macOS 专属路径（renamex_np）有测试覆盖', () => {
-  const release = normalizeLineEndings(fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8'));
   const ciMac = job('verify-mac');
   const releaseMac = job('macos', 'publish', release);
   assert.ok(ciMac.indexOf('run: npm test') > -1, 'CI macOS 作业要跑 npm test');

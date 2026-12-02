@@ -209,7 +209,10 @@ async function startRuntime(config, { logger = console, watcherOptions = {}, gui
     const origin = `http://${config.host}:${address.port}`;
 
     function syncNow(message = `科研工作台同步 ${new Date().toISOString()}`) {
-      if (!gitWritesEnabled) return Promise.resolve({ ok: true, skipped: '同步已关闭' });
+      if (!gitWritesEnabled) {
+        const skipped = config.syncEnabled ? '只读模式下不执行全库同步，仅同步复习记录' : '同步已关闭';
+        return Promise.resolve({ ok: true, skipped });
+      }
       if (stopping) return Promise.resolve({ ok: true, skipped: '应用正在退出' });
       const recovery = sync.getStatus().recovery;
       if (recovery) return Promise.resolve({ ok: false, blocked: 'recovery-required', recovery });

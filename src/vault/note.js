@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const matter = require('gray-matter');
+const { isValidDateString } = require('../dates');
 
 const yaml = matter.engines.yaml;
 
@@ -15,7 +16,7 @@ const {
 } = require('./paths');
 const { temporarySibling } = require('./atomic');
 const { saveVersion } = require('./history');
-const { publishNote } = require('./publish-note');
+const { publishNote, deleteNote } = require('./publish-note');
 
 const NOTE_EXTENSION = '.md';
 
@@ -93,11 +94,26 @@ function parseFrontmatter(raw) {
   // 就不见了，也不报错。这两种情况都按「没有属性区」处理，整篇都是正文。
   const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(source);
   if (opening && !FRONTMATTER_CLOSING.test(source.slice(opening[0].length - 1))) return plain();
-  const parsed = matter(source, { ...FRONTMATTER_OPTIONS });
+  // YAML 会把未加引号的 2 月 31 日直接进位到 3 月。记住标量的原文，才能在
+  // deadline 上提示填错的日期；用 Date 对象定位，也适用于锚点和合并的字段。
+  const invalidDates = new WeakMap();
+  let scalarStart;
+  const parsed = matter(source, {
+    ...FRONTMATTER_OPTIONS,
+    listener(event, state) {
+      if (event === 'open') scalarStart = state.position;
+      else if (state.kind === 'scalar' && state.result instanceof Date) {
+        const scalar = state.input.slice(scalarStart, state.position).trim();
+        const match = /(\d{4}-\d{2}-\d{2})(?:[Tt \t]+[\d:.]+(?:[ \t]*(?:[Zz]|[+-][\d:]+))?)?['"]?$/.exec(scalar);
+        if (match && !isValidDateString(match[1])) invalidDates.set(state.result, match[0].replace(/['"]$/, ''));
+      }
+    }
+  });
   const data = parsed.data;
   if (data === null || data === undefined) return parsed;
   if (typeof data !== 'object' || Array.isArray(data) || data instanceof Date) return plain();
   assertPlainTree(data);
+  if (invalidDates.has(data.deadline)) data.deadline = invalidDates.get(data.deadline);
   return parsed;
 }
 
@@ -511,17 +527,6 @@ async function writeNote(vaultDir, relativePath, { data = {}, body = '', raw } =
   } finally {
     await fsp.rm(temporary, { force: true });
   }
-}
-
-async function deleteNote(vaultDir, relativePath) {
-  const previous = await readNote(vaultDir, relativePath, { tolerateInvalid: true });
-  await saveVersion(vaultDir, relativePath, previous.raw, 'delete');
-  const absolute = await ensureSafeFilePath(vaultDir, relativePath);
-  const before = await fsp.lstat(absolute, { bigint: true });
-  await ensureSafeTargetParent(vaultDir, absolute);
-  const after = await fsp.lstat(absolute, { bigint: true });
-  if (!sameEntry(before, after)) throw unsafeFileChanged();
-  await fsp.rm(absolute, { force: true });
 }
 
 /**

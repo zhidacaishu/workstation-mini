@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { _electron: electron } = require('playwright-core');
+const { desktopLaunchOptions } = require('./desktop-test-utils');
 
 test('draft survives restart; history restores deleted note; tasks edit source in real renderer', { timeout: 90000 }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-history-desktop-'));
@@ -42,10 +43,7 @@ test('draft survives restart; history restores deleted note; tasks edit source i
       schemaVersion: 1, vaultDir: vault, device: 'history-smoke', syncEnabled: false
       }));
     });
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    const launch = () => electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    const launch = () => electron.launch(desktopLaunchOptions(userData));
     app = await phase('launch-first', launch);
     page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded', { timeout: 15000 });

@@ -1,5 +1,5 @@
 const test = require('node:test');
-const { waitForApi } = require('./desktop-test-utils');
+const { desktopLaunchOptions, waitForApi } = require('./desktop-test-utils');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -102,10 +102,7 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
     ].join('\n'));
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({ schemaVersion: 1, vaultDir: vault, device: 'ui-details', syncEnabled: false }));
     await fs.writeFile(path.join(userData, 'workstation-data', 'guide.json'), JSON.stringify({ version: 2, status: 'completed', step: 6 }));
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData));
     page = await app.firstWindow();
     page.setDefaultTimeout(6000);
     await page.waitForSelector('.workspace-sidebar');

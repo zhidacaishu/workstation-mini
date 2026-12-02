@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { _electron: electron } = require('playwright-core');
-const { waitForApi } = require('./desktop-test-utils');
+const { desktopLaunchOptions, waitForApi } = require('./desktop-test-utils');
 const { createReviewService } = require('../src/reviewService');
 
 const target = 'research/attention.md';
@@ -45,10 +45,7 @@ async function launch(t, readOnly) {
   await fs.mkdir(settings, { recursive: true });
   await fs.writeFile(path.join(settings, 'settings.json'), JSON.stringify({ schemaVersion: 5, vaultDir: vault, readOnly, syncEnabled: false, device: 'graph-test' }));
   await fs.writeFile(path.join(settings, 'guide.json'), JSON.stringify({ version: 2, status: 'completed', step: 6 }));
-  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-    ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + user], env }
-    : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + user], env });
+  app = await electron.launch(desktopLaunchOptions(user));
   const page = await app.firstWindow();
   page.setDefaultTimeout(6000);
   await page.waitForSelector('.workspace-sidebar');

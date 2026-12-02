@@ -5,7 +5,7 @@ const katex = require('katex');
 const { installMathSyntax, maskMath } = require('./mathSyntax');
 
 const { maskCode, headingFragment, wikilinkFragment, wikilinkParts, wikilinkMatches, isAttachmentTarget } = require('./vault/wikilink');
-const { toPosix, wikilinkTarget, encodePath } = require('./vault/paths');
+const { toPosix, encodePath } = require('./vault/paths');
 const { stripMachineDirectives } = require('./machineDirectives');
 const { isValidDateString } = require('./dates');
 const { toLocalDate } = require('./templates');
@@ -351,10 +351,8 @@ function replaceWikilinks(markdown, resolve, notePath = '', { linkMissing = true
   const replacements = [];
 
   for (const { match, isEmbed } of wikilinkMatches(masked)) {
-    const parts = wikilinkParts(match);
-    const literal = parts.target.trim();
-    const section = parts.heading;
-    const display = escapeMarkdownText((match[3] || '').trim() || literal);
+    const { literal, target, heading, display: alias, resolved } = wikilinkParts(match, resolve);
+    const display = escapeMarkdownText(alias || literal);
 
     // 附件嵌入按文件类型渲染，笔记目标交给双链解析器。
     // 嵌入的替换范围连同前面那个 `!` 一起，否则会剩下一个 `!![...]()`，
@@ -374,18 +372,15 @@ function replaceWikilinks(markdown, resolve, notePath = '', { linkMissing = true
       continue;
     }
 
-    const target = wikilinkTarget(literal);
     if (!target) continue;
 
-    const fragment = wikilinkFragment(section);
-    const resolved = resolve(target);
+    const fragment = wikilinkFragment(heading);
     // 没写别名的 [[路径]] 显示目标笔记的标题而不是文件路径；指向小节时带上小节名。
     // 属性区里的标题可以是多行字符串（title: |）：换行折成空格，否则插进正文后
     // 后面每一行的行号都错位，阅读页勾选待办会写到别的行上。
-    const title = resolved && !match[3] && typeof resolve.titleOf === 'function'
+    const title = resolved && !alias && typeof resolve.titleOf === 'function'
       ? String(resolve.titleOf(resolved) || '').replace(/\s+/g, ' ').trim()
       : '';
-    const heading = (section || '').trim();
     const label = title ? escapeMarkdownText(heading ? `${title} › ${heading}` : title) : display;
     const href = resolved
       ? `/note/${encodePath(resolved)}${fragment ? `#${encodeURIComponent(fragment)}` : ''}`

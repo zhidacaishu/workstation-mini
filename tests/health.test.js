@@ -132,15 +132,26 @@ test('健康页统计普通历史与卡组版本，并指出无法读取的卡�
   await writeNote(vaultDir, 'cards/a.md', { body: '## 提问' });
   await writeNote(vaultDir, 'cards/a.md', { body: '## 新提问' });
   await fs.writeFile(path.join(vaultDir, 'cards/bad.md'), '---\ndeck: [bad\n---\n');
+  const archived = path.join(vaultDir, 'cards', 'archived.md');
+  await fs.mkdir(archived);
+  const readdir = fs.readdir;
+  t.mock.method(fs, 'readdir', (dir, ...args) => {
+    if (dir === archived) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return readdir(dir, ...args);
+  });
   await indexer.scan();
   const report = (await request(app).get('/api/health').expect(200)).body;
   assert.equal(report.drafts.historyCount, 2);
-  assert.deepEqual(report.reviews.deckFailures, ['cards/bad.md']);
+  assert.deepEqual(report.reviews.deckFailures, ['cards/archived.md', 'cards/bad.md']);
+  assert.equal(report.reviews.deckScanFailed, false);
+  assert.equal(report.reviews.orphanedCards, null);
   const html = (await request(app).get('/health').expect(200)).text;
   assert.match(html, /本地历史与草稿 <strong>2<\/strong>/);
-  assert.match(html, /cards\/bad\.md/);
+  assert.match(html, /href="\/history\?deck=cards%2Fbad\.md"/);
+  assert.match(html, /cards\/archived\.md<\/code><span>目录无法读取，请检查权限/);
+  assert.doesNotMatch(html, /href="\/history\?deck=cards%2Farchived\.md"/);
   assert.doesNotMatch(html, /一切正常/);
-  // cards/ 不是目录时所有平台都会返回枚举错误，和子目录不可读走同一条错误路径。
+  // cards/ 本身不是目录时，整个扫描仍应报错。
   await fs.rename(path.join(vaultDir, 'cards'), path.join(vaultDir, '原卡组'));
   await fs.writeFile(path.join(vaultDir, 'cards'), '目录不可用');
   const failed = (await request(app).get('/api/health').expect(200)).body.reviews;

@@ -119,7 +119,7 @@ let quitReady = false;
 let quitCoordinator;
 let revealOnReady = false;
 let restartQueue = Promise.resolve();
-// 设置文件损坏后用户选了「重新选择资料库」：启动时不自动认约定位置。
+// 设置被重置或用户拒绝备份里的资料库时，启动流程需要用户重新选择。
 let chooseVaultExplicitly = false;
 // 设置窗口里用「选择」按钮挑过的资料库目录：可以是对话框里刚新建的空目录。
 const pickedVaultDirs = new Set();
@@ -1331,7 +1331,7 @@ function registerIpc() {
     if (recoveryMode !== 'first-run') throw new Error('只有首次启动可以从这里打开现有资料库。');
     const vaultDir = await promptForVaultDir('initial');
     if (!vaultDir) return publicRecoveryState();
-    await validateVaultRoot(vaultDir);
+    await validateVaultRoot(vaultDir, { allowLinkedWorktree: true });
     const previous = settings;
     const replacement = await enqueueRestart(() => replaceRuntime({ ...settings, vaultDir }, previous));
     if (replacement.cancelled) return { ...publicRecoveryState(), ...replacement };
@@ -1383,6 +1383,7 @@ if (!gotLock) {
     settings = configStore.load();
     applyThemeSetting();
     const loadIssue = configStore.lastLoadIssue?.();
+    chooseVaultExplicitly = loadIssue?.kind === 'reset';
     if (loadIssue && !isTestRun) {
       // 设置文件损坏：说清楚用了什么、坏文件留在哪里，而不是悄悄换成上一版甚至直接退出。
       if (loadIssue.kind === 'backup' && settings.vaultDir) {

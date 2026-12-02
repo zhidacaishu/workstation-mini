@@ -5,6 +5,8 @@ const path = require('node:path');
 const { loadConfig } = require('../src/config');
 
 const STALE_INDEX_DAYS = 90;
+const SQLITE_COMPANIONS = ['-wal', '-shm', '-journal'];
+const INDEX_SUFFIXES = ['', ...SQLITE_COMPANIONS, '-corrupt'];
 
 /**
  * 索引库放在应用数据目录里，每个资料库一份，文件名取资料库路径的散列。
@@ -20,6 +22,24 @@ function indexDatabasePath(indexDir, vaultDir) {
   return path.join(indexDir, `${hash}.db`);
 }
 
+/** SQLite 的近期写入可能只反映在日志文件中。无法确定活动时间时保留整组文件。 */
+function latestIndexMtimeMs(basePath) {
+  try {
+    const db = fs.lstatSync(basePath);
+    if (!db.isFile()) return null;
+    let latest = db.mtimeMs;
+    for (const suffix of SQLITE_COMPANIONS) {
+      const companion = fs.lstatSync(basePath + suffix, { throwIfNoEntry: false });
+      if (!companion) continue;
+      if (!companion.isFile()) return null;
+      latest = Math.max(latest, companion.mtimeMs);
+    }
+    return latest;
+  } catch {
+    return null;
+  }
+}
+
 /** 切换过的资料库会留下索引；很久没用的删掉，需要时会重建。 */
 function pruneStaleIndexes(indexDir, keepPath, now = Date.now()) {
   let entries;
@@ -28,9 +48,10 @@ function pruneStaleIndexes(indexDir, keepPath, now = Date.now()) {
   for (const name of entries) {
     if (!/^[a-f0-9]{16}\.db$/.test(name) || name === keep) continue;
     const file = path.join(indexDir, name);
+    const latest = latestIndexMtimeMs(file);
+    if (latest === null || now - latest < STALE_INDEX_DAYS * 86_400_000) continue;
     try {
-      if (now - fs.statSync(file).mtimeMs < STALE_INDEX_DAYS * 86_400_000) continue;
-      for (const suffix of ['', '-wal', '-shm', '-corrupt']) fs.rmSync(file + suffix, { force: true });
+      for (const suffix of INDEX_SUFFIXES) fs.rmSync(file + suffix, { force: true });
     } catch {}
   }
 }
@@ -45,13 +66,9 @@ const LEGACY_INDEX_IDLE_DAYS = 3;
 function removeLegacyVaultIndex(vaultDir, now = Date.now()) {
   const legacy = path.join(vaultDir, 'workstation.db');
   const removed = [];
-  try {
-    const stats = fs.statSync(legacy);
-    if (!stats.isFile() || now - stats.mtimeMs < LEGACY_INDEX_IDLE_DAYS * 86_400_000) return removed;
-  } catch {
-    return removed;
-  }
-  for (const suffix of ['', '-wal', '-shm', '-corrupt', '-journal']) {
+  const latest = latestIndexMtimeMs(legacy);
+  if (latest === null || now - latest < LEGACY_INDEX_IDLE_DAYS * 86_400_000) return removed;
+  for (const suffix of INDEX_SUFFIXES) {
     try {
       fs.rmSync(legacy + suffix);
       removed.push(path.basename(legacy + suffix));

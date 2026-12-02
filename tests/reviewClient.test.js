@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const vm = require('node:vm');
+const { previewIntervals, replay } = require('../src/review');
 
 function deferred() {
   let resolve;
@@ -62,6 +63,8 @@ async function loadReview(fetch, queue, { scope = {}, storage, search = '', requ
     const button = createElement();
     button.tagName = 'BUTTON';
     button.dataset.rating = String(rating);
+    const interval = createElement();
+    button.querySelector = selector => selector === '[data-rating-interval]' ? interval : null;
     return button;
   });
   elements.get('review-ratings').querySelectorAll = () => buttons;
@@ -416,6 +419,62 @@ test('选「忘了」的卡在这一轮末尾再出现一次，并标出「本�
   assert.deepEqual(answers.map(answer => [answer.cardId, answer.rating]), [['deck/card', 1], ['deck/other', 3], ['deck/card', 3]]);
   assert.equal(ui.elements.get('review-done').hidden, false);
   assert.match(ui.elements.get('review-summary').textContent, /^复习了 2 张，其中 1 张本轮重学过。/);
+});
+
+test('连续两次选「忘了」，第三次翻面的四个间隔与刷新恢复一致', async () => {
+  const now = new Date('2026-03-17T06:30:00Z');
+  const events = [];
+  const previews = [4, 1, 1].map((rating, line) => {
+    const at = line ? now : new Date(now.getTime() - 30 * 86400000);
+    events.push({ cardId: CARD.id, rating, ts: at.toISOString(), source: 'desktop', line });
+    return previewIntervals(replay(events).get(CARD.id), now);
+  });
+  const labels = ui => ui.buttons.map(button => button.querySelector('[data-rating-interval]').textContent);
+  const response = preview => ({ ok: true, json: async () => ({ ok: true, ...preview }) });
+
+  for (const fast of [false, true]) {
+    const requests = [deferred(), deferred()];
+    let sent = 0;
+    const fetch = url => url === '/review/answer' ? requests[sent++].promise : response({});
+    const storage = new Map();
+    const ui = await loadReview(fetch, [{ ...CARD, reviewCount: 1, ...previews[0] }], { storage });
+    ui.reveal();
+    const first = ui.rate(1);
+    if (!fast) {
+      requests[0].resolve(response(previews[1]));
+      await first;
+    }
+    ui.reveal();
+    assert.deepEqual(labels(ui), previews[1].intervals);
+    const second = ui.rate(1);
+    ui.reveal();
+    if (fast) {
+      assert.equal(sent, 1, '第一笔评分仍在途时可以翻开第三张，写入仍按顺序');
+      requests[0].resolve(response(previews[1]));
+      await first;
+    } else {
+      assert.deepEqual(labels(ui), previews[2].intervals, '第二笔回包之前使用第一次保存返回的重学间隔');
+    }
+    requests[1].resolve(response(previews[2]));
+    await second;
+    assert.equal(ui.elements.get('review-ratings').hidden, false, '回包应保留翻面状态');
+    assert.deepEqual(labels(ui), previews[2].intervals);
+    assert.notDeepEqual(labels(ui), previews[1].intervals);
+
+    const saved = JSON.parse(storage.get('review-round-v1'));
+    const restored = await loadReview(fetch, [], {
+      storage, search: '?round=' + saved.token,
+      requestJson: async () => ({ cards: [{ ...CARD, reviewCount: 3, ...previews[2] }], undoId: saved.undo.eventId })
+    });
+    await flush();
+    assert.equal(restored.elements.get('review-ratings').hidden, false);
+    assert.deepEqual(labels(restored), labels(ui));
+
+    ui.keydown({ key: 'z' });
+    await flush();
+    ui.reveal();
+    assert.deepEqual(labels(ui), previews[1].intervals, '撤销第二笔评分应回到此前的间隔');
+  }
 });
 
 test('复习中途暂停当前这张：从本轮队列里拿掉，后面的重学也一起拿掉', async () => {

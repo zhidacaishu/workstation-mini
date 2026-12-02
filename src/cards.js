@@ -1,6 +1,6 @@
 const path = require('node:path');
 const { readEvents } = require('./review');
-const { maskCode } = require('./vault/wikilink');
+const { maskCode, escapeWikilinkTarget } = require('./vault/wikilink');
 const { maskMath } = require('./mathSyntax');
 const { isDirectiveLine } = require('./machineDirectives');
 
@@ -325,9 +325,11 @@ function parseCardFile(cardPath, raw, { taken, sourceHash } = {}) {
 }
 
 /** 列出 vault 里所有卡片文件（cards/ 目录下的 .md）。 */
-async function listCardFiles(vaultDir) {
+async function listCardFiles(vaultDir, { onUnreadable = null } = {}) {
   const cardsRoot = path.join(vaultDir, CARDS_DIR);
-  const files = await listNotes(cardsRoot);
+  const files = await listNotes(cardsRoot, {
+    onUnreadable: onUnreadable && ((dir, error) => onUnreadable(`${CARDS_DIR}/${dir}`, error))
+  });
   return files.map(file => `${CARDS_DIR}/${file}`);
 }
 
@@ -348,7 +350,14 @@ function allocateDeckIds(files) {
  */
 async function loadDeckState(vaultDir, { onError = () => {} } = {}) {
   const files = [];
-  for (const file of await listCardFiles(vaultDir)) {
+  const paths = await listCardFiles(vaultDir, {
+    onUnreadable: (dir, error) => onError({
+      path: dir,
+      kind: 'directory',
+      message: ['EACCES', 'EPERM'].includes(error.code) ? '目录无法读取（权限不足）' : error.message
+    })
+  });
+  for (const file of paths) {
     try {
       const { raw, hash } = await readNote(vaultDir, file);
       files.push({ file, raw, hash, blocks: splitCards(parseFrontmatter(raw).content) });
@@ -642,7 +651,7 @@ async function appendCardLocked(vaultDir, {
   }
   await ensureSafeFilePath(vaultDir, relative, { allowMissing: true, createParents: true });
 
-  const sourceLine = source ? `来自 [[${wikilinkTarget(source)}]]` : '';
+  const sourceLine = source ? `来自 [[${escapeWikilinkTarget(wikilinkTarget(source))}]]` : '';
   const backText = [protectCardSeparators(trimBack(back)), sourceLine].filter(Boolean).join('\n');
   const heading = renderHeading(trimmedFront);
   const resolvedType = CARD_TYPES.includes(type) ? type : DEFAULT_TYPE;
@@ -838,7 +847,7 @@ async function restoreDeck(vaultDir, file, snapshot, expectedHash) {
 /** 卡组文件和它们的卡组名，供编辑页选择「挪到哪个卡组」。 */
 async function listDeckFiles(vaultDir) {
   const decks = [];
-  for (const file of await listCardFiles(vaultDir)) {
+  for (const file of await listCardFiles(vaultDir, { onUnreadable: () => {} })) {
     const name = stripExtension(file.replace(/^cards\//, ''));
     let deck = name;
     try { deck = String(parseFrontmatter((await readNote(vaultDir, file)).raw).data?.deck || name).trim(); } catch {}

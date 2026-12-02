@@ -2,9 +2,9 @@ const path = require('node:path');
 const katex = require('katex');
 
 const { toLocalDate } = require('./templates');
-const { addDays, weekdayOf } = require('./dates');
+const { addDays, isValidDateString, weekdayOf } = require('./dates');
 const { createReviewService } = require('./reviewService');
-const { parseWikilinks, maskCode } = require('./vault/wikilink');
+const { parseWikilinks, maskCode, WIKILINK_PATTERN, wikilinkParts } = require('./vault/wikilink');
 
 // 界面字体随应用打包，不依赖在线字体服务。中文用思源黑体（Noto Sans SC）的
 // 可变字体，按 unicode-range 切成小块，浏览器只取页面实际用到的字。
@@ -57,10 +57,10 @@ function sectionName(value) {
 
 /** frontmatter 里的日期可能被 YAML 解析成 Date，也可能是字符串。 */
 function toDateString(value) {
-  if (!value) return '';
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10);
-  const match = String(value).trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  return match ? match[1] : '';
+  if (value instanceof Date && Number.isFinite(value.getTime())) value = value.toISOString();
+  if (typeof value !== 'string') return '';
+  const date = value.trim().match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
+  return isValidDateString(date) ? date : '';
 }
 
 /** 把 frontmatter 字段值转成一行可读文本：日期、列表、键值对都能显示。 */
@@ -72,6 +72,11 @@ function fieldText(value) {
     return Object.entries(value).map(([key, item]) => `${key} ${fieldText(item)}`).join(' · ');
   }
   return String(value).trim();
+}
+
+function invalidDateValue(value) {
+  if (value == null || toDateString(value)) return '';
+  return fieldText(value) || String(value).trim();
 }
 
 function dayDiff(from, to) {
@@ -134,9 +139,11 @@ function plainSnippet(value) {
   return String(value || '')
     // 嵌入的图片、音频在摘要里没有可读的内容。
     .replace(/!\[\[[^\]]*\]\]/g, '')
-    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
     // [[inbox/笔记名#小节]] 只留笔记名：路径和锚点是给解析器看的。
-    .replace(/\[\[([^\]]+)\]\]/g, (match, target) => target.split('#')[0].split('/').pop().trim() || target)
+    .replace(WIKILINK_PATTERN, (...match) => {
+      const { literal, display } = wikilinkParts(match);
+      return display || literal.split('/').pop() || match[0];
+    })
     // 待办的日期标记（@2026-11-14）。
     .replace(/(^|\s)@\d{4}-\d{2}-\d{2}(?=\s|$)/g, '$1')
     .replace(/(^|\s)(?:[-*+]\s+)?\[(?: |x|X)\]\s+/g, '$1')
@@ -316,6 +323,7 @@ module.exports = {
   createNavCounts,
   sectionName,
   toDateString,
+  invalidDateValue,
   fieldText,
   shortDate,
   dueRelative,

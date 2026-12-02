@@ -76,6 +76,8 @@ button:focus-visible, input[type="radio"]:focus-visible, input[type="checkbox"]:
 .stage-rail li.is-active { color: var(--text); }
 .stage-rail li.is-active > span { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .stage-rail li.is-complete > span { border-color: var(--accent); background: var(--nav-active); color: var(--accent); }
+.stage-rail li.is-error { color: var(--danger); }
+.stage-rail li.is-error > span { border-color: var(--danger-fill); background: var(--danger-fill); color: var(--on-danger); }
 
 main { grid-column: 2; width: min(var(--content-width), 100%); padding: 34px var(--content-gutter) 100px; }
 header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
@@ -170,6 +172,7 @@ input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 1px va
 .status-sheet { min-width: 0; }
 .progress { position: relative; height: 6px; overflow: hidden; border-radius: var(--radius-pill); background: var(--inset); }
 .progress span { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: transform var(--motion-move); }
+.progress[data-indeterminate="true"] span { transform: scaleX(.35); }
 .report-block { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--inset); animation: sheet-in var(--motion-enter); }
 .report-block ul { margin: 0; padding-left: 20px; }
 .report-block li { margin: 4px 0; overflow-wrap: anywhere; }
@@ -202,6 +205,14 @@ body[data-phase="activating"] .actions { border-top-color: var(--accent); }
 @keyframes sheet-in {
   from { opacity: 0; transform: translate3d(0, 6px, 0); }
   to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .progress[data-indeterminate="true"] span { animation: progress-slide 1.4s ease-in-out infinite alternate; }
+  @keyframes progress-slide {
+    from { transform: translateX(0) scaleX(.35); }
+    to { transform: translateX(65%) scaleX(.35); }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

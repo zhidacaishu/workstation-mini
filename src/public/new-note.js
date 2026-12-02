@@ -11,9 +11,46 @@
   const autoPath = form?.querySelector('[name="autoPath"]');
   if (!form || !titleInput || !body || !pathInput) return;
 
-  const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
-  const TITLE_FIELD = /^title:[ \t]*(.*)$/m;
+  const FRONTMATTER = /^---(\r?\n)([\s\S]*?)(?<=\n)---(?:\r?\n|$)/;
+  const BLOCK_SCALAR = /^([>|](?:[1-9][+-]?|[+-][1-9]?)?|[1-9][>|][+-]?)(?:[ \t]+#.*)?$/;
+  const YAML_ESCAPES = {
+    '0': '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f',
+    r: '\r', e: '\x1b', ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\u0085',
+    _: '\u00a0', L: '\u2028', P: '\u2029', '\n': ''
+  };
   const HEADING = /^#[ \t]+(.*)$/;
+
+  function titleField(block) {
+    let field;
+    let blockIndent;
+    for (const line of block.matchAll(/([^\n]*)\n/g)) {
+      let value = line[1];
+      if (!field) {
+        if (!/^title:(?:[ \t]|\r?$)/.test(value)) continue;
+        field = { start: line.index, end: 0, lines: [], valueAt: -1 };
+        value = value.slice('title:'.length);
+      } else {
+        // 只有后面还跟着缩进行时，空行才属于标题。字段之间的分隔行原样保留。
+        if (!value.trim()) continue;
+        if (!/^[ \t]/.test(value)) break;
+        if (blockIndent !== undefined) {
+          // 块标量缩进不足时已经结束，后面的 YAML 注释要留在原处。
+          const indent = value.match(/^ */)[0].length;
+          blockIndent ||= indent;
+          if (indent < blockIndent) break;
+        }
+      }
+      const part = value.trim();
+      if (field.valueAt < 0 && part && !part.startsWith('#')) {
+        field.valueAt = field.lines.length;
+        const marker = part.match(BLOCK_SCALAR);
+        if (marker) blockIndent = Number(marker[1].match(/[1-9]/)?.[0] || 0);
+      }
+      field.lines.push(part);
+      field.end = line.index + line[0].length;
+    }
+    return field;
+  }
 
   function unquote(value) {
     const text = value.trim();
@@ -22,11 +59,32 @@
     return text;
   }
 
+  function scalarTitle({ lines, valueAt }) {
+    if (lines.length === 1) return BLOCK_SCALAR.test(lines[0]) ? '' : unquote(lines[0]);
+    if (valueAt < 0) return '';
+    const first = lines[valueAt];
+    if (BLOCK_SCALAR.test(first)) return lines.slice(valueAt + 1).join(' ');
+    // 单行标题框把 YAML 的换行折成空格。双引号内用反斜杠续行时，两行直接相连。
+    const value = lines.slice(valueAt).join('\n');
+    if (!/^['"]/.test(first)) {
+      const comment = value.search(/(?<=\s)#/);
+      return (comment < 0 ? value : value.slice(0, comment)).replace(/\n/g, ' ').trimEnd();
+    }
+    const quoted = value.match(/^("((?:[^"\\]|\\.)*)"|'(?:[^']|'')*')(?:\s+#.*)?$/s);
+    if (quoted?.[2] === undefined) return unquote((quoted?.[1] ?? value).replace(/\n/g, ' '));
+    return quoted[2].replace(/\\(x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)|\n/gs, (match, escape) => {
+      if (escape === undefined) return ' ';
+      if (escape.length === 1) return YAML_ESCAPES[escape] ?? match;
+      const code = parseInt(escape.slice(1), 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }).replace(/[\r\n]+/g, ' ');
+  }
+
   function readTitle(text) {
     const frontmatter = text.match(FRONTMATTER);
     if (frontmatter) {
-      const field = frontmatter[1].match(TITLE_FIELD);
-      if (field) return unquote(field[1]);
+      const field = titleField(frontmatter[2]);
+      return field ? scalarTitle(field) : '';
     }
     const first = text.split('\n')[0];
     const heading = first.match(HEADING);
@@ -38,17 +96,11 @@
     if (frontmatter) {
       // 有 frontmatter 时标题只写进 title 字段：插到正文开头的 `# 标题` 会挤在
       // frontmatter 前面，frontmatter 随之失效，标签都没了。
-      let block;
-      if (TITLE_FIELD.test(frontmatter[1])) {
-        block = title
-          ? frontmatter[1].replace(TITLE_FIELD, () => `title: ${JSON.stringify(title)}`)
-          : frontmatter[1].replace(/^title:[ \t]*.*(?:\r?\n|$)/m, '');
-      } else {
-        if (!title) return text;
-        block = `title: ${JSON.stringify(title)}\n${frontmatter[1]}`;
-      }
-      const start = frontmatter.index + frontmatter[0].indexOf(frontmatter[1]);
-      return text.slice(0, start) + block + text.slice(start + frontmatter[1].length);
+      const [, newline, block] = frontmatter;
+      const field = titleField(block);
+      const start = '---'.length + newline.length;
+      const replacement = title ? `title: ${JSON.stringify(title)}${newline}` : '';
+      return text.slice(0, start + (field?.start ?? 0)) + replacement + text.slice(start + (field?.end ?? 0));
     }
     const lines = text.split('\n');
     if (HEADING.test(lines[0])) {

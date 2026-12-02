@@ -1,8 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const request = require('supertest');
+const { createApp } = require('../src/app');
+const { loadConfig } = require('../src/config');
+const { openDatabase } = require('../src/db');
+const { createIndexer } = require('../src/vault/indexer');
+const { writeNote } = require('../src/vault/note');
 
 function deferred() {
   let resolve;
@@ -18,6 +25,7 @@ function createClassList() {
       if (force) values.add(name);
       else values.delete(name);
     },
+    remove(name) { values.delete(name); },
     contains(name) { return values.has(name); }
   };
 }
@@ -63,6 +71,7 @@ function createElement(document, tagName = 'div') {
       return this.children.some(child => child.contains?.(target));
     },
     setAttribute(name, value) { this.attributes[name] = value; },
+    getAttribute(name) { return this.attributes[name]; },
     removeAttribute(name) { delete this.attributes[name]; },
     focus() { document.activeElement = this; this.focusCalls = (this.focusCalls || 0) + 1; },
     select() { this.selectCalls = (this.selectCalls || 0) + 1; }
@@ -105,7 +114,7 @@ function createDialog(document) {
   return dialog;
 }
 
-async function loadSelectionCard(requestJson) {
+async function loadSelectionCard(requestJson, { notePath = 'reading/paper.md', editor = false } = {}) {
   const documentListeners = new Map();
   const body = createElement(null, 'body');
   const document = {
@@ -118,11 +127,15 @@ async function loadSelectionCard(requestJson) {
     createElement(tagName) {
       return tagName === 'dialog' ? createDialog(document) : createElement(document, tagName);
     },
-    querySelector(selector) { return selector === '.prose' ? prose : null; },
+    querySelector(selector) {
+      if (selector === '.prose') return prose;
+      if (selector === '[data-editor-form]' && editor) return editor;
+      return null;
+    },
     getElementById(id) { return id === 'main-content' ? main : null; },
     getSelection() { return selection; }
   };
-  body.dataset.notePath = 'reading/paper.md';
+  if (notePath) body.dataset.notePath = notePath;
   body.append = (...children) => {
     body.children.push(...children);
     children.forEach(child => { child.isConnected = true; child.parentNode = body; });
@@ -165,7 +178,7 @@ async function loadSelectionCard(requestJson) {
   vm.runInNewContext(script, { document, window, JSON, String, Math });
 
   return {
-    document, body, prose, main, original, selection, notifications, rect,
+    document, window, body, prose, main, original, selection, notifications, rect,
     windowEvent(type) { windowListeners.get(type)(); },
     setText(value) { selectedText = value; },
     async selectionChange() {
@@ -361,4 +374,207 @@ test('选中的代码滚出代码块后隐藏建卡按钮，滚回时重新定�
   ui.windowEvent('scroll');
   assert.equal(bubble.hidden, false);
   assert.equal(parseFloat(bubble.style.left), 160);
+});
+
+async function setupNoteApp(t) {
+  const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-selection-source-'));
+  const config = loadConfig({ vaultDir });
+  const db = openDatabase(':memory:');
+  t.after(async () => { db.close(); await fs.rm(vaultDir, { recursive: true, force: true }); });
+  const indexer = createIndexer({ db, vaultDir: config.notesDir });
+  await fs.mkdir(config.notesDir);
+  await writeNote(config.notesDir, 'reading/paper.md', { body: '## 方法\n\n划词建卡' });
+  await writeNote(config.notesDir, 'source.md', { body: '引用 [[reading/paper]]' });
+  await indexer.scan();
+  return createApp(config, { db, indexer });
+}
+
+test('阅读页与已有笔记编辑页提供真实来源，新建页即使预填路径也没有来源', async t => {
+  const app = await setupNoteApp(t);
+  for (const route of ['/note/reading/paper.md', '/edit/reading/paper.md', '/new', '/new?path=reading/paper']) {
+    const { text } = await request(app).get(route).expect(200);
+    const body = text.match(/<body\b[^>]*>/)[0];
+    if (route.startsWith('/new')) assert.doesNotMatch(body, /data-note-path/, route);
+    else assert.match(body, /data-note-path="reading\/paper\.md"/, route);
+  }
+});
+
+test('新笔记保留在编辑器时，预览建卡在提交时读取首次保存得到的实际路径', async () => {
+  const editor = createElement(null, 'form');
+  const fields = {
+    path: { value: 'reading/paper' }, isNew: { value: '1' }, expectedHash: { value: '' }, body: { value: '正文' }
+  };
+  const save = createElement(null, 'button');
+  editor.querySelector = selector => selector === '[data-editor-save]' ? save : fields[selector.match(/^\[name="(\w+)"\]$/)?.[1]];
+  const sources = [];
+  const ui = await loadSelectionCard(async (_url, options) => {
+    sources.push(options.json.source);
+    return { path: 'cards/inbox.md' };
+  }, { notePath: '', editor });
+  const response = deferred();
+  const script = await fs.readFile(path.join(__dirname, '..', 'src', 'public', 'app.js'), 'utf8');
+  vm.runInNewContext(script, {
+    window: ui.window, document: ui.document, fetch: () => response.promise, URLSearchParams,
+    FormData: class extends URLSearchParams {
+      constructor() { super(Object.entries(fields).map(([name, field]) => [name, field.value])); }
+    }
+  });
+  let refreshes = 0;
+  ui.window.workstationNoteSidebar = { async refreshLinkedCards() { refreshes++; } };
+  await saveSelection(ui);
+  const pending = editor.dispatch('submit');
+  fields.body.value += '继续输入';
+  await ui.selectionChange();
+  await ui.bubble().children[0].dispatch('click');
+  response.resolve({ ok: true, json: async () => ({ path: 'reading/paper 2.md', hash: 'saved' }) });
+  await pending;
+  assert.equal(ui.body.dataset.notePath, 'reading/paper 2.md');
+  await ui.dialog().parts.form.dispatch('submit');
+  assert.deepEqual(sources, ['', 'reading/paper 2.md']);
+  assert.equal(refreshes, 0);
+});
+
+function sidebarNodes(document, count) {
+  const sidebar = createElement(document, 'aside');
+  const tabs = ['outline', 'backlinks'].map(name => {
+    const tab = createElement(document, 'button');
+    tab.dataset.noteTab = name;
+    tab.setAttribute('aria-selected', String(name === 'backlinks'));
+    return tab;
+  });
+  const panels = ['outline', 'backlinks'].map(name => {
+    const panel = createElement(document);
+    panel.dataset.notePanel = name;
+    panel.hidden = name === 'outline';
+    panel.querySelector = () => null;
+    return panel;
+  });
+  const badge = { textContent: String(count) };
+  const cards = createElement(document, 'section');
+  cards.parentElement = panels[1];
+  panels[1].append(cards);
+  cards.replaceWith = replacement => { panels[1].children = [replacement]; };
+  sidebar.querySelector = selector => ({
+    '[data-linked-cards]': panels[1].children[0],
+    '[data-note-tab="backlinks"] .note-sidebar-count': badge,
+    '[data-note-panel="outline"]': panels[0]
+  })[selector] || null;
+  sidebar.querySelectorAll = selector => ({ '[data-note-tab]': tabs, '[data-note-panel]': panels })[selector] || [];
+  return { sidebar, tabs, panels, cards, badge };
+}
+
+async function loadReadingSidebar(initialSidebar, app) {
+  const ui = await loadSelectionCard(app ? async (url, options) => (
+    await request(app).post(url).send(options.json).expect(200)
+  ).body : async () => ({ path: 'cards/inbox.md' }));
+  const { window, document } = ui;
+  const previous = initialSidebar ? sidebarNodes(document, 1) : null;
+  const fresh = sidebarNodes(document, 2);
+  const layout = createElement(document);
+  layout.classList.toggle('is-single', !previous);
+  if (previous) layout.append(previous.sidebar);
+  const meta = createElement(document);
+  meta.prepend = node => meta.children.unshift(node);
+  meta.querySelector = selector => selector === '.note-navigation-jump' ? meta.children[0] : null;
+  const jump = createElement(document, 'a');
+  layout.querySelector = selector => selector === '.note-meta' ? meta : null;
+  const baseQuery = document.querySelector;
+  document.querySelector = selector => {
+    if (selector === '[data-note-sidebar]') return layout.children[0];
+    if (selector === '.note-layout.is-single') return layout.classList.contains('is-single') ? layout : null;
+    return baseQuery(selector);
+  };
+  const location = { href: 'http://localhost/note/reading/paper.md#L1', hash: '#L1' };
+  window.location = location;
+  const requests = [];
+  const parsed = [];
+  const refreshed = deferred();
+  const script = await fs.readFile(path.join(__dirname, '..', 'src', 'public', 'note-sidebar.js'), 'utf8');
+  vm.runInNewContext(script, {
+    document, window, location, clearTimeout,
+    fetch: async (url, options) => {
+      requests.push([url, options.headers.Accept, options.cache]);
+      const html = app ? (await request(app).get(new URL(url).pathname).set('Accept', options.headers.Accept).expect(200)).text : '';
+      return { ok: true, text: async () => html };
+    },
+    DOMParser: class {
+      parseFromString(html, type) {
+        parsed.push(type);
+        if (app) {
+          fresh.cards.innerHTML = html.match(/<section[^>]+data-linked-cards[^>]*>([\s\S]*?)<\/section>/)[1];
+          fresh.badge.textContent = html.match(/data-note-tab="backlinks"[^>]*>[^<]*<span[^>]*>(\d+)<\/span>/)[1];
+        }
+        return { querySelector: selector => ({ '[data-note-sidebar]': fresh.sidebar, '.note-navigation-jump': jump })[selector] };
+      }
+    }
+  });
+  const refreshLinkedCards = window.workstationNoteSidebar.refreshLinkedCards;
+  window.workstationNoteSidebar.refreshLinkedCards = () => {
+    const update = refreshLinkedCards();
+    refreshed.resolve(update);
+    return update;
+  };
+  return { ui, previous, fresh, layout, meta, jump, requests, parsed, refreshed };
+}
+
+async function saveSelection(ui) {
+  await ui.selectionChange();
+  await ui.bubble().children[0].dispatch('click');
+  await ui.dialog().parts.form.dispatch('submit');
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+test('已有侧栏建卡后显示新的关联列表、计数和复习链接，保留选中的标签和滚动位置', async t => {
+  const app = await setupNoteApp(t);
+  const { ui, previous, fresh, layout, requests, parsed, refreshed } = await loadReadingSidebar(true, app);
+  await previous.tabs[0].dispatch('click');
+  previous.panels[0].scrollTop = 120;
+  await saveSelection(ui);
+  assert.equal(ui.dialog(), undefined);
+  await refreshed.promise;
+  assert.deepEqual(requests, [[ui.window.location.href, 'text/html', 'no-store']]);
+  assert.deepEqual(parsed, ['text/html']);
+  assert.deepEqual(layout.children, [previous.sidebar]);
+  assert.equal(previous.panels[1].children[0], fresh.cards);
+  const linkedHtml = previous.panels[1].children[0].innerHTML;
+  assert.match(linkedHtml, /关联卡片\s*<span class="note-sidebar-count">1<\/span>/);
+  assert.match(linkedHtml, /class="linked-card-preview"[^>]*>[\s\S]*?工具变量/);
+  assert.match(linkedHtml, /class="relation-review" href="\/review\?note=reading%2Fpaper\.md">复习本篇 \(1\)<\/a>/);
+  assert.equal(previous.badge.textContent, '2');
+  assert.equal(previous.tabs[0].getAttribute('aria-selected'), 'true');
+  assert.equal(previous.panels[1].hidden, true);
+  assert.equal(previous.panels[0].scrollTop, 120);
+  assert.equal(ui.notifications[0].message, '已存到 cards/inbox.md');
+});
+
+test('无侧栏笔记建卡后补上跳转入口、侧栏和可操作的标签', async () => {
+  const { ui, fresh, layout, meta, jump } = await loadReadingSidebar(false);
+  await saveSelection(ui);
+  assert.equal(layout.classList.contains('is-single'), false);
+  assert.deepEqual(layout.children, [fresh.sidebar]);
+  assert.deepEqual(meta.children, [jump]);
+  ui.window.workstationNoteSidebar.init();
+  await fresh.tabs[1].dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(fresh.tabs[0].getAttribute('aria-selected'), 'true');
+  assert.equal(fresh.panels[0].hidden, false);
+  assert.equal(fresh.panels[1].hidden, true);
+  assert.equal(ui.document.activeElement, fresh.tabs[0]);
+  assert.equal(fresh.tabs[0].focusCalls, 1);
+});
+
+test('补上侧栏时保留已有的跳转入口', async () => {
+  const { ui, meta, fresh, layout } = await loadReadingSidebar(false);
+  const existingJump = createElement(ui.document, 'a');
+  meta.prepend(existingJump);
+  await saveSelection(ui);
+  assert.deepEqual(layout.children, [fresh.sidebar]);
+  assert.deepEqual(meta.children, [existingJump]);
+});
+
+test('阅读页刷新失败仍关闭已保存的卡片并显示成功提示', async () => {
+  const ui = await loadSelectionCard(async () => ({ path: 'cards/inbox.md' }));
+  ui.window.workstationNoteSidebar = { async refreshLinkedCards() { throw new Error('读取失败'); } };
+  await saveSelection(ui);
+  assert.equal(ui.dialog(), undefined);
+  assert.deepEqual(ui.notifications, [{ message: '已存到 cards/inbox.md', options: {} }]);
 });

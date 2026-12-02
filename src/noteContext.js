@@ -15,8 +15,8 @@ async function readContextCards(review) {
 function extractBacklinkContexts(bodyRaw, targetPath, resolver, { maxOccurrences = 12, ...readingOptions } = {}) {
   const text = stripMachineDirectives(bodyRaw).replace(/\r\n?/g, '\n');
   const math = [];
-  const links = parseWikilinks(text, { mathRanges: math });
-  const hits = links.filter(link => resolver(link.target) === targetPath);
+  const links = parseWikilinks(text, { mathRanges: math, resolve: resolver });
+  const hits = links.filter(link => link.resolved === targetPath);
   if (!hits.length || maxOccurrences <= 0) return [];
 
   const blocks = readingContextBlocks(text, resolver, readingOptions);
@@ -63,9 +63,8 @@ function cardNotePaths(card, resolver) {
   const paths = new Set();
   for (const field of [card.front, card.back]) {
     if (!field?.includes('[[')) continue;
-    for (const link of parseWikilinks(stripMachineDirectives(field))) {
-      const path = resolver(link.target);
-      if (path) paths.add(path);
+    for (const link of parseWikilinks(stripMachineDirectives(field), { resolve: resolver })) {
+      if (link.resolved) paths.add(link.resolved);
     }
   }
   return paths;

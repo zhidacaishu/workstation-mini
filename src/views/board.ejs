@@ -27,6 +27,7 @@
         <div class="board-items" data-board-items>
         <% column.items.forEach(item => {
           const deadline = ui.toDateString(item.data.deadline);
+          const invalidDeadline = !deadline && ui.invalidDateValue(item.data.deadline);
           const active = item.status !== 'done' && item.status !== 'abandoned';
           const overdue = active && deadline && deadline < today;
           const dataset = ui.fieldText(item.data.dataset);
@@ -46,7 +47,12 @@
               <p class="board-next" data-board-next<% if (item.status === 'done' && result) { %> hidden<% } %>><span>下一步</span><%= next %></p>
             <% } %>
 
-            <% if (deadline) { %><footer class="board-card-footer"><time datetime="<%= deadline %>" class="board-deadline<%= overdue ? ' is-overdue' : active && deadline === today ? ' is-today' : '' %>" data-board-deadline data-deadline-state="<%= deadline < today ? 'overdue' : deadline === today ? 'today' : '' %>" data-active-label="<%= deadline < today ? '逾期 ' : '截止 ' %><%= ui.shortDate(deadline, today) %>" data-inactive-label="截止 <%= ui.shortDate(deadline, today) %>"><%= overdue ? '逾期 ' : '截止 ' %><%= ui.shortDate(deadline, today) %></time></footer><% } %>
+            <% if (deadline || invalidDeadline) { %>
+              <footer class="board-card-footer">
+                <% if (deadline) { %><time datetime="<%= deadline %>" class="board-deadline<%= overdue ? ' is-overdue' : active && deadline === today ? ' is-today' : '' %>" data-board-deadline data-deadline-state="<%= deadline < today ? 'overdue' : deadline === today ? 'today' : '' %>" data-active-label="<%= deadline < today ? '逾期 ' : '截止 ' %><%= ui.shortDate(deadline, today) %>" data-inactive-label="截止 <%= ui.shortDate(deadline, today) %>"><%= overdue ? '逾期 ' : '截止 ' %><%= ui.shortDate(deadline, today) %></time>
+                <% } else { %><span class="board-deadline is-overdue" title="请使用有效日期（YYYY-MM-DD）">期限日期无效：<%= invalidDeadline %></span><% } %>
+              </footer>
+            <% } %>
 
             <% if (!readOnly) { %>
               <form class="statusform" action="/board/status" method="post">

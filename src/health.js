@@ -83,9 +83,13 @@ async function reviewReport(vaultDir) {
     }
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const deckFailures = [];
+  const unreadableDeckDirectories = [];
   let cards;
   try {
-    cards = await loadAllCards(vaultDir, { onError: failure => deckFailures.push(failure.path) });
+    cards = await loadAllCards(vaultDir, { onError: failure => {
+      deckFailures.push(failure.path);
+      if (failure.kind === 'directory') unreadableDeckDirectories.push(failure.path);
+    } });
   } catch {
     // 整个目录未能列完，无法确定哪些卡组或卡片缺失。
   }
@@ -97,7 +101,7 @@ async function reviewReport(vaultDir) {
       orphanedCards = new Set(events.filter(event => !cardIds.has(event.cardId)).map(event => event.cardId)).size;
     }
   }
-  return { files, records, malformedLines, duplicateEventIds, orphanedCards, deckFailures, deckScanFailed: !cards };
+  return { files, records, malformedLines, duplicateEventIds, orphanedCards, deckFailures, unreadableDeckDirectories, deckScanFailed: !cards };
 }
 
 async function createHealthReport({ config, db, indexer, sync, now = () => new Date() }) {

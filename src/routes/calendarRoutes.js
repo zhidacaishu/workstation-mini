@@ -173,7 +173,7 @@ function createCalendarRoutes({ config, db, indexer, now = () => new Date(), rev
           throw httpError(409, '这天的备注已在其他地方修改，请刷新后合并更改。');
         }
         if (!text.trim()) {
-          if (existing) await deleteNote(config.notesDir, notePath);
+          if (existing) await deleteNote(config.notesDir, notePath, { expectedHash: existing.hash });
           return '';
         }
         // 只替换正文，保留从普通笔记编辑器添加的 frontmatter。

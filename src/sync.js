@@ -4,7 +4,7 @@ const { isUtf8 } = require('node:buffer');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { compareText } = require('./lineDiff');
-const { randomUUID } = require('node:crypto');
+const { hash, randomUUID } = require('node:crypto');
 const { ensureSafeFilePath } = require('./vault/paths');
 const { replaceFile } = require('./vault/atomic');
 const { saveConflictCopy } = require('./vault/history');
@@ -101,13 +101,12 @@ const VAULT_GITIGNORE = renderGitignore(BASE_IGNORE_RULES);
 // 换行统一用 LF。Git for Windows 默认 core.autocrlf=true，检出时把文本转成 CRLF：
 // 卡组、待办、复习日志在两台设备上会是两种换行，diff 满屏 ^M，旧版本的解析器
 // 还会一张卡都认不出来。写进 .gitattributes 以后，不管各台机器怎么配，检出的都是 LF。
-const ATTRIBUTE_RULES = [
-  '*.md text eol=lf',
-  '*.jsonl text eol=lf',
-  '.gitignore text eol=lf',
-  '.gitattributes text eol=lf'
-];
-const VAULT_GITATTRIBUTES = `# 应用管理：文本统一用 LF 换行，Windows 和 macOS 检出的内容一致。\n${ATTRIBUTE_RULES.join('\n')}\n`;
+const ATTRIBUTE_PATTERNS = ['*.md', '*.jsonl', '.gitignore', '.gitattributes'];
+const ATTRIBUTE_HEADER = '# 应用管理：文本统一用 LF 换行，Windows 和 macOS 检出的内容一致。\n';
+function renderAttributeRules(patterns, newline = '\n') {
+  return patterns.map(pattern => `${pattern} text eol=lf${newline}`).join('');
+}
+const VAULT_GITATTRIBUTES = ATTRIBUTE_HEADER + renderAttributeRules(ATTRIBUTE_PATTERNS);
 
 const NETWORK_COMMANDS = new Set(['fetch', 'push', 'ls-remote']);
 // 中止前保全的单个文件大小上限：笔记和复习日志远小于这个数。
@@ -151,6 +150,8 @@ function createSync({
   let queue = Promise.resolve();
   let currentStatus = Object.freeze({
     phase: (enabled || reviewSyncEnabled) ? 'idle' : 'disabled',
+    fullSyncEnabled: Boolean(enabled),
+    reviewSyncEnabled: Boolean(reviewSyncEnabled),
     operation: '',
     recovery: null,
     lastResult: null
@@ -451,26 +452,50 @@ function createSync({
     return enqueue(() => ensureGitignoreOnce(options));
   }
 
+  async function missingAttributePatterns(existing, options) {
+    // !text 等显式重置在 check-attr 里也显示为 unspecified，要从原文识别。
+    const configured = new Set();
+    for (const line of existing.split(/\r?\n/)) {
+      const [pattern, ...attrs] = line.trim().split(/\s+/);
+      if (!pattern || pattern.startsWith('#')) continue;
+      if (attrs.some(attr => /^[!-]?(?:text|eol|binary)(?:=.*)?$/.test(attr))) {
+        configured.add(pattern.replace(/^"([^"]*)"$/, '$1'));
+      }
+    }
+    const candidates = ATTRIBUTE_PATTERNS.filter(pattern => !configured.has(pattern));
+    if (!candidates.length || !(await isRepo(options))) return candidates;
+
+    // Git 同时考虑更宽的通配符、属性宏和 .git/info/attributes 等其他来源。
+    const probes = new Map(candidates.map(pattern => [pattern.replace('*', 'probe'), pattern]));
+    const { stdout } = await git(['check-attr', '-z', 'text', 'eol', '--', ...probes.keys()], options);
+    const fields = stdout.split('\0'); // 每组依次为路径、属性名、属性值。
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      if (fields[i + 2] !== 'unspecified') configured.add(probes.get(fields[i]));
+    }
+    return candidates.filter(pattern => !configured.has(pattern));
+  }
+
   /** 和 .gitignore 一样：不存在就建，缺哪条补哪条，用户自己写的规则不动。 */
   async function ensureGitattributesOnce(options) {
     const denied = await beginMutation('gitattributes', options);
     if (denied) return denied;
     try {
       const attributesPath = await ensureSafeFilePath(vaultDir, '.gitattributes', { allowMissing: true });
-      let existing;
+      let existing = null;
       try {
         existing = await fs.readFile(attributesPath, 'utf8');
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
-        await writeVaultText('.gitattributes', VAULT_GITATTRIBUTES, 0o666);
+      }
+      const missing = await missingAttributePatterns(existing ?? '', options);
+      if (missing.length === 0) return finish({ ok: true, unchanged: true });
+      if (existing === null) {
+        await writeVaultText('.gitattributes', ATTRIBUTE_HEADER + renderAttributeRules(missing), 0o666);
         return finish({ ok: true, created: true });
       }
-      const present = new Set(existing.split(/\r?\n/).map(line => line.trim().replace(/\s+/g, ' ')));
-      const missing = ATTRIBUTE_RULES.filter(rule => !present.has(rule));
-      if (missing.length === 0) return finish({ ok: true, unchanged: true });
       const newline = existing.includes('\r\n') ? '\r\n' : '\n';
       const lead = existing && !existing.endsWith('\n') ? newline : '';
-      await writeVaultText('.gitattributes', `${existing}${lead}${missing.join(newline)}${newline}`, (await fs.lstat(attributesPath)).mode);
+      await writeVaultText('.gitattributes', existing + lead + renderAttributeRules(missing, newline), (await fs.lstat(attributesPath)).mode);
       return finish({ ok: true, appended: true });
     } catch (error) {
       logger.warn(`[sync] 更新 .gitattributes 失败：${error.message}`);
@@ -980,7 +1005,10 @@ function createSync({
     const skipped = pushed.skipped || (pushed.ok && !pushed.pushed && pulled.skipped);
     return finish({
       ok: pushed.ok !== false,
+      committed: Boolean(pushed.committed),
+      // 保留旧调用方读取的 skipped，同时明确本地提交成功后跳过的是推送。
       ...(skipped ? { skipped } : {}),
+      ...(skipped && pushed.committed && !pushed.pushed ? { pushSkipped: skipped } : {}),
       ...(pushed.ok === false ? { error: pushed.error || 'Git 提交或推送失败。' } : {}),
       pulled,
       pushed,
@@ -1240,6 +1268,7 @@ function createSync({
     const entries = await unmergedEntries(options);
     const files = [];
     for (const [file, stages] of entries) {
+      let worktreeHash = null;
       const item = {
         path: file,
         // 复习日志只追加：两边的记录都要，不用选。
@@ -1253,6 +1282,7 @@ function createSync({
         // 已经在编辑器里手工合并好（文件里没有冲突标记了）的，可以直接保留现在的内容。
         if (item.remote && item.local) {
           const current = await worktreeText(file, PRESERVE_MAX_BYTES);
+          if (current !== null) worktreeHash = hash('sha256', current);
           item.markerLine = current === null ? 0 : await conflictMarkerLine(file, current, options);
           item.current = current !== null && !item.markerLine;
           try {
@@ -1267,6 +1297,10 @@ function createSync({
           } catch { /* 差异只是帮人判断用的，读不出来不挡选择。 */ }
         }
       }
+      item.fingerprint = hash('sha256', JSON.stringify([
+        recovery.kind, stages[1] || '', stages[2] || '', stages[3] || '', stages.modes,
+        item.markerLine, item.current, worktreeHash
+      ]));
       files.push(item);
     }
     files.sort((left, right) => left.path.localeCompare(right.path));

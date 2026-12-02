@@ -64,8 +64,17 @@ const STAGE_PHASES = {
   source: ['idle', 'inspecting-source', 'cloning', 'copying', 'validating-git', 'validating-vault'],
   destination: ['preparing-staging'],
   index: ['building-index'],
-  activate: ['ready-to-activate', 'activating', 'completed', 'failed', 'residue']
+  activate: ['ready-to-activate', 'activating', 'completed', 'residue']
 };
+
+const FAILED_STAGE = {
+  staging: 'destination', destination: 'destination', index: 'index',
+  activate: 'activate', activation: 'activate'
+};
+const IN_PROGRESS_PHASES = new Set([
+  'inspecting-source', 'preparing-staging', 'cloning', 'copying', 'validating-git',
+  'validating-vault', 'building-index', 'activating', 'cancelling'
+]);
 
 function sourceKind() {
   return form.elements.sourceKind.value;
@@ -80,15 +89,47 @@ function setPending(value) {
 function renderStages(phase) {
   const items = [...document.querySelectorAll('#stages li')];
   const order = Object.keys(STAGE_PHASES);
-  let currentIndex = order.findIndex(stage => STAGE_PHASES[stage].includes(phase));
-  if (currentIndex < 0) currentIndex = 0;
+  const currentStage = phase === 'failed'
+    ? FAILED_STAGE[state.error?.stage]
+    : order.find(stage => STAGE_PHASES[stage].includes(phase));
+  const currentIndex = Math.max(0, order.indexOf(currentStage));
   for (const item of items) {
     const index = order.indexOf(item.dataset.stage);
     item.classList.toggle('is-active', index === currentIndex);
     item.classList.toggle('is-complete', index < currentIndex || phase === 'completed');
+    item.classList.toggle('is-error', index === currentIndex && phase === 'failed');
     if (index === currentIndex) item.setAttribute('aria-current', 'step');
     else item.removeAttribute('aria-current');
   }
+}
+
+function renderProgress(phase, description) {
+  const { current = 0, total = 0, unit = '', currentPath: path = '' } = state.progress || {};
+  const active = IN_PROGRESS_PHASES.has(phase);
+  const indeterminate = active && total <= 0;
+  let percent = 0;
+  let valueText = description;
+  let detail = phase === 'copying' || phase === 'building-index' ? path : '';
+
+  if (phase === 'ready-to-activate' || phase === 'completed') {
+    percent = 100;
+    valueText = phase === 'completed' ? '已完成' : '复制与索引已完成';
+  } else if (active && total > 0) {
+    percent = Math.min(100, Math.round(current / total * 100));
+    valueText = `${current} / ${total} ${unit === 'files' ? '个文件' : unit}`.trim();
+  } else if (indeterminate && current > 0) {
+    const copied = `已复制 ${current} 个文件`;
+    if (unit === 'files') valueText = copied;
+    if (phase === 'copying') detail = path ? `${copied} · ${path}` : copied;
+  }
+
+  progress.dataset.indeterminate = String(indeterminate);
+  if (indeterminate) progress.removeAttribute('aria-valuenow');
+  else progress.setAttribute('aria-valuenow', String(percent));
+  progress.setAttribute('aria-valuetext', valueText);
+  if (progressBar?.style) progressBar.style.transform = indeterminate ? '' : `scaleX(${percent / 100})`;
+  currentPath.textContent = detail;
+  currentPath.hidden = !detail;
 }
 
 function renderList(id, entries, total, formatter) {
@@ -179,7 +220,7 @@ function render(next = {}) {
   const nextMode = next.mode || 'restore';
   const nextPhase = next.phase || 'idle';
   const resetSelections = nextMode !== state.mode
-    || nextPhase === 'cancelled'
+    || (nextPhase === 'cancelled' && state.phase !== 'cancelled')
     || (nextPhase === 'idle' && ['completed', 'residue'].includes(state.phase));
   if (resetSelections) {
     localSourceSelected = false;
@@ -202,7 +243,7 @@ function render(next = {}) {
   // 欢迎页上出错时，下面的红框已经写了原因，这里不再重复一遍。
   statusMessage.textContent = welcome
     ? (state.error ? '' : state.reason || '')
-    : state.error?.message || state.reason || copy[2];
+    : state.reason || copy[2];
   renderStages(phase);
 
   const setup = ['idle', 'cancelled', 'failed'].includes(phase) && !state.residue;
@@ -214,18 +255,7 @@ function render(next = {}) {
   destinationPanel.hidden = !setup || welcome;
   statusPanel.hidden = setup && !state.error && !state.reason;
 
-  const unit = state.progress?.unit || '';
-  const current = Number(state.progress?.current || 0);
-  const total = Number(state.progress?.total || 0);
-  const percent = total > 0 ? Math.min(100, Math.round(current / total * 100)) : 0;
-  progress.setAttribute('aria-valuenow', String(percent));
-  progress.setAttribute('aria-valuetext', total > 0 ? `${current} / ${total} ${unit}` : copy[2]);
-  if (progressBar?.style) {
-    progressBar.style.width = '100%';
-    progressBar.style.transform = `scaleX(${percent / 100})`;
-  }
-  currentPath.textContent = state.progress?.currentPath || '';
-  currentPath.hidden = !currentPath.textContent;
+  renderProgress(phase, copy[2]);
 
   outcome.hidden = !state.outcome;
   outcome.textContent = state.outcome === 'complete' ? '完整恢复' : state.outcome === 'partial' ? '部分恢复' : '';

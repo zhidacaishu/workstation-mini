@@ -135,6 +135,33 @@ test('设置文件损坏后选「重新选择资料库」会让启动流程走�
   assert.match(main, /chooseExplicitly: chooseVaultExplicitly/);
 });
 
+test('两份设置都损坏时，即使约定目录存在也要进入首次启动选择', async t => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { createConfigStore } = require('../electron/config-store');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-reset-vault-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const conventional = path.join(root, 'workstation-vault');
+  fs.mkdirSync(conventional);
+  const store = createConfigStore({ userDataPath: root });
+  fs.mkdirSync(store.directory);
+  fs.writeFileSync(store.filePath, '{broken');
+  fs.writeFileSync(store.backupPath, '{broken too');
+
+  const settings = store.load();
+  const loadIssue = store.lastLoadIssue();
+  assert.equal(loadIssue.kind, 'reset');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+  assert.match(main, /const loadIssue = configStore\.lastLoadIssue\?\.\(\);\s*chooseVaultExplicitly = loadIssue\?\.kind === 'reset';\s*if \(loadIssue && !isTestRun\)/);
+  assert.deepEqual(await resolveVaultDir({
+    savedVaultDir: settings.vaultDir,
+    conventionalVaultDir: conventional,
+    pathExists: fs.existsSync,
+    chooseExplicitly: loadIssue.kind === 'reset'
+  }), { firstRun: true });
+});
+
 // ---------- 设置里换资料库 ----------
 
 test('设置里手打的资料库路径不存在或不是资料库时拒绝，不会悄悄建一个空库', async () => {

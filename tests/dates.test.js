@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { toDateString, shortDate, dueRelative, invalidDateValue } = require('../src/viewHelpers');
 
 const {
   parseDate,
@@ -34,6 +35,20 @@ test('isValidDateString 挡掉格式对但不存在的日期', () => {
   assert.equal(isValidDateString('2026-8-10'), false, '必须补零');
   assert.equal(isValidDateString(''), false);
   assert.equal(isValidDateString(null), false);
+});
+
+test('项目期限只格式化真实日期，保留填错的原值供界面提示', () => {
+  assert.equal(toDateString('2026-02-31'), '');
+  assert.equal(shortDate('2026-02-31', '2026-03-01'), '');
+  assert.equal(dueRelative('2026-02-31', '2026-03-01'), '');
+  assert.equal(invalidDateValue('  2026-02-31  '), '2026-02-31');
+  assert.equal(toDateString(new Date(NaN)), '');
+  assert.equal(invalidDateValue(new Date(NaN)), 'Invalid Date');
+  for (const value of [new Date('2024-02-29T00:00:00Z'), '2024-02-29T00:00:00Z']) {
+    assert.equal(toDateString(value), '2024-02-29');
+    assert.equal(invalidDateValue(value), '');
+  }
+  for (const value of [null, undefined, '   ']) assert.equal(invalidDateValue(value), '');
 });
 
 test('isValidMonthString 只认 YYYY-MM 且月份在 1..12', () => {

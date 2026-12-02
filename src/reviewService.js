@@ -15,23 +15,30 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
 
   // 卡片文件的解析结果缓存。个人卡库就几千张，全量解析是毫秒级，
   // 但每次请求都重读磁盘没必要 —— 用目录里最新的 mtime 做失效判断。
-  let cache = { signature: '', cards: [] };
-  let failures = [];
+  let cache = { signature: '', cards: [], failures: [] };
 
   async function cardsSignature() {
     const parts = [];
-    for (const file of await listCardFiles(vaultDir)) {
-      const stat = await fsp.lstat(path.join(vaultDir, ...file.split('/')));
-      parts.push(`${file}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`);
+    const files = await listCardFiles(vaultDir, {
+      onUnreadable: (dir, error) => parts.push(['directory', dir, error.code])
+    });
+    for (const file of files) {
+      try {
+        const stat = await fsp.lstat(path.join(vaultDir, ...file.split('/')));
+        parts.push([file, stat.mtimeMs, stat.ctimeMs, stat.size, stat.ino]);
+      } catch (error) {
+        parts.push(['file', file, error.code]);
+      }
     }
     return JSON.stringify(parts);
   }
 
   async function allCards() {
     const signature = await cardsSignature();
-    if (signature !== cache.signature || failures.length) {
-      failures = [];
-      cache = { signature, cards: await loadAllCards(vaultDir, { onError: failure => failures.push(failure) }) };
+    if (signature !== cache.signature || cache.failures.length) {
+      const failures = [];
+      const cards = await loadAllCards(vaultDir, { onError: failure => failures.push(failure) });
+      cache = { signature, cards, failures };
     }
     return cache.cards;
   }
@@ -139,7 +146,7 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
     const fresh = decks.reduce((sum, deck) => sum + deck.fresh, 0);
     return {
       decks,
-      failures,
+      failures: cache.failures,
       // 一趟计数，不两两比较：卡多了以后双重循环要好几百毫秒。
       ambiguousHistory: new Set(all.map(card => card.legacyId)).size !== all.length,
       total: all.length,
@@ -152,9 +159,15 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
   async function answer(cardId, rating, elapsedMs, eventId = '') {
     return store.record(cardId, rating, elapsedMs, eventId, {
       validate: async () => {
-        if (!(await allCards()).some(card => card.id === cardId)) {
+        const card = (await allCards()).find(item => item.id === cardId);
+        if (!card) {
           const error = new Error('卡片不存在或已被删除。');
           error.status = 404;
+          throw error;
+        }
+        if (card.suspended) {
+          const error = new Error('这张卡片已暂停复习，请刷新队列。');
+          error.status = 409;
           throw error;
         }
       }

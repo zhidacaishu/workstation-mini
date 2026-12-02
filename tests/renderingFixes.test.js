@@ -102,6 +102,33 @@ test('表格里 Obsidian 写法的 [[目标\\|别名]] 指向目标本身', () =
   assert.match(replaceWikilinks('[[a#小节\\|别名]]', resolve), /^\[别名\]\(\/note\/a\.md#/);
 });
 
+test('井号文件名的双链在阅读页、反向索引与补全中指向同一篇笔记', async () => {
+  const ctx = await setup();
+  try {
+    const target = 'inbox/C# 基础.md';
+    await fs.writeFile(path.join(ctx.notesDir, target), '## 小节\n');
+    await fs.writeFile(path.join(ctx.notesDir, 'source.md'), '见 [[inbox/C\\# 基础#小节]]。');
+    await ctx.indexer.scan();
+    const href = '/note/inbox/C%23%20%E5%9F%BA%E7%A1%80.md';
+    const source = (await request(ctx.app).get('/note/source.md').expect(200)).text;
+    assert.ok(source.includes('href="' + href + '#H-%E5%B0%8F%E8%8A%82"'));
+    const backlinks = (await request(ctx.app).get(href).expect(200)).text;
+    assert.match(backlinks, /class="backlink-source-title" href="\/note\/source\.md"/);
+    assert.match(backlinks, /<mark class="backlink-hit">C# 基础 › 小节<\/mark>/);
+    const suggest = async q => (await request(ctx.app).get('/api/link-suggest').query({ q }).expect(200)).body.results;
+    assert.equal((await suggest('C#'))[0].target, 'C\\# 基础');
+    await fs.writeFile(path.join(ctx.notesDir, 'C# 基础.md'), '同名笔记');
+    await ctx.indexer.scan();
+    assert.equal((await suggest('C\\#')).find(row => row.path === target).target, 'inbox/C\\# 基础');
+
+    const resolve = name => name === 'inbox/C# 基础' ? target : '';
+    for (const link of ['[[inbox/C\\# 基础]]', '[[inbox/C# 基础]]']) {
+      const html = renderMarkdown(link, resolve);
+      assert.match(html, /href="\/note\/inbox\/C%23%20%E5%9F%BA%E7%A1%80\.md"[^>]*>inbox\/C# 基础<\/a>/);
+    }
+  } finally { await ctx.cleanup(); }
+});
+
 // ---------- 附件超限 ----------
 
 test('粘贴的图片超过 15 MB 时提示图片太大，不提示拆分笔记', async () => {

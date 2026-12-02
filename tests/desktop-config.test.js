@@ -221,12 +221,54 @@ test('索引库放在应用数据目录，每个资料库一份，资料库里�
     for (const file of [current, stale, stale + '-wal', recent]) fsSync.writeFileSync(file, 'x');
     const old = new Date(Date.now() - 200 * 86_400_000);
     fsSync.utimesSync(stale, old, old);
+    fsSync.utimesSync(stale + '-wal', old, old);
     fsSync.utimesSync(current, old, old);
     pruneStaleIndexes(dir, current);
     assert.deepEqual(fsSync.readdirSync(dir).sort(), [path.basename(current), path.basename(recent)].sort());
   } finally {
     fsSync.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('旧索引和缓存索引都按最近活动的 SQLite 文件决定是否清理', async t => {
+  const { indexDatabasePath, pruneStaleIndexes, removeLegacyVaultIndex } = require('../electron/runtime-config');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-index-companions-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const legacy = path.join(dir, 'workstation.db');
+  const cached = indexDatabasePath(dir, '/inactive');
+  const currentIndex = indexDatabasePath(dir, '/current');
+  const bases = [legacy, cached];
+  const companions = ['-wal', '-shm', '-journal'];
+  const files = bases.flatMap(base => ['', ...companions].map(suffix => base + suffix));
+  const now = new Date();
+  const old = new Date(now.getTime() - 100 * 86_400_000);
+  for (const file of files) {
+    await fs.writeFile(file, 'x');
+    await fs.utimes(file, old, old);
+  }
+  const cleanIndexes = () => {
+    removeLegacyVaultIndex(dir, now.getTime());
+    pruneStaleIndexes(dir, currentIndex, now.getTime());
+  };
+  const expected = files.map(file => path.basename(file)).sort();
+  for (const suffix of companions) {
+    for (const base of bases) await fs.utimes(base + suffix, now, now);
+    cleanIndexes();
+    assert.deepEqual((await fs.readdir(dir)).sort(), expected, suffix + ' 最近写入时保留整组文件');
+    for (const base of bases) await fs.utimes(base + suffix, old, old);
+  }
+
+  const lstatSync = fsSync.lstatSync;
+  const stat = t.mock.method(fsSync, 'lstatSync', (file, options) => {
+    if (file.endsWith('-wal')) throw Object.assign(new Error('文件被占用'), { code: 'EBUSY' });
+    return lstatSync(file, options);
+  });
+  cleanIndexes();
+  assert.deepEqual((await fs.readdir(dir)).sort(), expected, '无法读取修改时间时保留整组文件');
+  stat.mock.restore();
+
+  cleanIndexes();
+  assert.deepEqual(await fs.readdir(dir), [], '所有文件都已过期时才删除整组文件');
 });
 
 test('设置文件损坏：坏文件改名留存，用备份并报告；坏文件不会覆盖好备份；两份都坏按首次启动处理', async () => {

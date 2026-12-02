@@ -1,5 +1,5 @@
 const test = require('node:test');
-const { waitForApi } = require('./desktop-test-utils');
+const { desktopLaunchOptions, waitForApi } = require('./desktop-test-utils');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -47,11 +47,7 @@ test('复习说明在宽窗使用整行，未保存编辑使用应用主题确�
     await fs.mkdir(path.join(userData, 'workstation-data'), { recursive: true });
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({ schemaVersion: 5, vaultDir: vault, theme: 'dark', syncEnabled: false, device: 'dialog-test' }));
     await fs.writeFile(path.join(userData, 'workstation-data', 'guide.json'), JSON.stringify({ version: 2, status: 'completed', step: 6 }));
-    const env = { ...process.env, WORKSTATION_TEST_LEAVE_ANSWER: 'prompt' };
-    delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData, { env: { WORKSTATION_TEST_LEAVE_ANSWER: 'prompt' } }));
     const page = await app.firstWindow();
     page.setDefaultTimeout(8000);
     await page.waitForSelector('.workspace-sidebar');
@@ -132,10 +128,7 @@ test('笔记阅读宽度随窗口增长，保持边距与右侧操作对齐', { 
     await fs.writeFile(path.join(vault, 'notes', 'source.md'), '# 来源\n\n[[linked]]\n');
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({ schemaVersion: 1, vaultDir: vault, device: 'fluid-reading', syncEnabled: false }));
     await fs.writeFile(path.join(userData, 'workstation-data', 'guide.json'), JSON.stringify({ version: 2, status: 'completed', step: 6 }));
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData));
     page = await app.firstWindow();
     await page.waitForSelector('.workspace-sidebar');
     await waitForApi(page, '/api/index-status', status => status.phase === 'ready');
@@ -223,10 +216,7 @@ test('长项目字段及复习代码在桌面窗口内换行或内部滚动', { 
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({
       schemaVersion: 1, vaultDir: vault, device: 'layout-smoke', syncEnabled: false
     }));
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData));
     page = await app.firstWindow();
     page.on('pageerror', error => errors.push(error.message));
     await page.waitForSelector('.workspace-sidebar');
@@ -403,10 +393,7 @@ test('正文目录切换、键盘导航、章节跳转与滚动高亮在真实�
     await fs.writeFile(path.join(vault, 'notes', 'source.md'), '# 关联研究\n\n[[outline]]\n');
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({ schemaVersion: 1, vaultDir: vault, device: 'outline-ui', syncEnabled: false }));
     await fs.writeFile(path.join(userData, 'workstation-data', 'guide.json'), JSON.stringify({ version: 2, status: 'completed', step: 6 }));
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData));
     page = await app.firstWindow();
     await page.waitForSelector('.workspace-sidebar');
     await waitForApi(page, '/api/index-status', status => status.phase === 'ready');
@@ -546,10 +533,7 @@ test('密集月历的末周事项可滚动及键盘到达，星期列保持对�
     await fs.writeFile(path.join(vault, 'notes', 'tasks.md'), body.join('\n'));
     await fs.writeFile(path.join(userData, 'workstation-data', 'settings.json'), JSON.stringify({ schemaVersion: 1, vaultDir: vault, device: 'dense-calendar', syncEnabled: false }));
     await fs.writeFile(path.join(userData, 'workstation-data', 'guide.json'), JSON.stringify({ version: 2, status: 'completed', step: 6 }));
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    app = await electron.launch(process.env.WORKSTATION_EXECUTABLE
-      ? { executablePath: process.env.WORKSTATION_EXECUTABLE, args: ['--workstation-smoke-test', '--workstation-user-data=' + userData], env }
-      : { args: [path.resolve(__dirname, '..'), '--workstation-user-data=' + userData], env });
+    app = await electron.launch(desktopLaunchOptions(userData));
     page = await app.firstWindow();
     await page.waitForSelector('.workspace-sidebar');
     await waitForApi(page, '/api/index-status', status => status.phase === 'ready');

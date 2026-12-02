@@ -84,6 +84,16 @@ const RESULTS = [
   { target: '排序算法', title: '排序算法', path: 'inbox/排序算法.md' }
 ];
 
+test('补全可以继续输入转义的井号，并原样插入可解析的目标', async () => {
+  const c = setup([{ target: 'C\\# 基础', title: 'C# 基础', path: 'inbox/C# 基础.md' }]);
+  await c.type('见 [[C\\#');
+  assert.equal(c.popup()?.hidden, false);
+  assert.equal(c.key('Enter').defaultPrevented, true);
+  assert.equal(c.area.value, '见 [[C\\# 基础]]');
+  await c.type('，另见 [[C#');
+  assert.equal(c.popup().hidden, true);
+});
+
 test('滚动时补全框跟随输入行，光标离开可见范围后回车照常换行', async () => {
   const c = setup(RESULTS);
   let top = 240;

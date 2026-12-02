@@ -144,6 +144,57 @@ test('研究项目标题中的替换符按字面写入，其他字段与正文�
   }
 });
 
+test('折叠和字面块标题显示为一行，改名和清空时保留相邻字段、空行与原换行符', async () => {
+  const { api } = await loadNewNote();
+  for (const newline of ['\n', '\r\n']) {
+    const prefix = ['---', 'meta:', '  title: 内层标题', ''].join(newline);
+    const suffix = ['', '  ', 'tags: [实验]', 'status: planned', '---', '# 正文', ''].join(newline);
+    for (const style of ['>', '>-', '>+', '>2', '>+2', '2>', '|', '|-', '|+', '|2-']) {
+      const input = prefix + ['title: ' + style + ' # 标题格式', '  第一行', '', '  # 第二行', ''].join(newline) + suffix;
+      assert.equal(api.readTitle(input), '第一行 # 第二行', style);
+      const renamed = api.writeTitle(input, '新标题 "$&"');
+      assert.equal(renamed, prefix + 'title: "新标题 \\"$&\\""' + newline + suffix);
+      assert.equal(parseFrontmatter(renamed).data.title, '新标题 "$&"');
+      const cleared = api.writeTitle(input, '');
+      assert.equal(cleared, prefix + suffix);
+      assert.deepEqual(parseFrontmatter(cleared).data, { meta: { title: '内层标题' }, tags: ['实验'], status: 'planned' });
+    }
+  }
+  const suffix = '\n # 这是字段间的注释\nstatus: planned\n---\n正文';
+  const input = '---\ntitle: >2\n    一段\n  # 标题内容\n' + suffix;
+  assert.equal(api.readTitle(input), '一段 # 标题内容');
+  assert.equal(api.writeTitle(input, ''), '---\n' + suffix);
+});
+
+test('粘贴缩进续行的普通或引号标题后，标题框、路径与整段替换同步', async () => {
+  const ui = await loadNewNote();
+  for (const [field, expected] of [
+    ['title:\n  普通标题\n  第二行 # 注释', '普通标题 第二行'],
+    ['title: 开头\n  后半句', '开头 后半句'],
+    ['title:\n  "引号中的\n  # 字符" # 注释', '引号中的 # 字符'],
+    ["title: 'It''s\n  folded'", "It's folded"],
+    ['title: "YAML\\x20转义\n  \\U0001F4DD"', 'YAML 转义 📝'],
+    ['title: "连\\\n  续"', '连续']
+  ]) {
+    const input = '---\n' + field + '\ntags: [实验]\nstatus: planned\n---\n正文';
+    ui.body.value = input;
+    ui.body.fire('input');
+    assert.equal(ui.title.value, expected);
+    assert.equal(ui.pathInput.value, 'inbox/' + ui.api.fileNameFrom(expected) + '.md');
+    ui.title.value = '新标题';
+    ui.title.fire('input');
+    assert.equal(ui.body.value, '---\ntitle: "新标题"\ntags: [实验]\nstatus: planned\n---\n正文');
+    assert.equal(ui.api.writeTitle(input, ''), '---\ntags: [实验]\nstatus: planned\n---\n正文');
+  }
+});
+
+test('清空最后一个多行标题后仍可在空属性区重新填写', async () => {
+  const { api } = await loadNewNote();
+  const cleared = api.writeTitle('---\r\ntitle: |-\r\n  标题\r\n---\r\n正文', '');
+  assert.equal(cleared, '---\r\n---\r\n正文');
+  assert.equal(api.writeTitle(cleared, '重填'), '---\r\ntitle: "重填"\r\n---\r\n正文');
+});
+
 test('带扩展名的 Windows 保留名称也会生成可保存的路径', async () => {
   const ui = await loadNewNote();
   for (const [title, expected] of [

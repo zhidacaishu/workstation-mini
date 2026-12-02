@@ -52,6 +52,7 @@ jobs:
           $executables = @(Get-ChildItem -Path 'dist/win-unpacked' -Filter '*.exe' -File)
           if ($executables.Count -ne 1) { throw 'Expected one packaged executable' }
           "WORKSTATION_EXECUTABLE=$($executables[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "WORKSTATION_EXPECT_PACKAGED=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - run: npm run test:desktop
       - uses: actions/upload-artifact@v4
         with:
@@ -75,7 +76,14 @@ jobs:
       - run: npm run test:desktop
       - run: npm run desktop:build:mac
       - name: Verify package and locate executable
-        run: echo "WORKSTATION_EXECUTABLE=$(npm run --silent verify-mac-package)" >> "$GITHUB_ENV"
+        run: |
+          exec_path="$(npm run --silent verify-mac-package)"
+          if [ -z "$exec_path" ] || [ ! -x "$exec_path" ]; then
+            echo "verify-mac-package did not return an executable path: $exec_path" >&2
+            exit 1
+          fi
+          printf 'WORKSTATION_EXECUTABLE=%s\n' "$exec_path" >> "$GITHUB_ENV"
+          printf 'WORKSTATION_EXPECT_PACKAGED=1\n' >> "$GITHUB_ENV"
       - run: npm run test:desktop
       - uses: actions/upload-artifact@v4
         with:

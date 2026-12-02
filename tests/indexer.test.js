@@ -544,14 +544,52 @@ test('FTS5 与 LIKE 的分工体现在 via 字段上', async () => {
     await writeNote(ctx.vaultDir, 'b.md', { body: '覆盖率 100 次尝试' });
     await ctx.indexer.scan();
 
-    // 「100%」分词后是 token「100」，两篇都含它 —— 这是全文检索的正常召回，
-    // 不是 bug。via 字段让调用方能区分是 token 命中还是子串命中。
-    const results = ctx.search.search('100%').results;
-    assert.equal(results.length, 2);
-    assert.ok(results.every(r => r.via === 'fts'));
+    const { results, usedFallback } = ctx.search.search('100%');
+    assert.deepEqual(results.map(r => [r.path, r.via]), [['a.md', 'like'], ['b.md', 'fts']]);
+    assert.equal(usedFallback, true);
+    assert.equal(ctx.search.search('100#').usedFallback, false, '原文没有命中时只返回分词结果');
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('C 的分词结果超过上限时，笔记搜索和命令面板仍首选唯一的 C++ 原文', async t => {
+  const ctx = await setup();
+  t.after(ctx.cleanup);
+  for (let i = 0; i < 52; i++) {
+    await fs.writeFile(path.join(ctx.vaultDir, `c-${i}.md`), '# C\nC C C');
+  }
+  await fs.writeFile(path.join(ctx.vaultDir, 'language.md'), '# 语言笔记\n这里记录 C++ 的语法细节。');
+  await ctx.indexer.scan();
+
+  for (const limit of [50, 20]) {
+    const { results, usedFallback } = ctx.search.search('C++', { limit });
+    assert.equal(results.length, limit);
+    assert.equal(new Set(results.map(r => r.path)).size, limit);
+    assert.equal(results[0].path, 'language.md');
+    assert.equal(results[0].via, 'like');
+    assert.ok(results.slice(1).every(r => r.via === 'fts'));
+    assert.equal(usedFallback, true);
+  }
+});
+
+test('带符号的查询把标题原文排在正文前，普通多词查询仍按全文相关度排序', async t => {
+  const ctx = await setup();
+  t.after(ctx.cleanup);
+  const queries = ['C#', '.gitignore', 'v0.6.4', '@2026', 'a/b', 'a_b', 'a\u200bb'];
+  await writeNote(ctx.vaultDir, 'a.md', { body: queries.join(' ') });
+  await writeNote(ctx.vaultDir, 'z.md', { data: { title: queries.join(' ') }, body: '正文' });
+  await writeNote(ctx.vaultDir, 'words.md', { body: '系统 search' });
+  await ctx.indexer.scan();
+
+  for (const query of queries) {
+    const rows = ctx.search.search(query).results;
+    assert.deepEqual(rows.map(r => r.path), ['z.md', 'a.md'], query);
+    assert.ok(rows.every(r => r.via === 'like'), query);
+  }
+  const { results, usedFallback } = ctx.search.search('系统 search');
+  assert.deepEqual(results.map(r => [r.path, r.via]), [['words.md', 'fts']]);
+  assert.equal(usedFallback, false);
 });
 
 test('空查询返回空结果而不是全部笔记', async () => {

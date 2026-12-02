@@ -32,6 +32,21 @@ async function setup(t, { readOnly = false } = {}) {
 const read = (vaultDir, file) => fs.readFile(path.join(vaultDir, 'cards', file), 'utf8');
 const queueOf = async app => JSON.parse(decodeURIComponent((await request(app).get('/review').expect(200)).text.match(/data-queue="([^"]+)"/)[1]));
 
+test('含井号的来源笔记能打开卡背链接并按笔记复习', async t => {
+  const { app, vaultDir } = await setup(t);
+  const source = 'inbox/C# 基础.md';
+  await request(app).post('/save').set('Accept', 'application/json').send({ path: source, body: '# C# 基础' }).expect(200);
+  await request(app).post('/cards/add').send({ source, front: '示例题', back: '示例答案' }).expect(200);
+  assert.ok((await read(vaultDir, 'inbox.md')).includes('来自 [[inbox/C\\# 基础]]'));
+  const { cards, allLinkedCount } = (await request(app).get('/review').query({ note: source })
+    .set('Accept', 'application/json').expect(200)).body;
+  assert.equal(allLinkedCount, 1);
+  assert.deepEqual(cards.map(card => card.id), ['inbox/示例题']);
+  const href = '/note/inbox/C%23%20%E5%9F%BA%E7%A1%80.md';
+  assert.match(cards[0].back, /来自 <a href="\/note\/inbox\/C%23%20%E5%9F%BA%E7%A1%80\.md"[^>]*>C# 基础<\/a>/);
+  assert.match((await request(app).get(href).expect(200)).text, /复习本篇 \(1\)/);
+});
+
 test('编辑正面后复习记录接得上：卡片 id 固定在元数据行里', async t => {
   const { app, vaultDir } = await setup(t);
   await appendCard(vaultDir, { deckFile: 'ml', front: '注意力复杂度', back: 'O(n^2)' });
@@ -124,6 +139,7 @@ test('卡片列表的预览把公式排出来，文字照常转义', () => {
   assert.match(html, /<span class="mbin">−<\/span>/, '公式里的减号不被当成列表符号去掉');
   assert.match(html, /<\/span> 与 &lt;b&gt; &amp; 别名$/);
   assert.equal(cardPreview('只有 $ 一个美元符号'), '只有 $ 一个美元符号');
+  assert.equal(cardPreview('来自 [[inbox/C\\# 基础#小节]]'), '来自 C# 基础');
   assert.equal(cardPreview(''), '');
 });
 

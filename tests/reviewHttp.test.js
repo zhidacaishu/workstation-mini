@@ -18,7 +18,7 @@ const FIXED_NOW = new Date(2026, 2, 17, 14, 30);
 const queueIn = html => JSON.parse(decodeURIComponent(html.match(/data-queue="([^"]*)"/)[1]));
 const freshIn = html => queueIn(html).filter(card => card.state === 0).length;
 
-async function setup({ readOnly = false, cards = {} } = {}) {
+async function setup({ readOnly = false, cards = {}, now = () => FIXED_NOW } = {}) {
   const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-rev-http-'));
   const notesDir = path.join(vaultDir, 'notes');
   await fs.mkdir(notesDir, { recursive: true });
@@ -39,7 +39,7 @@ async function setup({ readOnly = false, cards = {} } = {}) {
   const db = openDatabase(':memory:');
   const indexer = createIndexer({ db, vaultDir: notesDir });
   const search = createSearch(db);
-  const app = createApp(config, { db, indexer, search, now: () => FIXED_NOW });
+  const app = createApp(config, { db, indexer, search, now });
 
   return {
     app, db, indexer, config, vaultDir, notesDir,
@@ -80,6 +80,36 @@ test('没有卡片时卡组页给出格式说明', async () => {
     assert.match(response.text, /data-card-create=""/);
     assert.match(response.text, /deck: 英语生词/, '应展示卡片文件格式');
   } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('卡组子目录不可读时各页面仍可查看和复习其它卡组', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0
+}, async () => {
+  const ctx = await setup({ cards: { 'inbox.md': '## 可复习的问题\n答案\n' } });
+  const archived = path.join(ctx.vaultDir, 'cards', 'archived');
+  await fs.mkdir(archived);
+  try {
+    await request(ctx.app).get('/decks').expect(200);
+    await fs.chmod(archived, 0o000);
+    await request(ctx.app).get('/').expect(200);
+    await request(ctx.app).get('/guide').expect(200);
+    assert.match((await request(ctx.app).get('/cards').expect(200)).text, /可复习的问题/);
+    const decks = (await request(ctx.app).get('/decks').expect(200)).text;
+    assert.match(decks, /部分卡组或目录无法读取/);
+    assert.match(decks, /cards\/archived<\/code>：目录无法读取（权限不足）/);
+    const review = await request(ctx.app).get('/review').expect(200);
+    assert.deepEqual(queueIn(review.text).map(card => card.id), ['inbox/可复习的问题']);
+    const choices = await request(ctx.app).get('/api/card-decks').expect(200);
+    assert.deepEqual(choices.body, [{ file: 'inbox', deck: 'inbox' }]);
+    const health = (await request(ctx.app).get('/health').expect(200)).text;
+    assert.match(health, /cards\/archived<\/code><span>目录无法读取，请检查权限/);
+    assert.doesNotMatch(health, /查看卡组历史/);
+    await fs.chmod(archived, 0o700);
+    assert.doesNotMatch((await request(ctx.app).get('/decks').expect(200)).text, /cards\/archived/);
+  } finally {
+    await fs.chmod(archived, 0o700);
     await ctx.cleanup();
   }
 });
@@ -135,11 +165,12 @@ test('答一次题就往事件日志追加一行', async () => {
   }
 });
 
-test('评分响应丢失后的同 ID 重试不重复追加，冲突载荷返回 409', async () => {
+test('评分响应丢失后，即使卡片已暂停，同 ID 重试仍幂等且冲突载荷返回 409', async () => {
   const ctx = await setup({ cards: { 'english.md': ENGLISH_DECK } });
   const payload = { eventId: 'stable-http-event', cardId: 'english/heterogeneity', rating: 3, elapsedMs: 4200 };
   try {
     const first = await request(ctx.app).post('/review/answer').send(payload).expect(200);
+    await request(ctx.app).post('/cards/suspend').send({ id: payload.cardId, suspended: true }).expect(302);
     const retried = await request(ctx.app).post('/review/answer').send(payload).expect(200);
     assert.equal(first.body.duplicate, false);
     assert.equal(retried.body.duplicate, true);
@@ -152,6 +183,32 @@ test('评分响应丢失后的同 ID 重试不重复追加，冲突载荷返回 
   }
 });
 
+test('连续两次选「忘了」，评分返回的间隔与恢复同一轮一致', async t => {
+  let current = new Date(FIXED_NOW.getTime() - 30 * 86400000);
+  const ctx = await setup({ cards: { 'one.md': '## 题目\n答案\n' }, now: () => current });
+  t.after(() => ctx.cleanup());
+  const cardId = 'one/题目';
+  const answer = (eventId, rating) => request(ctx.app).post('/review/answer').send({ eventId, cardId, rating }).expect(200);
+  await answer('easy', 4);
+  current = FIXED_NOW;
+  const [initial] = queueIn((await request(ctx.app).get('/review').expect(200)).text);
+  let previous = initial;
+  for (const eventId of ['again-1', 'again-2']) {
+    const { body } = await answer(eventId, 1);
+    const restored = await request(ctx.app).post('/api/review-round').send({ ids: [cardId] }).expect(200);
+    const [card] = restored.body.cards;
+    assert.deepEqual(body.intervals, card.intervals);
+    assert.deepEqual(body.relearnIntervals, card.relearnIntervals);
+    assert.deepEqual(body.intervals, previous.relearnIntervals);
+    previous = body;
+  }
+  assert.notDeepEqual(previous.intervals, initial.relearnIntervals, '第二次重学的间隔应反映两次「忘了」');
+  current = new Date(FIXED_NOW.getTime() + 86400000);
+  const retried = await answer('again-2', 1);
+  assert.equal(retried.body.duplicate, true);
+  assert.deepEqual(retried.body.intervals, previous.intervals, '重试沿用落盘时间');
+});
+
 test('不存在的卡片不能写入复习日志', async () => {
   const ctx = await setup({ cards: { 'english.md': ENGLISH_DECK } });
   try {
@@ -162,6 +219,21 @@ test('不存在的卡片不能写入复习日志', async () => {
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('旧复习页提交已暂停卡片的评分返回 409，日志和复习次数不变', async t => {
+  const ctx = await setup({ cards: { 'inbox.md': '## 问题\n答案\n' } });
+  t.after(() => ctx.cleanup());
+  const queue = async () => queueIn((await request(ctx.app).get('/review').expect(200)).text);
+  const [card] = await queue();
+  const suspend = suspended => request(ctx.app).post('/cards/suspend').send({ id: card.id, suspended }).expect(302);
+  await suspend(true);
+  const response = await request(ctx.app).post('/review/answer')
+    .send({ cardId: card.id, eventId: 'stale', rating: 3 }).expect(409);
+  assert.match(response.text, /这张卡片已暂停复习，请刷新队列。/);
+  assert.deepEqual(ctx.reviewLines(), []);
+  await suspend(false);
+  assert.equal((await queue())[0].reviewCount, 0);
 });
 
 test('答过的卡不再出现在当天队列里', async () => {

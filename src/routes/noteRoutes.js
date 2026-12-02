@@ -237,17 +237,12 @@ function createNoteRoutes({ config, db, indexer, search, review, now = () => new
 
       const expectedHash = String(req.body.expectedHash || '').trim();
       await enqueueNote(config.notesDir, notePath, async () => {
-        let note;
         try {
-          note = await readNote(config.notesDir, notePath, { tolerateInvalid: true });
+          await deleteNote(config.notesDir, notePath, { expectedHash });
         } catch (error) {
           if (error.code === 'ENOENT') throw httpError(404, '笔记不存在。');
           throw error;
         }
-        if (!expectedHash || note.hash !== expectedHash) {
-          throw httpError(409, '笔记已被其它操作修改，请刷新后再删除。');
-        }
-        await deleteNote(config.notesDir, notePath);
       });
       await indexer.scan({ paths: [notePath] });
       setFlash(res, { message: '已删除笔记，可在「历史与草稿」恢复。', href: '/history', actionLabel: '查看历史' });

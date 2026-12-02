@@ -83,7 +83,7 @@ function sameIdentity(left, right) {
     && (!born(left) || !born(right) || born(left) === born(right)));
 }
 
-async function validateVaultRoot(vaultDir, { scanSymlinks = false } = {}) {
+async function validateVaultRoot(vaultDir, { scanSymlinks = false, allowLinkedWorktree = false } = {}) {
   const root = await fsp.lstat(vaultDir);
   if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('所选来源不是普通资料库目录。');
   const notes = await fsp.lstat(path.join(vaultDir, 'notes'));
@@ -100,22 +100,44 @@ async function validateVaultRoot(vaultDir, { scanSymlinks = false } = {}) {
     }
   }
   const gitPath = path.join(vaultDir, '.git');
+  let gitEntry;
   try {
-    const gitEntry = await fsp.lstat(gitPath);
-    if (gitEntry.isSymbolicLink() || !gitEntry.isDirectory()) {
-      throw new Error('资料库的 .git 不是普通目录。');
-    }
+    gitEntry = await fsp.lstat(gitPath);
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code === 'ENOENT') return true;
+    throw error;
+  }
+  if (gitEntry.isDirectory()) return true;
+  if (!allowLinkedWorktree || !gitEntry.isFile()) throw new Error('资料库的 .git 不是普通目录。');
+
+  if (gitEntry.size > 8192) throw new Error('工作树的 .git 文件超过 8192 字节。');
+  const contents = Buffer.alloc(gitEntry.size + 1);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const file = await fsp.open(gitPath, flags);
+  try {
+    const { bytesRead } = await file.read(contents);
+    if (bytesRead !== gitEntry.size) throw new Error('工作树的 .git 文件在读取时发生变化。');
+  } finally {
+    await file.close();
+  }
+  const directive = /^gitdir: ([^\0\r\n]+)(?:\r?\n)?$/u.exec(contents.toString('utf8', 0, gitEntry.size));
+  if (!directive) throw new Error('工作树的 .git 文件缺少有效的 gitdir 路径。');
+  const gitDir = await fsp.stat(path.resolve(vaultDir, directive[1])).catch(error => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  });
+  if (!gitDir?.isDirectory()) {
+    throw new Error('工作树的 .git 文件需要指向现有 Git 目录。');
   }
   return true;
 }
 
 async function copyVault(source, target, { signal, onProgress } = {}) {
+  let totalFiles = 0;
   let copied = 0;
-  async function walk(from, to, relative = '') {
+  async function walk(from, relative, copying) {
     signal?.throwIfAborted();
-    await fsp.mkdir(to, { recursive: true });
+    if (copying) await fsp.mkdir(path.join(target, relative), { recursive: true });
     const entries = await fsp.readdir(from, { withFileTypes: true });
     for (const entry of entries) {
       signal?.throwIfAborted();
@@ -124,17 +146,31 @@ async function copyVault(source, target, { signal, onProgress } = {}) {
       if (!relative && EXCLUDED_ROOT_FILES.has(entry.name)) continue;
       if (entry.isFile() && isVaultTemporary(entry.name)) continue;
       const sourcePath = path.join(from, entry.name);
-      const targetPath = path.join(to, entry.name);
       if (entry.isDirectory()) {
-        await walk(sourcePath, targetPath, nextRelative);
+        await walk(sourcePath, nextRelative, copying);
       } else if (entry.isFile()) {
+        if (!copying) {
+          totalFiles += 1;
+          continue;
+        }
+        const stat = await fsp.lstat(sourcePath);
+        if (stat.isSymbolicLink()) throw new Error(`备份包含符号链接，未复制：${nextRelative}`);
+        if (!stat.isFile()) throw new Error(`备份文件类型已改变，未复制：${nextRelative}`);
+        if (copied >= totalFiles) throw new Error('复制期间备份文件数量已改变，请重试。');
+        const targetPath = path.join(target, nextRelative);
         await fsp.copyFile(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+        await fsp.utimes(targetPath, stat.atime, stat.mtime);
         copied += 1;
-        onProgress?.({ current: copied, total: 0, unit: 'files', currentPath: nextRelative });
+        onProgress?.({ current: copied, total: totalFiles, unit: 'files', currentPath: nextRelative });
       }
     }
   }
-  await walk(source, target);
+  await walk(source, '', false);
+  onProgress?.({ current: 0, total: totalFiles, unit: 'files', currentPath: '' });
+  await walk(source, '', true);
+  signal?.throwIfAborted();
+  if (copied !== totalFiles) throw new Error('复制期间备份文件数量已改变，请重试。');
+  onProgress?.({ current: copied, total: copied, unit: 'files', currentPath: '' });
   return { copied };
 }
 
@@ -152,17 +188,18 @@ function safeFailure(error, stage) {
     'activation-validation-failed': '恢复候选目录在激活前发生变化。',
     'activation-failed': '新资料库未能在当前进程中打开。'
   };
+  const remediations = {
+    'invalid-remote': '请填写支持的 Git 远端地址（例如 https://、ssh:// 或 git@host:owner/repo.git）。',
+    'activation-failed': '新目录已保留；请从首次启动或设置中选择现有资料库后重试。',
+    'activation-validation-failed': '候选目录不再可信；请保留现状并重新开始恢复。'
+  };
   return {
-    stage,
+    stage: code === 'invalid-remote' ? 'source' : stage,
     code,
     message: messages[code] || '恢复操作失败。',
-    remediation: code === 'activation-failed'
-      ? '新目录已保留；请从首次启动或设置中选择现有资料库后重试。'
-      : code === 'activation-validation-failed'
-        ? '候选目录不再可信；请保留现状并重新开始恢复。'
-        : stage === 'git'
-          ? '请先在系统 Git 客户端中确认登录或 SSH agent。'
-          : '请检查来源、目标磁盘和错误阶段后重试。',
+    remediation: remediations[code] || (stage === 'git'
+      ? '请先在系统 Git 客户端中确认登录或 SSH agent。'
+      : '请检查来源、目标磁盘和错误阶段后重试。'),
     retryable: ![
       'repository-credentials',
       'activation-failed',
@@ -243,19 +280,25 @@ function createRecoveryService({
     if (operations.size) throw new Error('已有恢复操作正在进行。');
   }
 
+  function updateSelection(patch = {}) {
+    if (state.phase === 'cancelled' || state.phase === 'failed') {
+      return emit({ ...emptyState(), source: state.source, ...patch });
+    }
+    return emit(patch);
+  }
+
   function selectLocalSource(sourcePath) {
     if (!selectable()) throw new Error('当前不能选择恢复来源。');
     session ||= {};
     session.localSource = path.resolve(sourcePath);
-    emit({ source: { kind: 'local', display: session.localSource } });
-    return getState();
+    return updateSelection({ source: { kind: 'local', display: session.localSource } });
   }
 
   function selectDestinationParent(parentPath) {
     if (!selectable()) throw new Error('当前不能选择恢复目标。');
     session ||= {};
     session.destinationParent = path.resolve(parentPath);
-    return getState();
+    return updateSelection();
   }
 
   async function inspectRemoteInternal(remote, options) {
@@ -275,7 +318,7 @@ function createRecoveryService({
       const cancelled = signal.aborted || error?.code === 'cancelled';
       emit({
         phase: cancelled ? 'cancelled' : 'failed',
-        error: cancelled ? null : safeFailure(error, 'git'),
+        error: cancelled ? null : safeFailure(error, error?.code === 'invalid-remote' ? 'source' : 'git'),
         canCancel: false,
         canRetry: false
       });
@@ -388,6 +431,7 @@ function createRecoveryService({
     });
 
     let stage = 'staging';
+    let completedProgress = { current: 1, total: 1, unit: 'done', currentPath: '' };
     try {
       const owned = await createOwnedStaging({ destinationParent, destinationPath, sessionId });
       Object.assign(session, owned);
@@ -403,10 +447,11 @@ function createRecoveryService({
       } else {
         stage = 'copy';
         emit({ phase: 'copying' });
-        await copyVault(sourcePath, owned.candidatePath, {
+        const { copied } = await copyVault(sourcePath, owned.candidatePath, {
           signal: controller.signal,
           onProgress: progress => emit({ progress })
         });
+        if (copied > 0) completedProgress = { current: copied, total: copied, unit: 'files', currentPath: '' };
         await git.inspectLocalRepository(owned.candidatePath, { signal: controller.signal });
       }
 
@@ -415,7 +460,7 @@ function createRecoveryService({
         destinationPath, phase: 'candidate-present', createdAt: now()
       });
       stage = 'vault';
-      emit({ phase: 'validating-vault' });
+      emit({ phase: 'validating-vault', progress: emptyState().progress });
       await validateVaultRoot(owned.candidatePath, { scanSymlinks: sourceKind === 'git' });
 
       if (sourceKind === 'local') {
@@ -440,6 +485,7 @@ function createRecoveryService({
       session.activationIdentity = { stagingIdentity, candidateIdentity };
       emit({
         phase: 'ready-to-activate',
+        progress: completedProgress,
         outcome: indexed.total ? 'partial' : 'complete',
         warnings,
         indexFailures: indexed.failures,
