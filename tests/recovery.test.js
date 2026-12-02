@@ -79,7 +79,9 @@ test('打开现有资料库支持 Git linked worktree，恢复备份仍要求独
   await assert.rejects(validateVaultRoot(worktree), /\.git 不是普通目录/);
 
   const gitDir = (await fs.readFile(gitFile, 'utf8')).trimEnd().slice('gitdir: '.length);
-  const relative = path.relative(await fs.realpath(worktree), path.resolve(worktree, gitDir));
+  const relative = path.relative(await fs.realpath(worktree), path.resolve(worktree, gitDir)).replaceAll('\\', '/');
+  // Windows 上 git worktree add 会给 .git 文件加隐藏属性，直接截断覆写会报 EPERM，先删除再写入。
+  await fs.rm(gitFile);
   await fs.writeFile(gitFile, 'gitdir: ' + relative + '\r\n');
   assert.equal(await validateVaultRoot(worktree, { allowLinkedWorktree: true }), true);
 });
