@@ -16,7 +16,7 @@ function createGuideRoutes({ config, db, search, guide, now, review: shared }) {
   router.get('/guide', async (req, res, next) => {
     try {
       const [progress, git] = await Promise.all([
-        onboardingProgress({ db, review, recent: search.recent(8) }),
+        onboardingProgress({ db, review, recent: search.recent(8, { includeSnippet: false }) }),
         gitSetupStatus(config)
       ]);
       res.render('guide', {

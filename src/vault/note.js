@@ -86,9 +86,13 @@ const FRONTMATTER_CLOSING = /\n---[ \t]*(?=\r?\n|$)/;
 
 function parseFrontmatter(raw) {
   const source = String(raw ?? '');
+  const hasBom = source.charCodeAt(0) === 0xFEFF;
+  if (!source.startsWith('---', hasBom ? 1 : 0)) {
+    return { data: {}, content: hasBom ? source.slice(1) : source };
+  }
   const language = frontmatterLanguage(source);
   if (language && language !== 'yaml' && language !== 'yml') onlyYaml();
-  const plain = () => ({ data: {}, content: source.replace(/^\uFEFF/, '') });
+  const plain = () => ({ data: {}, content: hasBom ? source.slice(1) : source });
   // 开头的 `---` 也可能只是一条分隔线。没有结束标记、或者中间那段解析出来不是键值
   // 映射（一句话、一个列表）时，gray-matter 会把它当属性区吃掉，正文在阅读页和搜索里
   // 就不见了，也不报错。这两种情况都按「没有属性区」处理，整篇都是正文。

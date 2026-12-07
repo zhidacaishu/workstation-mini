@@ -72,15 +72,17 @@
 
   let snapshot, sim, nodes = new Map(), edges = [], neighbors = new Map(), sections = new Map();
   let selected = null, hovered = null, matches = new Set(), ranked = [];
-  let width = 0, height = 0, dpr = 1, scale = 1, tx = 0, ty = 0, autoFit = true;
+  let width = 0, height = 0, dpr = 1, scale = 1, scalePow = 1, tx = 0, ty = 0, autoFit = true;
   let frame = 0, lastFrame = 0, drag = null, pinch = null;
+  let tipWidth = 0, tipHeight = 0;
   const pointers = new Map();
   let theme, dots;
+  const gridMatrix = typeof DOMMatrix === 'function' ? new DOMMatrix() : null;
   const sectionColor = id => sectionKeys.includes(id) ? id : 'inbox';
   const colorKey = n => n.type === 'note' ? sectionColor(n.section) : n.type;
   const sectionLabel = n => n.type === 'tag' ? '标签' : n.type === 'missing' ? '待建双链' : sections.get(n.section) || n.section || '根目录';
   const radius = n => (n.type === 'tag' ? 4.2 : clamp(4.8 + 1.55 * Math.sqrt(n.degree || 0), 4.8, 14.5)) * options.nodeSize;
-  const visualRadius = n => clamp(n.r * Math.pow(scale, 0.72), 1.8, 17 * options.nodeSize);
+  const visualRadius = n => clamp(n.r * scalePow, 1.8, 17 * options.nodeSize);
   const nodeUrl = n => n.type === 'note' ? '/note/' + n.id.split('/').map(encodeURIComponent).join('/')
     : n.type === 'tag' ? '/search?tag=' + encodeURIComponent(n.title)
     : n.type === 'missing' && !readOnly ? '/new?path=' + encodeURIComponent(n.id.slice('missing:'.length)) : null;
@@ -210,12 +212,13 @@
     const center = nodes.get(focus), x = center?.x ?? (left + right) / 2, y = center?.y ?? (top + bottom) / 2;
     // 节点少时允许放得更大一些，小图不再缩在画布中央。
     scale = clamp(Math.min(v.w / (2 * Math.max(x-left, right-x) + 72), v.h / (2 * Math.max(y-top, bottom-y) + 56)), 0.035, 2);
+    scalePow = Math.pow(scale, 0.72);
     tx = v.x - x * scale; ty = v.y - y * scale; requestDraw();
   }
   function zoom(factor, x, y) {
     const next = clamp(scale * factor, 0.035, 5.5);
     tx = x - (x - tx) * next / scale; ty = y - (y - ty) * next / scale;
-    autoFit = false; scale = next; requestDraw();
+    autoFit = false; scale = next; scalePow = Math.pow(scale, 0.72); requestDraw();
   }
   function centerOn(n) {
     select(n); const v = viewport(); zoom(Math.max(1, 1.65 / scale), v.x, v.y);
@@ -281,48 +284,82 @@
   }
   // Index screen-space rectangles in tiles. Test the actual bounds within a tile:
   // two close labels need not collide just because they touched the same tile.
-  function labelIndex() {
-    const grid = new Map();
-    function visit(box, reserve) {
-      const { left, right, top, bottom } = box;
-      for (let row = Math.floor(top / 32); row <= Math.floor(bottom / 32); row++) {
-        for (let col = Math.floor(left / 32); col <= Math.floor(right / 32); col++) {
-          const key = row * 65536 + col, bucket = grid.get(key);
-          if (reserve) {
-            if (bucket) bucket.push(box); else grid.set(key, [box]);
-          } else if (bucket?.some(b => left < b.right && right > b.left && top < b.bottom && bottom > b.top)) return true;
+  const labelGrid = new Map();
+  let labelCap = 256;
+  let boxLeft = new Float64Array(labelCap), boxRight = new Float64Array(labelCap);
+  let boxTop = new Float64Array(labelCap), boxBottom = new Float64Array(labelCap);
+  let boxCount = 0;
+  function resetLabelGrid() {
+    labelGrid.clear();
+    boxCount = 0;
+  }
+  function reserveBox(left, right, top, bottom) {
+    if (boxCount >= labelCap) {
+      labelCap *= 2;
+      const grow = src => { const dst = new Float64Array(labelCap); dst.set(src); return dst; };
+      boxLeft = grow(boxLeft); boxRight = grow(boxRight); boxTop = grow(boxTop); boxBottom = grow(boxBottom);
+    }
+    const id = boxCount++;
+    boxLeft[id] = left; boxRight[id] = right; boxTop[id] = top; boxBottom[id] = bottom;
+    const r0 = Math.floor(top / 32), r1 = Math.floor(bottom / 32);
+    const c0 = Math.floor(left / 32), c1 = Math.floor(right / 32);
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        const key = row * 65536 + col, bucket = labelGrid.get(key);
+        if (bucket) bucket.push(id); else labelGrid.set(key, [id]);
+      }
+    }
+  }
+  function overlapsBox(left, right, top, bottom) {
+    const r0 = Math.floor(top / 32), r1 = Math.floor(bottom / 32);
+    const c0 = Math.floor(left / 32), c1 = Math.floor(right / 32);
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        const bucket = labelGrid.get(row * 65536 + col);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const id = bucket[i];
+          if (left < boxRight[id] && right > boxLeft[id] && top < boxBottom[id] && bottom > boxTop[id]) return true;
         }
       }
-      return false;
     }
-    return { reserve: box => visit(box, true), overlaps: box => visit(box, false) };
+    return false;
   }
+  const labelDone = new Set();
   function labels(active, adjacent) {
-    const occupied = labelIndex(), done = new Set();
+    resetLabelGrid(); labelDone.clear();
     ctx.font = `12px ${theme['font-sans']}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = theme.bg; ctx.lineWidth = 3.5; ctx.fillStyle = theme.label;
     for (const n of nodes.values()) {
       const r = visualRadius(n) + (n.cardCount ? 4 : 1);
       if (n.sx + r >= 0 && n.sx - r < width && n.sy + r >= 0 && n.sy - r < height) {
-        occupied.reserve({ left: n.sx-r, right: n.sx+r, top: n.sy-r, bottom: n.sy+r });
+        reserveBox(n.sx - r, n.sx + r, n.sy - r, n.sy + r);
       }
     }
+    const candX = new Float64Array(8), candY = new Float64Array(8);
     function place(n, priority) {
-      if (!n || done.has(n.id)) return;
-      done.add(n.id);
+      if (!n || labelDone.has(n.id)) return;
+      labelDone.add(n.id);
       const alpha = priority ? 1 : clamp((scale + Math.min(0.9, Math.sqrt(n.degree || 0)/5) - options.labelThreshold) / 0.42, 0, 1);
       if (alpha < 0.05 || n.sx < 0 || n.sx > width || n.sy < 0 || n.sy > height) return;
       const text = n.shortTitle ??= n.title.length > 22 ? [...n.title].slice(0,21).join('') + '…' : n.title;
       const half = (n.labelWidth ??= ctx.measureText(text).width) / 2 + 2;
       const gap = visualRadius(n) + (n.id === focus || priority ? 9 : n.cardCount ? 7 : 5);
       const { sx, sy } = n;
-      const positions = [[sx, sy+gap], [sx, sy-gap-15], [sx+gap+half, sy-7], [sx-gap-half, sy-7],
-        [sx+half, sy+gap], [sx-half, sy+gap], [sx+half, sy-gap-15], [sx-half, sy-gap-15]];
-      for (const [x, y] of positions) {
-        const box = { left: x-half, right: x+half, top: y-1, bottom: y+14 };
-        if (box.left < 0 || box.right > width || box.top < 0 || box.bottom > height || occupied.overlaps(box)) continue;
-        occupied.reserve(box);
-        ctx.globalAlpha = n.opacity * alpha; ctx.strokeStyle = theme.bg; ctx.lineWidth = 3.5; ctx.strokeText(text,x,y);
-        ctx.fillStyle = theme.label; ctx.fillText(text,x,y);
+      candX[0] = sx; candY[0] = sy + gap;
+      candX[1] = sx; candY[1] = sy - gap - 15;
+      candX[2] = sx + gap + half; candY[2] = sy - 7;
+      candX[3] = sx - gap - half; candY[3] = sy - 7;
+      candX[4] = sx + half; candY[4] = sy + gap;
+      candX[5] = sx - half; candY[5] = sy + gap;
+      candX[6] = sx + half; candY[6] = sy - gap - 15;
+      candX[7] = sx - half; candY[7] = sy - gap - 15;
+      for (let i = 0; i < 8; i++) {
+        const x = candX[i], y = candY[i];
+        const left = x - half, right = x + half, top = y - 1, bottom = y + 14;
+        if (left < 0 || right > width || top < 0 || bottom > height || overlapsBox(left, right, top, bottom)) continue;
+        reserveBox(left, right, top, bottom);
+        ctx.globalAlpha = n.opacity * alpha; ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
         return;
       }
     }
@@ -334,6 +371,7 @@
   }
   function draw(now) {
     frame = 0; if (!ctx || !theme || !width || !height) return;
+    scalePow = Math.pow(scale, 0.72);
     const busy = !motion.matches && sim?.tick();
     // When a sleeping graph wakes, the idle time isn't part of the hover transition.
     const increment = motion.matches ? 1 : clamp((now - lastFrame) / 140, 0.025, 0.20); lastFrame = now;
@@ -347,12 +385,81 @@
     // Octaves keep the grid legible at both a vault overview and close range.
     if (dots) {
       const unit = 0.5 * 2 ** (Math.log2(scale) - Math.floor(Math.log2(scale)));
-      dots.setTransform(new DOMMatrix().translate(tx,ty).scale(unit)); ctx.fillStyle = dots; ctx.fillRect(0,0,width,height);
+      if (gridMatrix) {
+        gridMatrix.a = unit; gridMatrix.b = 0; gridMatrix.c = 0; gridMatrix.d = unit;
+        gridMatrix.e = tx; gridMatrix.f = ty;
+        dots.setTransform(gridMatrix);
+      } else {
+        dots.setTransform(new DOMMatrix().translate(tx,ty).scale(unit));
+      }
+      ctx.fillStyle = dots; ctx.fillRect(0,0,width,height);
     }
     const active = drag?.moved && drag.node || hovered || selected, adjacent = active && neighbors.get(active.id);
-    for (const e of edges) {
+    // 无悬停高亮且全部边不透明时，按样式批量合批绘制以大幅减少 Canvas 状态切换与 stroke 调用。
+    let canBatchEdges = !active;
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
       const hit = active && (e.a === active || e.b === active);
-      fade(e, active && !hit ? 0.12 : 1); drawEdge(e, hit ? active : null);
+      fade(e, active && !hit ? 0.12 : 1);
+      if (canBatchEdges && e.opacity !== 1) canBatchEdges = false;
+    }
+    if (canBatchEdges) {
+      ctx.strokeStyle = theme.edge; ctx.lineWidth = 1.1;
+      let hasTag = false, hasMissing = false, hasArrows = false;
+      ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.beginPath();
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
+        if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
+        if (e.type === 'tag') { hasTag = true; continue; }
+        if (e.type === 'missing') { hasMissing = true; continue; }
+        ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        if (flags.arrows) hasArrows = true;
+      }
+      ctx.stroke();
+      if (hasArrows) {
+        ctx.beginPath();
+        for (let i = 0; i < edges.length; i++) {
+          const e = edges[i];
+          if (e.type !== 'link') continue;
+          const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
+          if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
+          const d = Math.hypot(bx - ax, by - ay);
+          const ra = visualRadius(e.a), rb = visualRadius(e.b);
+          if (d < ra + rb + 14) continue;
+          const ux = (bx - ax) / d, uy = (by - ay) / d;
+          arrow(bx - ux*(rb+2), by - uy*(rb+2), ux, uy);
+          if (e.bidirectional) arrow(ax + ux*(ra+2), ay + uy*(ra+2), -ux, -uy);
+        }
+        ctx.stroke();
+      }
+      if (hasTag) {
+        ctx.globalAlpha = 0.6; ctx.beginPath();
+        for (let i = 0; i < edges.length; i++) {
+          const e = edges[i];
+          if (e.type !== 'tag') continue;
+          const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
+          if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
+          ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        }
+        ctx.stroke();
+      }
+      if (hasMissing) {
+        ctx.globalAlpha = 1; ctx.setLineDash([3, 4]); ctx.beginPath();
+        for (let i = 0; i < edges.length; i++) {
+          const e = edges[i];
+          if (e.type !== 'missing') continue;
+          const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
+          if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
+          ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        }
+        ctx.stroke();
+      }
+    } else {
+      for (const e of edges) {
+        const hit = active && (e.a === active || e.b === active);
+        drawEdge(e, hit ? active : null);
+      }
     }
     ctx.setLineDash([]);
     for (const n of nodes.values()) {
@@ -392,11 +499,13 @@
         const [links, cards] = tip.querySelectorAll('p');
         links.textContent = n.type === 'note' ? `${sectionLabel(n)} · ${n.inDegree} 入链 / ${n.outDegree} 出链` : `${sectionLabel(n)} · ${n.degree} 条连接`;
         cards.textContent = n.type === 'note' && snapshot.cardsAvailable ? `关联卡片 ${n.cardCount} 张 · 到期 ${n.dueCardCount} 张` : '';
+        tipWidth = tip.offsetWidth;
+        tipHeight = tip.offsetHeight;
       }
       requestDraw();
     }
     if (n && p) {
-      const w = tip.offsetWidth, h = tip.offsetHeight;
+      const w = tipWidth || tip.offsetWidth, h = tipHeight || tip.offsetHeight;
       const x = p.x + w + 18 < width ? p.x + 15 : p.x - w - 15;
       const y = p.y + h + 18 < height ? p.y + 15 : p.y - h - 15;
       tip.style.transform = `translate(${clamp(x,4,Math.max(4,width-w-4))}px,${clamp(y,4,Math.max(4,height-h-4))}px)`;
@@ -404,12 +513,14 @@
   }
   function point(event) { const box = canvas.getBoundingClientRect(); return { x: event.clientX-box.left, y: event.clientY-box.top }; }
   function hit(p) {
-    let closest, distance = Infinity;
+    let closest = null, bestD2 = Infinity;
     for (const n of nodes.values()) {
-      const d = Math.hypot(p.x-tx-n.x*scale, p.y-ty-n.y*scale);
-      if (d < Math.max(10, visualRadius(n)+3) && d < distance) { closest = n; distance = d; }
+      const dx = p.x - tx - n.x * scale, dy = p.y - ty - n.y * scale;
+      const d2 = dx * dx + dy * dy;
+      const threshold = Math.max(10, visualRadius(n) + 3);
+      if (d2 < threshold * threshold && d2 < bestD2) { closest = n; bestD2 = d2; }
     }
-    return closest || null;
+    return closest;
   }
   function wake() {
     if (motion.matches && !drag?.node) sim?.settle(200);

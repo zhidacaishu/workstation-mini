@@ -198,7 +198,10 @@ function renderClozeAnswer(text, render) {
 
 /** 把 `{{答案}}` 拆成挖空题面和填好的答案面。 */
 function parseCloze(text) {
-  const source = String(text ?? '').replaceAll(CLOZE_OPEN, '').replaceAll(CLOZE_CLOSE, '');
+  let source = String(text ?? '');
+  if (source.includes(CLOZE_OPEN)) source = source.replaceAll(CLOZE_OPEN, '');
+  if (source.includes(CLOZE_CLOSE)) source = source.replaceAll(CLOZE_CLOSE, '');
+  if (!source.includes('{{')) return { hasCloze: false, masked: source, filled: source, marked: source, answers: [] };
   CLOZE_PATTERN.lastIndex = 0;
   const protectedSource = maskMath(maskCode(source));
   const matches = [...protectedSource.matchAll(CLOZE_PATTERN)].filter(match => source.slice(match.index + 2, match.index + match[0].length - 2).trim());
@@ -284,25 +287,19 @@ function deckTypeOf(raw) {
   return CARD_TYPES.includes(type) ? type : DEFAULT_TYPE;
 }
 
-function parseCardFile(cardPath, raw, { taken, sourceHash } = {}) {
-  const parsed = parseFrontmatter(raw);
-  const data = parsed.data || {};
+function buildCardsFromBlocks(cardPath, data, blocks, ids, sourceHash) {
   const deckFile = deckFileOf(cardPath);
   const deck = String(data.deck || deckFile).trim();
   const fileType = CARD_TYPES.includes(data.type) ? data.type : DEFAULT_TYPE;
+  const normalizedPath = toPosix(cardPath);
+  const tags = Array.isArray(data.tags) ? data.tags.map(t => String(t).toLowerCase()) : [];
 
-  const cards = splitCards(parsed.content);
-  const ids = assignIds(
-    cards.map(card => card.meta.id || cardId(cardPath, card.idFront ?? card.front)),
-    cards.map(card => Boolean(card.meta.id)),
-    taken
-  );
   const legacyIds = assignIds(
-    cards.map(card => card.meta.legacy || deckFile + '/' + String(card.idFront ?? card.front).trim().replace(/\s+/g, ' ')),
-    cards.map(card => Boolean(card.meta.legacy))
+    blocks.map(card => card.meta.legacy || deckFile + '/' + String(card.idFront ?? card.front).trim().replace(/\s+/g, ' ')),
+    blocks.map(card => Boolean(card.meta.legacy))
   );
 
-  return cards.map((card, index) => {
+  return blocks.map((card, index) => {
     const cloze = parseCloze(card.back);
     return {
       id: ids[index],
@@ -312,16 +309,28 @@ function parseCardFile(cardPath, raw, { taken, sourceHash } = {}) {
       suspended: Boolean(card.meta.suspended),
       pinned: Boolean(card.meta.id),
       deckFile,
-      path: toPosix(cardPath),
+      path: normalizedPath,
       deck,
       type: cloze.hasCloze ? 'cloze' : fileType,
       front: card.front,
       back: card.back,
       question: cloze.hasCloze ? cloze.masked : '',
       answer: cloze.hasCloze ? cloze.filled : card.back,
-      tags: Array.isArray(data.tags) ? data.tags.map(t => String(t).toLowerCase()) : []
+      tags
     };
   });
+}
+
+function parseCardFile(cardPath, raw, { taken, sourceHash } = {}) {
+  const parsed = parseFrontmatter(raw);
+  const data = parsed.data || {};
+  const cards = splitCards(parsed.content);
+  const ids = assignIds(
+    cards.map(card => card.meta.id || cardId(cardPath, card.idFront ?? card.front)),
+    cards.map(card => Boolean(card.meta.id)),
+    taken
+  );
+  return buildCardsFromBlocks(cardPath, data, cards, ids, sourceHash);
 }
 
 /** 列出 vault 里所有卡片文件（cards/ 目录下的 .md）。 */
@@ -348,8 +357,9 @@ function allocateDeckIds(files) {
  * （挪卡组中途中断、整块复制粘贴）时，排在前面的文件拥有它，另一份加后缀，
  * 两张卡的复习记录不会混在一起。
  */
+const CARD_READ_CONCURRENCY = 16;
+
 async function loadDeckState(vaultDir, { onError = () => {} } = {}) {
-  const files = [];
   const paths = await listCardFiles(vaultDir, {
     onUnreadable: (dir, error) => onError({
       path: dir,
@@ -357,20 +367,43 @@ async function loadDeckState(vaultDir, { onError = () => {} } = {}) {
       message: ['EACCES', 'EPERM'].includes(error.code) ? '目录无法读取（权限不足）' : error.message
     })
   });
-  for (const file of paths) {
-    try {
-      const { raw, hash } = await readNote(vaultDir, file);
-      files.push({ file, raw, hash, blocks: splitCards(parseFrontmatter(raw).content) });
-    } catch (error) {
-      onError({ path: file, message: error.message });
-    }
+  // 有界并发读取并保持与 paths 相同的确定性顺序，每个卡组文件只解析一次 frontmatter 与卡片块。
+  const results = new Array(paths.length);
+  for (let offset = 0; offset < paths.length; offset += CARD_READ_CONCURRENCY) {
+    const chunk = paths.slice(offset, offset + CARD_READ_CONCURRENCY);
+    await Promise.all(chunk.map(async (file, i) => {
+      try {
+        const note = await readNote(vaultDir, file);
+        results[offset + i] = {
+          ok: true,
+          entry: { file, raw: note.raw, hash: note.hash, data: note.data || {}, blocks: splitCards(note.body) }
+        };
+      } catch (error) {
+        results[offset + i] = { ok: false, file, message: error.message };
+      }
+    }));
+  }
+  const files = [];
+  for (const item of results) {
+    if (!item) continue;
+    if (item.ok) files.push(item.entry);
+    else onError({ path: item.file, message: item.message });
   }
   const { entries, ids } = allocateDeckIds(files);
-  const takenFor = file => new Set(ids.filter((_, index) => entries[index].file !== file));
+  const takenFor = file => {
+    const set = new Set();
+    for (let i = 0; i < ids.length; i += 1) {
+      if (entries[i].file !== file) set.add(ids[i]);
+    }
+    return set;
+  };
   const cards = [];
-  for (const { file, raw, hash } of files) {
+  let cursor = 0;
+  for (const { file, hash, data, blocks } of files) {
+    const fileIds = ids.slice(cursor, cursor + blocks.length);
+    cursor += blocks.length;
     try {
-      cards.push(...parseCardFile(file, raw, { taken: takenFor(file), sourceHash: hash }));
+      cards.push(...buildCardsFromBlocks(file, data, blocks, fileIds, hash));
     } catch (error) {
       onError({ path: file, message: error.message });
     }

@@ -62,6 +62,8 @@ function createApp(config, deps) {
   app.disable('x-powered-by');
   app.set('view engine', 'ejs');
   app.set('views', path.join(__dirname, 'views'));
+  // EJS 模板是随应用分发的静态源码，开启缓存避免每次渲染和循环 include 都同步读盘重编译。
+  app.set('view cache', true);
 
   app.use((req, res, next) => {
     res.set({
@@ -83,39 +85,8 @@ function createApp(config, deps) {
     });
   }
 
-  // 页面模板要用的默认值放在解析请求体之前：请求体解析出错（太大、格式坏）时
-  // 直接进错误页，那时后面的中间件都还没跑，模板里缺这些变量就会崩成一页堆栈。
-  app.use((req, res, next) => {
-    res.locals.readOnly = config.readOnly;
-    res.locals.currentPath = req.path;
-    res.locals.encodePath = encodePath;
-    res.locals.isMac = isMac;
-    // macOS 桌面壳隐藏了系统标题栏，页面要给红绿灯让位（见 electron/platform-policy.js）。
-    res.locals.insetChrome = config.windowChrome === 'inset';
-    res.locals.draftId = crypto.randomUUID();
-    res.locals.recovered = false;
-    res.locals.editorWarning = '';
-    res.locals.today = toLocalDate((resolved.now || (() => new Date()))());
-    res.locals.ui = viewHelpers;
-    res.locals.navCounts = { overdue: 0, review: 0 };
-    res.locals.serverFlash = '';
-    next();
-  });
-
-  app.use(express.urlencoded({ extended: false, limit: BODY_LIMIT }));
-  app.use(express.json({ limit: BODY_LIMIT }));
-  // 没有请求体或 Content-Type 不认识时，Express 5 的 req.body 是 undefined；
-  // 统一成空对象，交给各路由按「缺字段」返回 400，而不是读属性时崩成 500。
-  app.use((req, res, next) => {
-    req.body ??= {};
-    // 只用到一两个界面偏好（比如计划页上次的视图），不值得为此引入 cookie-parser。
-    req.cookies = Object.fromEntries(String(req.get('cookie') || '').split(';').map(part => {
-      const index = part.indexOf('=');
-      if (index < 0) return null;
-      try { return [part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1).trim())]; } catch { return null; }
-    }).filter(Boolean));
-    next();
-  });
+  // 静态资源挂在安全头和令牌校验之后、请求体与模板上下文初始化之前，
+  // 避免每个字体、样式、脚本请求都解析 Cookie 和生成草稿 UUID。
   app.use('/static', express.static(path.join(__dirname, 'public'), {
     maxAge: config.isProduction ? '1h' : 0
   }));
@@ -130,6 +101,52 @@ function createApp(config, deps) {
   app.use('/static/katex', express.static(path.join(path.dirname(require.resolve('katex/package.json')), 'dist'), {
     index: false, maxAge: config.isProduction ? '30d' : 0
   }));
+
+  function ensureTemplateLocals(req, res) {
+    if (res.locals.ui) return;
+    res.locals.readOnly = config.readOnly;
+    res.locals.currentPath = req.path;
+    res.locals.encodePath = encodePath;
+    res.locals.isMac = isMac;
+    // macOS 桌面壳隐藏了系统标题栏，页面要给红绿灯让位（见 electron/platform-policy.js）。
+    res.locals.insetChrome = config.windowChrome === 'inset';
+    res.locals.draftId = crypto.randomUUID();
+    res.locals.recovered = false;
+    res.locals.editorWarning = '';
+    res.locals.today = toLocalDate((resolved.now || (() => new Date()))());
+    res.locals.ui = viewHelpers;
+    res.locals.navCounts = { overdue: 0, review: 0 };
+    res.locals.serverFlash = '';
+  }
+
+  // 页面模板要用的默认值放在解析请求体之前：请求体解析出错（太大、格式坏）时
+  // 直接进错误页，那时后面的中间件都还没跑，模板里缺这些变量就会崩成一页堆栈。
+  app.use((req, res, next) => {
+    ensureTemplateLocals(req, res);
+    next();
+  });
+
+  app.use(express.urlencoded({ extended: false, limit: BODY_LIMIT }));
+  app.use(express.json({ limit: BODY_LIMIT }));
+  // 没有请求体或 Content-Type 不认识时，Express 5 的 req.body 是 undefined；
+  // 统一成空对象，交给各路由按「缺字段」返回 400，而不是读属性时崩成 500。
+  app.use((req, res, next) => {
+    req.body ??= {};
+    // 只用到一两个界面偏好（比如计划页上次的视图），不值得为此引入 cookie-parser。
+    const rawCookie = req.get('cookie');
+    if (!rawCookie) {
+      req.cookies = {};
+    } else {
+      const cookies = {};
+      for (const part of rawCookie.split(';')) {
+        const index = part.indexOf('=');
+        if (index < 0) continue;
+        try { cookies[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim()); } catch {}
+      }
+      req.cookies = cookies;
+    }
+    next();
+  });
 
   const navCounts = viewHelpers.createNavCounts({ config, db: resolved.db, now: resolved.now, review: resolved.review });
 
@@ -153,6 +170,11 @@ function createApp(config, deps) {
             });
           }
         } catch {}
+      }
+      if (res.locals.precomputedNavCounts) {
+        res.locals.navCounts = res.locals.precomputedNavCounts;
+        render(view, locals, callback);
+        return;
       }
       navCounts.get()
         .then(counts => { res.locals.navCounts = counts; }, () => {})
@@ -217,6 +239,8 @@ function createApp(config, deps) {
       });
       return;
     }
+    // 静态资源中间件转发错误（如 If-Match 412）会跳过普通模板初始化，这里兜底补齐。
+    ensureTemplateLocals(req, res);
     res.status(status).render('error', {
       title: status === 404 ? '找不到笔记' : '出错了',
       message

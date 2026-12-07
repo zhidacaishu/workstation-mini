@@ -96,37 +96,61 @@
 
   let popup = null;
   let suggest = null; // { area, from, query, items, active, token }
+  let caretMirror = null;
+  let caretBefore = null;
+  let caretMarker = null;
+  let caretMirrorAttached = false;
+
+  const MIRROR_STYLE_PROPS = ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+    'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'fontFamily', 'fontSize',
+    'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'tabSize', 'textIndent', 'textTransform', 'wordSpacing'];
+
+  function detachCaretMirror() {
+    if (!caretMirrorAttached || !caretMirror) return;
+    caretBefore.textContent = '';
+    caretMirror.remove();
+    caretMirrorAttached = false;
+  }
 
   function closeSuggest() {
     if (popup) popup.hidden = true;
     if (suggest) suggest.area.removeAttribute('aria-activedescendant');
     suggest = null;
+    detachCaretMirror();
   }
 
-  /** 光标在 textarea 里的像素位置：用一个同样排版的镜像元素量出来。 */
+  /** 光标在 textarea 里的像素位置：复用同一个离屏镜像元素量出来，关闭补全时卸载释放文本。 */
   function caretPoint(area, position) {
-    const mirror = document.createElement('div');
-    const style = getComputedStyle(area);
-    for (const property of ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
-      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'fontFamily', 'fontSize',
-      'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'tabSize', 'textIndent', 'textTransform', 'wordSpacing']) {
-      mirror.style[property] = style[property];
+    if (!caretMirror) {
+      caretMirror = document.createElement('div');
+      Object.assign(caretMirror.style, {
+        position: 'fixed', visibility: 'hidden', top: '0', left: '-9999px',
+        whiteSpace: 'pre-wrap', overflowWrap: 'break-word', overflow: 'hidden', height: 'auto', pointerEvents: 'none'
+      });
+      caretMirror.setAttribute('aria-hidden', 'true');
+      caretBefore = document.createElement('span');
+      caretMarker = document.createElement('span');
+      caretMarker.textContent = '​';
+      caretMirror.append(caretBefore, caretMarker);
     }
-    Object.assign(mirror.style, { position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', overflow: 'hidden', height: 'auto' });
-    mirror.textContent = area.value.slice(0, position);
-    const marker = document.createElement('span');
-    marker.textContent = '​';
-    mirror.append(marker);
-    document.body.append(mirror);
+    const style = getComputedStyle(area);
+    for (let i = 0; i < MIRROR_STYLE_PROPS.length; i += 1) {
+      const property = MIRROR_STYLE_PROPS[i];
+      const next = style[property];
+      if (caretMirror.style[property] !== next) caretMirror.style[property] = next;
+    }
+    caretBefore.textContent = area.value.slice(0, position);
+    if (!caretMirrorAttached) {
+      document.body.append(caretMirror);
+      caretMirrorAttached = true;
+    }
     const box = area.getBoundingClientRect();
-    const point = {
+    return {
       box,
-      left: box.left + marker.offsetLeft - area.scrollLeft,
-      top: box.top + marker.offsetTop - area.scrollTop,
-      height: marker.offsetHeight || parseFloat(style.lineHeight) || 20
+      left: box.left + caretMarker.offsetLeft - area.scrollLeft,
+      top: box.top + caretMarker.offsetTop - area.scrollTop,
+      height: caretMarker.offsetHeight || parseFloat(style.lineHeight) || 20
     };
-    mirror.remove();
-    return point;
   }
 
   function ensurePopup() {

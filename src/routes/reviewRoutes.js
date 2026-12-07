@@ -63,34 +63,51 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
 
   router.get('/decks', async (req, res, next) => {
     try {
-      res.render('decks', { title: '复习', ...(await service.stats()) });
+      const deckStats = await service.stats();
+      if (typeof db?.countOverdueTasks === 'function') {
+        res.locals.precomputedNavCounts = { overdue: db.countOverdueTasks(res.locals.today), review: deckStats.due };
+      }
+      res.render('decks', { title: '复习', ...deckStats });
     } catch (error) {
       next(error);
     }
   });
 
+  const LOCAL_FRAGMENT_PATTERN = /(?:]\(\s*<?|\]:\s*<?|\[\[)#/;
+  const hasLocalFragmentLink = text => {
+    const str = String(text || '');
+    return str.includes('#') && LOCAL_FRAGMENT_PATTERN.test(str);
+  };
+
   function renderCards(cards, resolve) {
     if (!cards.length) return [];
     resolve ||= resolver();
-    const options = { readOnly: config.readOnly };
+    const fastOptions = { anchors: false, readOnly: config.readOnly };
+    const anchorOptions = { anchors: true, readOnly: config.readOnly };
     const current = (now || (() => new Date()))();
-    return cards.map(card => ({
-      id: card.id,
-      deck: card.deck,
-      deckFile: card.deckFile,
-      type: card.type,
-      front: renderMarkdown(card.front, resolve, options),
-      // 挖空卡的答案面带高亮标记：翻面时在原位把空填上，不在卡片底部再重复一遍整句。
-      back: card.type === 'cloze'
-        ? renderClozeAnswer(card.back, text => renderMarkdown(text, resolve, options))
-        : renderMarkdown(card.back, resolve, options),
-      question: card.type === 'cloze' ? renderMarkdown(card.question, resolve, options) : '',
-      state: card.state.state,
-      reviewCount: card.state.reviewCount,
-      due: card.state.due,
-      // 评分按钮下显示的下次复习间隔；「忘了」后本轮重学时换用 relearnIntervals。
-      ...previewIntervals(card.state, current)
-    }));
+    return cards.map(card => {
+      // 仅在卡片含本地锚点链接（如 [跳转](#H-detail)）时保留标题/行锚点，其余走无锚点缓存快路径。
+      const options = hasLocalFragmentLink(card.front) || hasLocalFragmentLink(card.back)
+        ? anchorOptions
+        : fastOptions;
+      return {
+        id: card.id,
+        deck: card.deck,
+        deckFile: card.deckFile,
+        type: card.type,
+        front: renderMarkdown(card.front, resolve, options),
+        // 挖空卡的答案面带高亮标记：翻面时在原位把空填上，不在卡片底部再重复一遍整句。
+        back: card.type === 'cloze'
+          ? renderClozeAnswer(card.back, text => renderMarkdown(text, resolve, options))
+          : renderMarkdown(card.back, resolve, options),
+        question: card.type === 'cloze' ? renderMarkdown(card.question, resolve, options) : '',
+        state: card.state.state,
+        reviewCount: card.state.reviewCount,
+        due: card.state.due,
+        // 评分按钮下显示的下次复习间隔；「忘了」后本轮重学时换用 relearnIntervals。
+        ...previewIntervals(card.state, current)
+      };
+    });
   }
 
   router.get('/review', async (req, res, next) => {
@@ -99,7 +116,7 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
       const resolve = note ? resolver() : null;
       if (note && resolve(note) !== note) throw httpError(404, '找不到这篇笔记。');
       const noteTitle = note ? resolve.titleOf(note) || basename(note) : '';
-      const { cards, activeCount: allLinkedCount } = await service.queue({ deck, note, mode, resolver: resolve });
+      const { due, cards, activeCount: allLinkedCount } = await service.queue({ deck, note, mode, resolver: resolve });
       const queue = renderCards(cards, resolve);
       res.vary('Accept');
       if (req.accepts(['html', 'json']) === 'json') {
@@ -107,6 +124,9 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
         return;
       }
 
+      if (!deck && !note && typeof db?.countOverdueTasks === 'function') {
+        res.locals.precomputedNavCounts = { overdue: db.countOverdueTasks(res.locals.today), review: due.length };
+      }
       const noteReviewHref = `/review?note=${encodeURIComponent(note)}`;
       res.render('review', {
         title: noteTitle || deck ? `复习 · ${noteTitle || deck}` : '复习',
@@ -141,8 +161,10 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
 
   router.get('/api/review-counts', async (req, res, next) => {
     try {
-      const { due, fresh, nextDue } = await service.queue();
-      res.set('Cache-Control', 'no-store').json({ due: due.length, fresh: fresh.length, nextDue });
+      const { due, fresh, nextDue } = typeof service.counts === 'function'
+        ? await service.counts()
+        : await service.queue().then(q => ({ due: q.due.length, fresh: q.fresh.length, nextDue: q.nextDue }));
+      res.set('Cache-Control', 'no-store').json({ due, fresh, nextDue });
     } catch (error) { next(error); }
   });
 
@@ -253,6 +275,14 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
       const cards = all
         .filter(card => !deck || card.deck === deck)
         .map(card => ({ ...card, status: stateLabel(card, nowIso, today) }));
+      if (typeof db?.countOverdueTasks === 'function') {
+        let totalDue = 0;
+        for (let i = 0; i < all.length; i += 1) {
+          const card = all[i];
+          if (!card.suspended && card.state.state !== State.New && card.state.due <= nowIso) totalDue += 1;
+        }
+        res.locals.precomputedNavCounts = { overdue: db.countOverdueTasks(res.locals.today), review: totalDue };
+      }
       res.render('cards', {
         title: deck ? `卡片 · ${deck}` : '全部卡片',
         deck,

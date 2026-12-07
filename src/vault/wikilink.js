@@ -91,7 +91,10 @@ function isAttachmentTarget(target) {
  * 返回 [{ target, heading, display, index }]，target 使用双链写法并归一为正斜杠。
  */
 function parseWikilinks(markdown, { mathRanges = null, resolve = null } = {}) {
-  const masked = maskMath(maskCode(markdown), mathRanges);
+  const text = String(markdown ?? '');
+  if (!mathRanges && !text.includes('[[')) return [];
+  const masked = maskMath(maskCode(text), mathRanges);
+  if (!masked.includes('[[')) return [];
   const links = [];
 
   for (const { match, isEmbed } of wikilinkMatches(masked)) {
@@ -156,7 +159,9 @@ function buildIndexResolver(db) {
  * 而不是死链——它标记的是一篇还没写的笔记，这在双链笔记里是正常状态。
  */
 function renderWikilinks(markdown, resolve, escapeHtml) {
-  const masked = maskMath(maskCode(markdown));
+  const source = String(markdown ?? '');
+  if (!source.includes('[[')) return source;
+  const masked = maskMath(maskCode(source));
   const replacements = [];
 
   for (const { match, isEmbed } of wikilinkMatches(masked)) {

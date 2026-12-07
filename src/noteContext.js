@@ -1,8 +1,66 @@
 const { stripMachineDirectives } = require('./machineDirectives');
-const { parseWikilinks } = require('./vault/wikilink');
+const { parseWikilinks, maskCode, wikilinkMatches, wikilinkParts, isAttachmentTarget } = require('./vault/wikilink');
+const { maskMath } = require('./mathSyntax');
+const { wikilinkTarget } = require('./vault/paths');
 const { readingContextBlocks } = require('./markdown');
 const { State } = require('./review');
 const { toLocalDate } = require('./templates');
+
+// 按条数、单字段长度与总字符预算三重封顶，避免超长卡片文本或切换资料库后常驻过多内存。
+const CARD_LINKS_CACHE_LIMIT = 2048;
+const CARD_LINKS_MAX_FIELD_CHARS = 4096;
+const CARD_LINKS_MAX_TOTAL_CHARS = 1_000_000;
+const fieldLinksCache = new Map();
+let fieldLinksCacheChars = 0;
+const EMPTY_LINKS = Object.freeze([]);
+
+function estimateDescriptorsChars(descriptors) {
+  let chars = 0;
+  for (let i = 0; i < descriptors.length; i += 1) {
+    const item = descriptors[i];
+    chars += item.target.length + item.literal.length + item.fullName.length + item.fullTarget.length;
+  }
+  return chars;
+}
+
+function extractFieldLinkDescriptors(field) {
+  if (!field || !field.includes('[[')) return EMPTY_LINKS;
+  const cacheable = field.length <= CARD_LINKS_MAX_FIELD_CHARS;
+  if (cacheable) {
+    const cached = fieldLinksCache.get(field);
+    if (cached !== undefined) {
+      fieldLinksCache.delete(field);
+      fieldLinksCache.set(field, cached);
+      return cached.value;
+    }
+  }
+  const masked = maskMath(maskCode(stripMachineDirectives(field)));
+  const descriptors = [];
+  if (masked.includes('[[')) {
+    for (const { match, isEmbed } of wikilinkMatches(masked)) {
+      const destination = match[2] === undefined ? match[1] : match[1].replace(/\\$/, '');
+      const { literal, target, heading } = wikilinkParts(match);
+      if (!target) continue;
+      const fullName = heading ? destination.replaceAll('\\#', '#').trim() : '';
+      const fullTarget = fullName ? wikilinkTarget(fullName) : '';
+      if (isEmbed && isAttachmentTarget(literal) && (!fullTarget || isAttachmentTarget(fullName))) continue;
+      descriptors.push({ target, literal, isEmbed, fullName, fullTarget });
+    }
+  }
+  const value = descriptors.length ? descriptors : EMPTY_LINKS;
+  if (cacheable) {
+    const cost = field.length + estimateDescriptorsChars(value);
+    while (fieldLinksCache.size >= CARD_LINKS_CACHE_LIMIT || fieldLinksCacheChars + cost > CARD_LINKS_MAX_TOTAL_CHARS) {
+      const oldest = fieldLinksCache.entries().next().value;
+      if (!oldest) break;
+      fieldLinksCache.delete(oldest[0]);
+      fieldLinksCacheChars -= oldest[1].cost;
+    }
+    fieldLinksCache.set(field, { value, cost });
+    fieldLinksCacheChars += cost;
+  }
+  return value;
+}
 
 const EXCERPT_LENGTH = 168;
 
@@ -61,10 +119,22 @@ function extractBacklinkContexts(bodyRaw, targetPath, resolver, { maxOccurrences
 // 正反面独立解析：背面的围栏或公式不能与正面未闭合的定界符配对。
 function cardNotePaths(card, resolver) {
   const paths = new Set();
-  for (const field of [card.front, card.back]) {
-    if (!field?.includes('[[')) continue;
-    for (const link of parseWikilinks(stripMachineDirectives(field), { resolve: resolver })) {
-      if (link.resolved) paths.add(link.resolved);
+  const frontLinks = extractFieldLinkDescriptors(card.front);
+  const backLinks = extractFieldLinkDescriptors(card.back);
+  for (let listIndex = 0; listIndex < 2; listIndex += 1) {
+    const list = listIndex === 0 ? frontLinks : backLinks;
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i];
+      let resolved = resolver(entry.target);
+      let literal = entry.literal;
+      if (!resolved && entry.fullTarget) {
+        const fullResolved = resolver(entry.fullTarget);
+        if (fullResolved) {
+          resolved = fullResolved;
+          literal = entry.fullName;
+        }
+      }
+      if (resolved && !(entry.isEmbed && isAttachmentTarget(literal))) paths.add(resolved);
     }
   }
   return paths;

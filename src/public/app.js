@@ -431,10 +431,45 @@
     };
   }
 
+  function formEntries(source) {
+    const entries = [];
+    for (const [name, value] of source) entries.push([String(name), String(value)]);
+    return entries;
+  }
+
+  function setFormEntry(entries, name, value) {
+    const text = String(value);
+    let updated = false;
+    const next = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      if (entries[i][0] === name) {
+        if (!updated) {
+          next.push([name, text]);
+          updated = true;
+        }
+      } else {
+        next.push(entries[i]);
+      }
+    }
+    if (!updated) next.push([name, text]);
+    return next;
+  }
+
+  // 直接逐项比对 FormData，避免长笔记每次按键都经 URLSearchParams 做全量 UTF-8 百分号编码。
+  function isFormDirty(form, baseline) {
+    let i = 0;
+    for (const [name, value] of new FormData(form)) {
+      if (i >= baseline.length || baseline[i][0] !== String(name) || baseline[i][1] !== String(value)) {
+        return true;
+      }
+      i += 1;
+    }
+    return i !== baseline.length;
+  }
+
   const cardEditor = document.querySelector('[data-card-editor]');
   if (cardEditor) {
-    const snapshot = () => new URLSearchParams(new FormData(cardEditor));
-    const initial = snapshot().toString();
+    const initial = formEntries(new FormData(cardEditor));
     const errorMessage = cardEditor.querySelector('[data-card-error]');
     const cardStatus = document.querySelector('[data-card-status]');
     const cardSaveButton = document.querySelector('button[type="submit"][form="card-edit-form"]');
@@ -442,12 +477,13 @@
     let saved = false;
     const renderCardState = (state, text) => {
       if (!cardStatus) return;
-      cardStatus.className = `editor-status${state === 'dirty' ? ' is-dirty' : ''}${state === 'error' ? ' is-error' : ''}`;
-      cardStatus.textContent = text;
+      const nextClass = `editor-status${state === 'dirty' ? ' is-dirty' : ''}${state === 'error' ? ' is-error' : ''}`;
+      if (cardStatus.className !== nextClass) cardStatus.className = nextClass;
+      if (cardStatus.textContent !== text) cardStatus.textContent = text;
     };
     const refreshCardState = () => {
       if (saving) return;
-      const dirty = snapshot().toString() !== initial;
+      const dirty = isFormDirty(cardEditor, initial);
       renderCardState(dirty ? 'dirty' : 'clean', dirty ? '有未保存的更改' : '所有更改均已保存');
     };
     cardEditor.addEventListener('input', refreshCardState);
@@ -456,7 +492,7 @@
     bindEditorSave(cardEditor, async event => {
       event.preventDefault();
       if (saving) return;
-      const body = snapshot();
+      const body = new URLSearchParams(new FormData(cardEditor));
       const submitter = event.submitter || cardSaveButton;
       saving = true;
       cardEditor.inert = true;
@@ -495,7 +531,7 @@
       if (!saving) cardEditor.requestSubmit();
     });
     window.addEventListener('beforeunload', event => {
-      if (saved || (!saving && snapshot().toString() === initial)) return;
+      if (saved || (!saving && !isFormDirty(cardEditor, initial))) return;
       if (window.workstationDialog?.mayLeave(event)) return;
       event.preventDefault();
       event.returnValue = '';
@@ -525,23 +561,24 @@
   if (editorForm) {
     const status = editorForm.querySelector('[data-editor-status]');
     const saveButton = editorForm.querySelector('[data-editor-save]');
-    const serializeEditor = () => new URLSearchParams(new FormData(editorForm)).toString();
+    const isNewInput = editorForm.querySelector('[name="isNew"]');
     // 恢复页的基线也是载入时的内容：没改就能离开。「恢复内容尚未保存」只是提示，
     // 不当成未保存的更改去拦截离开和退出。
-    let baseline = serializeEditor();
+    let baseline = formEntries(new FormData(editorForm));
     const recovered = editorForm.dataset?.recovered === '1';
     let saving = false;
     let navigating = false;
 
     const renderEditorState = (state, message) => {
       if (!status) return;
-      status.className = `editor-status${state === 'dirty' ? ' is-dirty' : ''}${state === 'error' ? ' is-error' : ''}`;
-      status.textContent = message;
+      const nextClass = `editor-status${state === 'dirty' ? ' is-dirty' : ''}${state === 'error' ? ' is-error' : ''}`;
+      if (status.className !== nextClass) status.className = nextClass;
+      if (status.textContent !== message) status.textContent = message;
     };
     const refreshEditorState = () => {
       if (saving) return;
-      const dirty = serializeEditor() !== baseline;
-      const newNote = editorForm.querySelector('[name="isNew"]')?.value === '1';
+      const dirty = isFormDirty(editorForm, baseline);
+      const newNote = isNewInput?.value === '1';
       const cleanMessage = recovered ? '已载入恢复内容，保存后才会写入笔记' : newNote ? '新笔记尚未保存' : '所有更改均已保存';
       renderEditorState(dirty ? 'dirty' : 'clean', dirty ? '有未保存的更改' : cleanMessage);
     };
@@ -598,14 +635,14 @@
           lockPath = true;
           document.body.dataset.notePath = savedPath;
         }
-        const savedSnapshot = new URLSearchParams(submitted);
-        savedSnapshot.set('path', savedPath);
-        if (payload.hash) savedSnapshot.set('expectedHash', payload.hash);
-        savedSnapshot.set('isNew', '0');
-        if (autoPath) savedSnapshot.set('autoPath', '0');
-        baseline = savedSnapshot.toString();
+        let savedSnapshot = formEntries(submitted);
+        savedSnapshot = setFormEntry(savedSnapshot, 'path', savedPath);
+        if (payload.hash) savedSnapshot = setFormEntry(savedSnapshot, 'expectedHash', payload.hash);
+        savedSnapshot = setFormEntry(savedSnapshot, 'isNew', '0');
+        if (autoPath) savedSnapshot = setFormEntry(savedSnapshot, 'autoPath', '0');
+        baseline = savedSnapshot;
         await window.workstationDrafts?.saved(submitted, savedPath);
-        const dirty = serializeEditor() !== baseline;
+        const dirty = isFormDirty(editorForm, baseline);
         if (dirty) {
           renderEditorState('dirty', '提交时的版本已保存；还有未保存的更改');
           notify('已保存提交时的版本，继续编辑的内容仍待保存。', { type: 'info' });
@@ -645,7 +682,7 @@
     refreshEditorState();
     window.addEventListener('beforeunload', event => {
       if (navigating) return;
-      const dirty = serializeEditor() !== baseline;
+      const dirty = isFormDirty(editorForm, baseline);
       if (!saving && !dirty) return;
       // 先把草稿发出去：接下来要是选了「离开」，刚打的几个字也能在「历史与草稿」里找回。
       if (dirty) window.workstationDrafts?.flush?.({ leaving: true });
@@ -674,10 +711,18 @@
     let generation = 0;
     let wasIncomplete = false;
     let lastPhase = '';
+    let paused = false;
 
     function schedule(delay, token = generation) {
       if (token !== generation) return;
       if (timer) clearTimeout(timer);
+      timer = null;
+      // 窗口最小化或后台隐藏时暂停轮询，恢复可见时立刻补查一次，降低空闲 CPU 与 IPC 唤醒。
+      if (document.hidden === true) {
+        paused = true;
+        return;
+      }
+      paused = false;
       timer = setTimeout(() => {
         timer = null;
         poll(token);
@@ -806,6 +851,19 @@
     });
 
     refresh?.addEventListener('click', () => window.location.reload());
+
+    document.addEventListener?.('visibilitychange', () => {
+      if (document.hidden === true) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+          paused = true;
+        }
+      } else if (paused) {
+        paused = false;
+        poll(generation);
+      }
+    });
 
     poll(generation);
   }

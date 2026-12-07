@@ -71,17 +71,57 @@ function resolveResourceHref(src, notePath, { encoded = false } = {}) {
 // html: false —— 笔记正文里的原始 HTML 不渲染：资料库会经 Git 从别的设备同步过来，
 // 正文不该有机会在应用里执行脚本。
 // 代码高亮在服务端做完，页面上只是带 class 的 span，不需要再跑脚本。
-// 只登记科研笔记里常见的语言；没写语言或写了不认识的语言就不着色，不去猜。
-const HIGHLIGHT_LANGUAGES = [
-  'python', 'bash', 'shell', 'r', 'latex', 'json', 'yaml', 'ini', 'javascript', 'typescript',
-  'c', 'cpp', 'java', 'matlab', 'julia', 'sql', 'rust', 'go', 'xml', 'markdown', 'diff'
-];
-for (const name of HIGHLIGHT_LANGUAGES) hljs.registerLanguage(name, require(`highlight.js/lib/languages/${name}`));
-hljs.registerAliases(['toml'], { languageName: 'ini' });
+// 只登记科研笔记里常见的语言；按需延迟加载语法定义，降低冷启动耗时和常驻内存。
+const HIGHLIGHT_ALIASES = {
+  python: ['python', 'py', 'gyp', 'ipython'],
+  bash: ['bash', 'sh', 'zsh'],
+  shell: ['shell', 'console', 'shellsession'],
+  r: ['r'],
+  latex: ['latex', 'tex'],
+  json: ['json', 'jsonc', 'json5'],
+  yaml: ['yaml', 'yml'],
+  ini: ['ini', 'toml'],
+  javascript: ['javascript', 'js', 'jsx', 'mjs', 'cjs'],
+  typescript: ['typescript', 'ts', 'tsx', 'mts', 'cts'],
+  c: ['c', 'h'],
+  cpp: ['cpp', 'cc', 'c++', 'h++', 'hpp', 'hh', 'hxx', 'cxx'],
+  java: ['java', 'jsp'],
+  matlab: ['matlab'],
+  julia: ['julia'],
+  sql: ['sql'],
+  rust: ['rust', 'rs'],
+  go: ['go', 'golang'],
+  xml: ['xml', 'html', 'xhtml', 'rss', 'atom', 'xjb', 'xsd', 'xsl', 'plist', 'wsf', 'svg'],
+  markdown: ['markdown', 'md', 'mkdown', 'mkd'],
+  diff: ['diff', 'patch']
+};
+const HIGHLIGHT_DEPS = {
+  shell: ['bash'],
+  javascript: ['xml'],
+  typescript: ['xml'],
+  xml: ['javascript'],
+  markdown: ['xml']
+};
+const ALIAS_TO_LANGUAGE = new Map();
+for (const [language, aliases] of Object.entries(HIGHLIGHT_ALIASES)) {
+  for (const alias of aliases) ALIAS_TO_LANGUAGE.set(alias, language);
+}
+const loadedLanguages = new Set();
+
+function ensureHighlightLanguage(name) {
+  const canonical = ALIAS_TO_LANGUAGE.get(name);
+  if (!canonical) return false;
+  if (loadedLanguages.has(canonical)) return true;
+  loadedLanguages.add(canonical);
+  for (const dep of HIGHLIGHT_DEPS[canonical] || []) ensureHighlightLanguage(dep);
+  hljs.registerLanguage(canonical, require(`highlight.js/lib/languages/${canonical}`));
+  if (canonical === 'ini') hljs.registerAliases(['toml'], { languageName: 'ini' });
+  return true;
+}
 
 function highlightCode(source, language) {
   const name = String(language || '').trim().toLowerCase();
-  if (!name || !hljs.getLanguage(name)) return '';
+  if (!name || !ensureHighlightLanguage(name) || !hljs.getLanguage(name)) return '';
   try {
     return hljs.highlight(source, { language: name, ignoreIllegals: true }).value;
   } catch {
@@ -96,23 +136,65 @@ const md = new MarkdownIt({
   highlight: highlightCode
 });
 
+// 有界 LRU 缓存：同一篇笔记预览、卡片复习、重复公式免于反复执行 KaTeX 排版。
+// 含宏定义或当前文档已累计自定义宏时跳过缓存，保持跨公式宏语义完全一致。
+// 同时限制条数与总字符预算，避免大公式 HTML 堆积占用过多常驻内存。
+const KATEX_CACHE_LIMIT = 1536;
+const KATEX_CACHE_MAX_CHARS = 6_000_000;
+const katexCache = new Map();
+let katexCacheChars = 0;
+const KATEX_MACRO_PATTERN = /\\(?:g?def|[ex]def|let|global|(?:re|provide)?newcommand|DeclareMathOperator)\b/;
+
+function katexCacheGet(key) {
+  const hit = katexCache.get(key);
+  if (hit === undefined) return undefined;
+  katexCache.delete(key);
+  katexCache.set(key, hit);
+  return hit;
+}
+
+function katexCacheSet(key, value) {
+  if (value.length > 65_536) return;
+  while (katexCache.size >= KATEX_CACHE_LIMIT || katexCacheChars + value.length > KATEX_CACHE_MAX_CHARS) {
+    const oldest = katexCache.entries().next().value;
+    if (!oldest) break;
+    katexCache.delete(oldest[0]);
+    katexCacheChars -= oldest[1].length;
+  }
+  katexCache.set(key, value);
+  katexCacheChars += value.length;
+}
+
 installMathSyntax(md, (content, displayMode, env) => {
+  const macros = env.mathMacros || (env.mathMacros = {});
+  const hasMacros = Object.keys(macros).length > 0;
+  const cacheable = !hasMacros && !KATEX_MACRO_PATTERN.test(content);
+  const cacheKey = cacheable ? (displayMode ? 'D:' : 'I:') + content : '';
+  if (cacheable) {
+    const cached = katexCacheGet(cacheKey);
+    if (cached !== undefined) return cached;
+  }
+
   const source = displayMode ? '$$\n' + content.trim() + '\n$$' : '$' + content + '$';
   let html;
+  let ok = false;
   try {
     html = katex.renderToString(content, {
       displayMode, output: 'htmlAndMathml', trust: false, throwOnError: true,
       strict: 'ignore', maxExpand: 1000, maxSize: 20,
-      macros: env.mathMacros || (env.mathMacros = {})
+      macros
     });
     if (!displayMode) html = '<inline-math>' + html + '</inline-math>';
+    ok = true;
   } catch {
     // 语法错误之外，嵌套太深的公式会让 KaTeX 栈溢出（RangeError）：同样只显示源码，
     // 不能让一条公式把整篇笔记变成 500。
     html = '<code class="math-error" title="公式暂无法渲染，请检查语法">' + md.utils.escapeHtml(source) + '</code>';
   }
   const tag = displayMode ? 'div' : 'span';
-  return '<' + tag + ' class="math-source' + (displayMode ? ' math-display' : '') + '" data-math-source="' + md.utils.escapeHtml(source) + '">' + html + '</' + tag + '>';
+  const rendered = '<' + tag + ' class="math-source' + (displayMode ? ' math-display' : '') + '" data-math-source="' + md.utils.escapeHtml(source) + '">' + html + '</' + tag + '>';
+  if (cacheable && ok && Object.keys(macros).length === 0) katexCacheSet(cacheKey, rendered);
+  return rendered;
 });
 const renderMathBlock = md.renderer.rules.math_block;
 md.renderer.rules.math_block = (tokens, index, options, env, self) => {
@@ -219,7 +301,7 @@ function dueLabel(date, today, done) {
 
 md.core.ruler.push('task_items', state => {
   const tokens = state.tokens;
-  const today = state.env.today || toLocalDate(new Date());
+  let today = state.env.today || '';
   // markdown-it 已把 \r\n 和单独的 \r 都归一成 \n：行号按这个算，抽取和写回也按
   // /\r\n|\r|\n/ 切行，三处才对得上（以前写回只认 \n，点 A 改到 B）。
   let sourceLines = null;
@@ -231,6 +313,7 @@ md.core.ruler.push('task_items', state => {
     const first = children[0];
     const match = first?.type === 'text' ? first.content.match(TASK_PREFIX) : null;
     if (!match) continue;
+    if (!today) today = toLocalDate(new Date());
     const done = match[1].toLowerCase() === 'x';
     first.content = first.content.slice(match[0].length);
     tokens[index - 2].attrJoin('class', done ? 'task-item is-done' : 'task-item');
@@ -299,6 +382,7 @@ function assignAnchors(tokens) {
     if (!inline || inline.type !== 'inline') continue;
     headings.push({ index, base: headingFragment(inline.content) });
   }
+  if (!headings.length) return;
 
   // 每个显式标题 base 都预留给它第一次出现。否则前面的重复 `Foo` 会抢走
   // 后面显式 `Foo-2` 的 H-foo-2，使 [[#Foo-2]] 错跳到重复的 Foo。
@@ -347,6 +431,7 @@ function markdownDestination(href) {
  */
 function replaceWikilinks(markdown, resolve, notePath = '', { linkMissing = true } = {}) {
   const source = String(markdown ?? '');
+  if (!source.includes('[[')) return source;
   const masked = maskMath(maskCode(source));
   const replacements = [];
 
@@ -448,7 +533,8 @@ function collectOutline(tokens, outline) {
 }
 
 function readingTokens(visible, resolve, env, { title, readOnly, anchors = true }) {
-  const source = replaceWikilinks(visible.replace(/\r\n?/g, '\n'), resolve, env.notePath, { linkMissing: !readOnly });
+  const normalized = visible.includes('\r') ? visible.replace(/\r\n?/g, '\n') : visible;
+  const source = replaceWikilinks(normalized, resolve, env.notePath, { linkMissing: !readOnly });
   const tokens = md.parse(source, env);
   if (title) dropLeadingTitle(tokens, title);
   if (anchors) assignAnchors(tokens);
@@ -474,9 +560,47 @@ function readingContextBlocks(visible, resolve, { notePath = '', title = '', rea
   return blocks;
 }
 
+const SNIPPET_HTML_CACHE_LIMIT = 1024;
+const SNIPPET_HTML_MAX_INPUT = 2000;
+const SNIPPET_HTML_MAX_OUTPUT = 4096;
+const SNIPPET_HTML_MAX_TOTAL_CHARS = 2_000_000;
+const snippetHtmlCache = new Map();
+let snippetHtmlChars = 0;
+
 function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = true, images = true, today = '', taskToggle = false, title = '', readOnly = false, outline = null } = {}) {
+  const visible = stripMachineDirectives(body);
+  // 卡片正反面等短文本渲染（无锚点、无目录、无交互待办）：先按实时解析器展开双链，
+  // 对不含待办日期依赖的短输出做带字节预算的 LRU 缓存（含大公式的输出已由 katexCache 兜底，避免双份常驻内存）。
+  if (!anchors && !taskToggle && !title && !outline && !notePath) {
+    const normalized = visible.includes('\r') ? visible.replace(/\r\n?/g, '\n') : visible;
+    const source = replaceWikilinks(normalized, resolve, '', { linkMissing: !readOnly });
+    const cacheable = source.length <= SNIPPET_HTML_MAX_INPUT && !/\[[ xX]\]/.test(source);
+    const cacheKey = cacheable ? (images ? '1:' : '0:') + source : '';
+    if (cacheable) {
+      const cached = snippetHtmlCache.get(cacheKey);
+      if (cached !== undefined) {
+        snippetHtmlCache.delete(cacheKey);
+        snippetHtmlCache.set(cacheKey, cached);
+        return cached;
+      }
+    }
+    const env = { notePath: '', images, today, taskToggle: false };
+    const tokens = md.parse(source, env);
+    const html = md.renderer.render(tokens, md.options, env);
+    if (cacheable && html.length <= SNIPPET_HTML_MAX_OUTPUT) {
+      while (snippetHtmlCache.size >= SNIPPET_HTML_CACHE_LIMIT || snippetHtmlChars + html.length > SNIPPET_HTML_MAX_TOTAL_CHARS) {
+        const oldest = snippetHtmlCache.entries().next().value;
+        if (!oldest) break;
+        snippetHtmlCache.delete(oldest[0]);
+        snippetHtmlChars -= oldest[1].length;
+      }
+      snippetHtmlCache.set(cacheKey, html);
+      snippetHtmlChars += html.length;
+    }
+    return html;
+  }
   const env = { notePath, images, today, taskToggle };
-  const tokens = readingTokens(stripMachineDirectives(body), resolve, env, { title, readOnly, anchors });
+  const tokens = readingTokens(visible, resolve, env, { title, readOnly, anchors });
   if (outline) collectOutline(tokens, outline);
   return md.renderer.render(tokens, md.options, env);
 }
@@ -494,7 +618,8 @@ function listTaskItems(body, { includeDates = false } = {}) {
 // 只需要块结构，不解析行内格式。保留标题里的 Markdown 原文。
 function firstMarkdownHeading(body) {
   const tokens = [];
-  md.block.parse(body.replace(/\r\n?/g, '\n'), md, {}, tokens);
+  const normalized = body.includes('\r') ? body.replace(/\r\n?/g, '\n') : body;
+  md.block.parse(normalized, md, {}, tokens);
   const index = tokens.findIndex((token, i) => token.type === 'heading_open' && token.tag === 'h1'
     && token.markup === '#' && token.level === 0 && tokens[i + 1].content.trim());
   return index < 0 ? '' : tokens[index + 1].content.trim();

@@ -34,12 +34,17 @@ function collectInlineRanges(content, source, cursor, env, result) {
   const ranges = [];
   md.inline.parse(content, md, { ...env, base: 0, ranges }, []);
   const offsets = new Map();
-  for (const match of content.matchAll(/`/g)) {
+  let pos = content.indexOf('`');
+  while (pos !== -1) {
     const offset = source.indexOf('`', cursor);
-    offsets.set(match.index, offset);
+    offsets.set(pos, offset);
     cursor = offset + 1;
+    pos = content.indexOf('`', pos + 1);
   }
-  for (const [start, end] of ranges) result.push([offsets.get(start), offsets.get(end - 1) + 1]);
+  for (let i = 0; i < ranges.length; i += 1) {
+    const [start, end] = ranges[i];
+    result.push([offsets.get(start), offsets.get(end - 1) + 1]);
+  }
   return cursor;
 }
 
@@ -48,14 +53,24 @@ function collectInlineRanges(content, source, cursor, env, result) {
 function maskCode(markdown) {
   const text = String(markdown ?? '');
   if (!/`|~~~|\t| {4}/.test(text)) return text;
+  const hasCR = text.includes('\r');
   const starts = [0];
-  for (const match of text.matchAll(/\r\n?|\n/g)) starts.push(match.index + match[0].length);
+  if (!hasCR) {
+    let pos = text.indexOf('\n');
+    while (pos !== -1) {
+      starts.push(pos + 1);
+      pos = text.indexOf('\n', pos + 1);
+    }
+  } else {
+    for (const match of text.matchAll(/\r\n?|\n/g)) starts.push(match.index + match[0].length);
+  }
   const tokens = [];
   const env = {};
-  md.block.parse(text.replace(/\r\n?/g, '\n'), md, env, tokens);
+  md.block.parse(hasCR ? text.replace(/\r\n?/g, '\n') : text, md, env, tokens);
   const ranges = [];
   let inlineCursor = 0;
-  for (const { type, map, content } of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const { type, map, content } = tokens[i];
     if (type === 'fence' || type === 'code_block') {
       ranges.push([starts[map[0]], starts[map[1]] ?? text.length]);
     } else if (type === 'tr_open') {
@@ -66,13 +81,15 @@ function maskCode(markdown) {
       inlineCursor = collectInlineRanges(content, text, inlineCursor, env, ranges);
     }
   }
-  const parts = [];
+  if (!ranges.length) return text;
+  let result = '';
   let cursor = 0;
-  for (const [start, end] of ranges) {
-    parts.push(text.slice(cursor, start), text.slice(start, end).replace(/[^\r\n]/g, ' '));
+  for (let i = 0; i < ranges.length; i += 1) {
+    const [start, end] = ranges[i];
+    result += text.slice(cursor, start) + text.slice(start, end).replace(/[^\r\n]/g, ' ');
     cursor = end;
   }
-  return parts.join('') + text.slice(cursor);
+  return result + text.slice(cursor);
 }
 
 module.exports = { maskCode };

@@ -1,6 +1,10 @@
 <%- include('partials/head') %>
 <%
-  const plain = value => ui.plainSnippet(String(value || '').replace(/\$\$?([^$]+)\$\$?/g, '$1'));
+  const plain = value => {
+    const str = String(value || '');
+    return ui.plainSnippet(str.includes('$') ? str.replace(/\$\$?([^$]+)\$\$?/g, '$1') : str);
+  };
+  const encodedReturnTo = encodeURIComponent(returnTo);
 %>
 <div class="narrow cards-page">
 
@@ -38,7 +42,7 @@
           <% if (readOnly) { %>
             <span class="card-row-front"><%- ui.cardPreview(card.front) %></span>
           <% } else { %>
-            <a class="card-row-front" href="/cards/edit?id=<%= encodeURIComponent(card.id) %>&returnTo=<%= encodeURIComponent(returnTo) %>"><%- ui.cardPreview(card.front) %></a>
+            <a class="card-row-front" href="/cards/edit?id=<%= encodeURIComponent(card.id) %>&returnTo=<%= encodedReturnTo %>"><%- ui.cardPreview(card.front) %></a>
           <% } %>
           <span class="card-row-back"><%- ui.cardPreview(card.type === 'cloze' ? card.question : card.back) || '（背面为空）' %></span>
         </div>

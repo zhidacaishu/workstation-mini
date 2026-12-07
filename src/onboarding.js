@@ -22,8 +22,8 @@ const isKnowledgeNote = notePath => !notePath.startsWith('calendar/');
 
 async function onboardingProgress({ db, review, recent = [] }) {
   const done = {
-    note: db.listPaths().some(isKnowledgeNote),
-    task: db.listTasks({ includeDone: true }).length > 0,
+    note: typeof db.hasKnowledgeNote === 'function' ? db.hasKnowledgeNote() : db.listPaths().some(isKnowledgeNote),
+    task: typeof db.hasAnyTask === 'function' ? db.hasAnyTask() : db.listTasks({ includeDone: true }).length > 0,
     card: (await review.allCards()).length > 0,
     // 复习事件按设备分文件追加；有任何一条就说明完整走过一次复习。
     review: (await review.store.readEvents()).length > 0

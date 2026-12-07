@@ -9,11 +9,13 @@
     return /\.md$/i.test(cleaned) ? cleaned : cleaned + '.md';
   };
   const pathInput = form.querySelector('[name="path"]');
+  const bodyInput = form.querySelector('[name="body"]');
+  const expectedHashInput = form.querySelector('[name="expectedHash"]');
   const snapshot = () => ({
     path: notePath(pathInput.value),
     folder: pathInput.dataset?.folder,
-    raw: form.querySelector('[name="body"]').value,
-    baseHash: form.querySelector('[name="expectedHash"]').value
+    raw: bodyInput.value,
+    baseHash: expectedHashInput.value
   });
   // 恢复页也以载入时的内容为基线：不改就不另存一份重复的草稿。
   let baseline = snapshot();
@@ -23,7 +25,7 @@
   let persisted = false;
   const id = form.dataset.draftId;
   const same = (a, b) => a && b && a.path === b.path && a.raw === b.raw;
-  const show = message => { if (status) status.textContent = message; };
+  const show = message => { if (status && status.textContent !== message) status.textContent = message; };
   // 离开页面时发出的草稿请求要带 keepalive，页面卸载后浏览器才会把它发完。
   // keepalive 的请求体上限约 64KB，更长的草稿只能按普通请求尽力发出。
   const KEEPALIVE_LIMIT = 60_000;
@@ -77,7 +79,8 @@
   }
   function schedule() {
     clearTimeout(timer);
-    show(same(snapshot(), baseline) ? '' : '有新改动，等待保存草稿…');
+    const dirty = bodyInput.value !== baseline.raw || notePath(pathInput.value) !== baseline.path;
+    show(dirty ? '有新改动，等待保存草稿…' : '');
     timer = setTimeout(flush, 750);
   }
   form.addEventListener('input', schedule);

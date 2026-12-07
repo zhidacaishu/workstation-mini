@@ -22,6 +22,7 @@ const RATING_LABELS = [
 // 有扰动就不成立了。ts-fsrs 当前默认就是 false，但这条性质太关键，
 // 不能依赖库的默认值 —— 哪天上游改了默认值，同步会静默错乱。
 const FSRS_PARAMETERS = generatorParameters({ enable_fuzz: false });
+const FSRS_SCHEDULER = fsrs(FSRS_PARAMETERS);
 
 /** 事件日志文件名：按「年月 + 设备」分文件，不同设备写不同文件，git 合并永不冲突。 */
 function reviewLogName(dateString, device) {
@@ -143,6 +144,8 @@ async function readEvents(vaultDir) {
  * 现在评一张卡只会让本设备当月那一个文件失效；git 拉下别的设备的记录也只重读那几个文件。
  * generation 在任何文件变化时加一，上层据此决定要不要重放。
  */
+const LOG_READ_CONCURRENCY = 16;
+
 function createEventCache(vaultDir) {
   let files = new Map();
   let generation = 0;
@@ -152,23 +155,43 @@ function createEventCache(vaultDir) {
     const directory = path.join(vaultDir, REVIEWS_DIR);
     const names = await listLogFiles(vaultDir);
     let changed = names.length !== files.size;
+    // 限制并发打开的文件描述符数量，避免日志按月累积到数百个时触发 EMFILE。
+    const entries = new Array(names.length);
+    let cursor = 0;
+    async function worker() {
+      for (;;) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= names.length) return;
+        const name = names[index];
+        let stats;
+        try {
+          stats = await fsp.stat(path.join(directory, name));
+        } catch (error) {
+          if (error.code === 'ENOENT') {
+            entries[index] = { name, missing: true };
+            continue;
+          }
+          throw error;
+        }
+        const key = `${stats.size}:${stats.mtimeMs}:${stats.ino}`;
+        const cached = files.get(name);
+        if (cached && cached.key === key) {
+          entries[index] = { name, entry: cached, changed: false };
+          continue;
+        }
+        const raw = await fsp.readFile(path.join(directory, name), 'utf8');
+        entries[index] = { name, entry: { key, events: parseEventLines(name, raw) }, changed: true };
+      }
+    }
+    if (names.length) {
+      await Promise.all(Array.from({ length: Math.min(LOG_READ_CONCURRENCY, names.length) }, worker));
+    }
     const next = new Map();
-    for (const name of names) {
-      let stats;
-      try {
-        stats = await fsp.stat(path.join(directory, name));
-      } catch (error) {
-        if (error.code === 'ENOENT') { changed = true; continue; }
-        throw error;
-      }
-      const key = `${stats.size}:${stats.mtimeMs}:${stats.ino}`;
-      const cached = files.get(name);
-      if (cached && cached.key === key) {
-        next.set(name, cached);
-        continue;
-      }
-      changed = true;
-      next.set(name, { key, events: parseEventLines(name, await fsp.readFile(path.join(directory, name), 'utf8')) });
+    for (const item of entries) {
+      if (item.missing) { changed = true; continue; }
+      if (item.changed) changed = true;
+      next.set(item.name, item.entry);
     }
     files = next;
     if (changed || !snapshot) {
@@ -213,13 +236,14 @@ function compareEvents(left, right) {
  * 把事件按时间排好一条条喂给 next() 就是正确答案。这也是多台设备能够
  * 独立复习的前提：各自追加，pull 之后重放即可合并。
  */
-function replay(events, cardIds) {
-  const scheduler = fsrs(FSRS_PARAMETERS);
+function replay(events, cardIds, { alreadyActive = false } = {}) {
+  const scheduler = FSRS_SCHEDULER;
   const known = cardIds ? new Set(cardIds) : null;
   const byCard = new Map();
   const seenEventIds = new Set();
 
-  for (const event of activeEvents(events).sort(compareEvents)) {
+  const ordered = (alreadyActive ? events.slice() : activeEvents(events)).sort(compareEvents);
+  for (const event of ordered) {
     if (event.eventId) {
       if (seenEventIds.has(event.eventId)) continue;
       seenEventIds.add(event.eventId);
@@ -254,7 +278,6 @@ function replay(events, cardIds) {
 }
 
 const PREVIEW_RATINGS = [Rating.Again, Rating.Hard, Rating.Good, Rating.Easy];
-let previewScheduler = null;
 
 /** 评分按钮下的「下次复习」间隔，用最常见的单位：分钟、小时、天、个月、年。 */
 function intervalLabel(ms) {
@@ -270,34 +293,55 @@ function intervalLabel(ms) {
   return `${tenth(days / 365)} 年`;
 }
 
+let cachedNewCardPreview = null;
+
 /**
  * 按当前记忆状态预演四种评分，得出各自的下次复习间隔。
  * 「忘了」的卡会在本轮末尾重学，所以也预演一次「忘了」之后再出现时的间隔。
  */
 function previewIntervals(state, now = new Date()) {
-  previewScheduler ||= fsrs(FSRS_PARAMETERS);
+  if (!state?.fsrs) {
+    if (!cachedNewCardPreview) {
+      const base = new Date(0);
+      const labels = preview => PREVIEW_RATINGS.map(rating => intervalLabel(Math.max(0, preview[rating].card.due.getTime())));
+      const first = FSRS_SCHEDULER.repeat(createEmptyCard(base), base);
+      cachedNewCardPreview = {
+        intervals: labels(first),
+        relearnIntervals: labels(FSRS_SCHEDULER.repeat(first[Rating.Again].card, base))
+      };
+    }
+    return {
+      intervals: cachedNewCardPreview.intervals.slice(),
+      relearnIntervals: cachedNewCardPreview.relearnIntervals.slice()
+    };
+  }
   const at = now instanceof Date ? now : new Date(now);
-  const labels = preview => PREVIEW_RATINGS.map(rating => intervalLabel(Math.max(0, preview[rating].card.due.getTime() - at.getTime())));
-  const first = previewScheduler.repeat(state?.fsrs || createEmptyCard(at), at);
+  const atMs = at.getTime();
+  const labels = preview => PREVIEW_RATINGS.map(rating => intervalLabel(Math.max(0, preview[rating].card.due.getTime() - atMs)));
+  const first = FSRS_SCHEDULER.repeat(state.fsrs, at);
   return {
     intervals: labels(first),
-    relearnIntervals: labels(previewScheduler.repeat(first[Rating.Again].card, at))
+    relearnIntervals: labels(FSRS_SCHEDULER.repeat(first[Rating.Again].card, at))
   };
 }
 
 /** 没复习过的新卡：立刻到期，state 为 New。 */
-function newCardState(now) {
-  const card = createEmptyCard(now);
+function newCardStateFromIso(due) {
   return {
-    due: card.due.toISOString(),
-    stability: card.stability,
-    difficulty: card.difficulty,
+    due,
+    stability: 0,
+    difficulty: 0,
     reps: 0,
     lapses: 0,
     state: State.New,
     lastReview: null,
     reviewCount: 0
   };
+}
+
+function newCardState(now) {
+  const date = now instanceof Date ? now : new Date(now ?? Date.now());
+  return newCardStateFromIso(date.toISOString());
 }
 
 function createReviewStore({ vaultDir, device, now = () => new Date() }) {
@@ -446,6 +490,7 @@ module.exports = {
   readEvents,
   replay,
   newCardState,
+  newCardStateFromIso,
   previewIntervals,
   intervalLabel,
   createReviewStore

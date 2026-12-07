@@ -23,52 +23,6 @@
     return h >>> 0;
   }
 
-  // 同点或浮点精度耗尽时保留一个叶桶，不再递归平分（否则构树会栈溢出）。
-  function cell(x, y, size) {
-    return { x, y, size, mass: 0, cx: 0, cy: 0, maxR: 0, children: null, first: -1, rest: null };
-  }
-
-  function buildTree(nodes) {
-    if (!nodes.length) return null;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const p of nodes) {
-      minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
-    }
-    const root = cell(minX, minY, Math.max(1, maxX - minX, maxY - minY) + 1);
-
-    function addChild(q, index) {
-      const p = nodes[index], half = q.size / 2;
-      const right = p.x >= q.x + half, bottom = p.y >= q.y + half;
-      const quadrant = Number(right) + 2 * Number(bottom);
-      const child = q.children[quadrant] ??= cell(q.x + (right ? half : 0), q.y + (bottom ? half : 0), half);
-      insert(child, index);
-    }
-
-    function insert(q, index) {
-      const p = nodes[index];
-      q.mass++;
-      q.cx += (p.x - q.cx) / q.mass;
-      q.cy += (p.y - q.cy) / q.mass;
-      q.maxR = Math.max(q.maxR, p.r);
-      if (q.children) return addChild(q, index);
-      if (q.first < 0) { q.first = index; return; }
-      const first = nodes[q.first];
-      if (q.size < 1e-5 || (p.x === first.x && p.y === first.y)) {
-        (q.rest ??= []).push(index);
-        return;
-      }
-      q.children = new Array(4);
-      addChild(q, q.first);
-      if (q.rest) for (const i of q.rest) addChild(q, i);
-      q.first = -1; q.rest = null;
-      addChild(q, index);
-    }
-
-    for (let i = 0; i < nodes.length; i++) insert(root, i);
-    return root;
-  }
-
   function createSimulation(data, edges, initialOptions = {}) {
     const ranked = data.map(n => ({ n, key: String(n.id), hash: hashId(String(n.id)) }))
       .sort((a, b) => a.hash - b.hash || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -79,9 +33,10 @@
         y: Number.isFinite(n.y) ? coord(n.y) : radius * Math.sin(angle), vx: 0, vy: 0,
         r: Number.isFinite(r) ? clamp(r, 1, 100) : clamp(5 + Math.sqrt(Math.max(0, Number(n.degree) || 0)), 5, 16) };
     });
+    const count = nodes.length;
     const index = new Map(nodes.map((p, i) => [p.id, i]));
     const links = [];
-    const degrees = new Uint32Array(nodes.length);
+    const degrees = new Uint32Array(count);
     for (const { source, target } of edges) {
       const a = index.get(source), b = index.get(target);
       if (a == null || b == null || a === b) continue;
@@ -89,15 +44,146 @@
       degrees[a]++; degrees[b]++;
     }
     links.sort((l, r) => l.a - r.a || l.b - r.b);
-    for (const l of links) {
+    const linkCount = links.length;
+    const linkA = new Int32Array(linkCount);
+    const linkB = new Int32Array(linkCount);
+    const linkBias = new Float64Array(linkCount);
+    const linkWeight = new Float64Array(linkCount);
+    for (let i = 0; i < linkCount; i++) {
+      const l = links[i];
+      linkA[i] = l.a;
+      linkB[i] = l.b;
       // 高度节点分摊更多弹簧，不把星状网络的中心当作与每片叶子等重。
-      l.bias = degrees[l.b] / (degrees[l.a] + degrees[l.b]);
-      l.weight = 1 / Math.min(degrees[l.a], degrees[l.b]);
+      linkBias[i] = degrees[l.b] / (degrees[l.a] + degrees[l.b]);
+      linkWeight[i] = 1 / Math.min(degrees[l.a], degrees[l.b]);
     }
     const options = { ...defaults };
     const minDist = Number.isFinite(initialOptions.minDist) ? clamp(initialOptions.minDist, 1, 100) : 8;
-    const ax = new Float64Array(nodes.length), ay = new Float64Array(nodes.length);
-    let alpha = nodes.length ? 1 : 0, target = 0, initialized = false;
+    const minDist2 = minDist * minDist;
+    const px = new Float64Array(count), py = new Float64Array(count), pr = new Float64Array(count);
+    const ax = new Float64Array(count), ay = new Float64Array(count);
+    const nodeNext = new Int32Array(count);
+
+    // 扁平类型数组四叉树池：每帧复写，零堆对象分配，消除 Barnes-Hut 推演期间的 GC 抖动。
+    let cap = Math.max(64, count * 4);
+    let qx = new Float64Array(cap), qy = new Float64Array(cap), qSize = new Float64Array(cap);
+    let qCx = new Float64Array(cap), qCy = new Float64Array(cap), qMaxR = new Float64Array(cap);
+    let qMass = new Int32Array(cap), qFirst = new Int32Array(cap), qTail = new Int32Array(cap);
+    let qChild = new Int32Array(cap * 4);
+    let visitStack = new Int32Array(Math.max(256, cap));
+    let cellCount = 0;
+
+    function growPool() {
+      const nextCap = cap * 2;
+      const resizeF64 = src => { const dst = new Float64Array(nextCap); dst.set(src); return dst; };
+      const resizeI32 = (src, scale = 1) => { const dst = new Int32Array(nextCap * scale); dst.set(src); return dst; };
+      qx = resizeF64(qx); qy = resizeF64(qy); qSize = resizeF64(qSize);
+      qCx = resizeF64(qCx); qCy = resizeF64(qCy); qMaxR = resizeF64(qMaxR);
+      qMass = resizeI32(qMass); qFirst = resizeI32(qFirst); qTail = resizeI32(qTail);
+      qChild = resizeI32(qChild, 4);
+      if (visitStack.length < nextCap) visitStack = new Int32Array(nextCap);
+      cap = nextCap;
+    }
+
+    function allocCell(x, y, size) {
+      if (cellCount >= cap) growPool();
+      const id = cellCount++;
+      qx[id] = x; qy[id] = y; qSize[id] = size;
+      qCx[id] = 0; qCy[id] = 0; qMaxR[id] = 0;
+      qMass[id] = 0; qFirst[id] = -1; qTail[id] = -1;
+      const base = id * 4;
+      qChild[base] = -1; qChild[base + 1] = -1; qChild[base + 2] = -1; qChild[base + 3] = -1;
+      return id;
+    }
+
+    function insertNode(rootId, nodeIndex) {
+      let q = rootId;
+      const nx = px[nodeIndex], ny = py[nodeIndex], nr = pr[nodeIndex];
+      for (;;) {
+        const mass = qMass[q] + 1;
+        qMass[q] = mass;
+        qCx[q] += (nx - qCx[q]) / mass;
+        qCy[q] += (ny - qCy[q]) / mass;
+        if (nr > qMaxR[q]) qMaxR[q] = nr;
+
+        const first = qFirst[q];
+        if (first === -2) {
+          const half = qSize[q] * 0.5;
+          const right = nx >= qx[q] + half ? 1 : 0;
+          const bottom = ny >= qy[q] + half ? 1 : 0;
+          const slot = q * 4 + right + bottom * 2;
+          let child = qChild[slot];
+          if (child === -1) {
+            child = allocCell(qx[q] + (right ? half : 0), qy[q] + (bottom ? half : 0), half);
+            qChild[slot] = child;
+          }
+          q = child;
+          continue;
+        }
+        if (first === -1) {
+          qFirst[q] = nodeIndex;
+          qTail[q] = nodeIndex;
+          nodeNext[nodeIndex] = -1;
+          return;
+        }
+        // 同点或浮点精度耗尽时保留一个叶桶，不再递归平分（否则构树会栈溢出）。
+        if (qSize[q] < 1e-5 || (nx === px[first] && ny === py[first])) {
+          nodeNext[qTail[q]] = nodeIndex;
+          qTail[q] = nodeIndex;
+          nodeNext[nodeIndex] = -1;
+          return;
+        }
+        // 分裂当前叶节点：把原有桶内节点依次下沉到对应象限。
+        qFirst[q] = -2;
+        qTail[q] = -1;
+        let existing = first;
+        while (existing !== -1) {
+          const next = nodeNext[existing];
+          nodeNext[existing] = -1;
+          const ex = px[existing], ey = py[existing];
+          const half = qSize[q] * 0.5;
+          const right = ex >= qx[q] + half ? 1 : 0;
+          const bottom = ey >= qy[q] + half ? 1 : 0;
+          const slot = q * 4 + right + bottom * 2;
+          let child = qChild[slot];
+          if (child === -1) {
+            child = allocCell(qx[q] + (right ? half : 0), qy[q] + (bottom ? half : 0), half);
+            qChild[slot] = child;
+          }
+          insertNode(child, existing);
+          existing = next;
+        }
+        const half = qSize[q] * 0.5;
+        const right = nx >= qx[q] + half ? 1 : 0;
+        const bottom = ny >= qy[q] + half ? 1 : 0;
+        const slot = q * 4 + right + bottom * 2;
+        let child = qChild[slot];
+        if (child === -1) {
+          child = allocCell(qx[q] + (right ? half : 0), qy[q] + (bottom ? half : 0), half);
+          qChild[slot] = child;
+        }
+        q = child;
+      }
+    }
+
+    function buildTree() {
+      if (!count) return -1;
+      cellCount = 0;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let i = 0; i < count; i++) {
+        const x = px[i], y = py[i];
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+      const span = Math.max(1, maxX - minX, maxY - minY) + 1;
+      const root = allocCell(minX, minY, span);
+      for (let i = 0; i < count; i++) insertNode(root, i);
+      return root;
+    }
+
+    let alpha = count ? 1 : 0, target = 0, initialized = false;
 
     // 对称的确定性微扰：即使很多节点在同一位置，仍有方向、无净漂移，不需要 Math.random。
     function pairAngle(i, j) {
@@ -105,60 +191,95 @@
       return (h / 0x100000000) * 2 * Math.PI + (i < j ? 0 : Math.PI);
     }
 
-    function repelPair(i, j) {
-      if (i === j) return;
-      const p = nodes[i], other = nodes[j];
-      let dx = p.x - other.x, dy = p.y - other.y;
-      let d = Math.sqrt(dx * dx + dy * dy);
-      if (d < 1e-6) {
-        const a = pairAngle(i, j);
-        d = 1e-6; dx = d * Math.cos(a); dy = d * Math.sin(a);
-      }
-      const overlap = Math.max(0, p.r + other.r + padding - d);
-      const f = alpha * (options.repelStrength / Math.max(d * d, minDist * minDist) + 0.42 * overlap) / d;
-      ax[i] += dx * f; ay[i] += dy * f;
-    }
-
-    function visit(i, q) {
-      if (!q.children) {
-        repelPair(i, q.first);
-        if (q.rest) for (const j of q.rest) repelPair(i, j);
-        return;
-      }
-      const p = nodes[i], dx = p.x - q.cx, dy = p.y - q.cy, d2 = dx * dx + dy * dy;
-      if (q.size * q.size < theta2 * d2) {
-        // 只近似足够远的格子。与当前节点的碰撞圆相交的格子必须逐叶处理，
-        // 同时保证当前节点不被它自己所在格子的总质量排斥。
-        const xGap = Math.max(q.x - p.x, 0, p.x - q.x - q.size);
-        const yGap = Math.max(q.y - p.y, 0, p.y - q.y - q.size);
-        if (xGap * xGap + yGap * yGap > (q.maxR + p.r + padding) ** 2) {
-          const f = alpha * options.repelStrength * q.mass / (Math.max(d2, minDist * minDist) * Math.sqrt(d2));
-          ax[i] += dx * f; ay[i] += dy * f;
-          return;
-        }
-      }
-      for (let k = 0; k < 4; k++) if (q.children[k]) visit(i, q.children[k]);
-    }
-
     function forces() {
-      const root = buildTree(nodes);
-      for (let i = 0; i < nodes.length; i++) {
-        const p = nodes[i], center = -options.centerStrength * 0.10 * alpha;
-        ax[i] = p.x * center; ay[i] = p.y * center;
-        if (!pinned(p.fx) || !pinned(p.fy)) visit(i, root);
+      for (let i = 0; i < count; i++) {
+        const p = nodes[i];
+        px[i] = p.x; py[i] = p.y; pr[i] = p.r;
       }
-      for (const l of links) {
-        const a = nodes[l.a], b = nodes[l.b];
-        let dx = b.x - a.x, dy = b.y - a.y;
+      const root = buildTree();
+      if (visitStack.length < cellCount + 4) {
+        visitStack = new Int32Array(Math.max(visitStack.length * 2, cellCount + 4));
+      }
+      // 将可能扩容的池数组绑定到局部变量，避免热循环中反复读取闭包槽位。
+      const lqx = qx, lqy = qy, lqSize = qSize;
+      const lqCx = qCx, lqCy = qCy, lqMaxR = qMaxR;
+      const lqMass = qMass, lqFirst = qFirst, lqChild = qChild;
+      const lStack = visitStack;
+      const center = -options.centerStrength * 0.10 * alpha;
+      const repelAlpha = alpha * options.repelStrength;
+      const alphaOverlap = alpha * 0.42;
+
+      for (let i = 0; i < count; i++) {
+        const p = nodes[i];
+        const nix = px[i], niy = py[i], nir = pr[i];
+        let fx = nix * center, fy = niy * center;
+        if (root >= 0 && (!pinned(p.fx) || !pinned(p.fy))) {
+          let sp = 0;
+          lStack[sp++] = root;
+          while (sp > 0) {
+            const q = lStack[--sp];
+            const first = lqFirst[q];
+            if (first !== -2) {
+              for (let j = first; j !== -1; j = nodeNext[j]) {
+                if (i === j) continue;
+                let dx = nix - px[j], dy = niy - py[j];
+                let d2 = dx * dx + dy * dy;
+                let d = Math.sqrt(d2);
+                if (d < 1e-6) {
+                  const a = pairAngle(i, j);
+                  d = 1e-6; d2 = 1e-12;
+                  dx = d * Math.cos(a); dy = d * Math.sin(a);
+                }
+                const overlap = nir + pr[j] + padding - d;
+                const denom = d2 > minDist2 ? d2 : minDist2;
+                const f = (repelAlpha / denom + (overlap > 0 ? alphaOverlap * overlap : 0)) / d;
+                fx += dx * f; fy += dy * f;
+              }
+              continue;
+            }
+            const dx = nix - lqCx[q], dy = niy - lqCy[q], d2 = dx * dx + dy * dy;
+            const size = lqSize[q];
+            if (size * size < theta2 * d2) {
+              // 只近似足够远的格子。与当前节点的碰撞圆相交的格子必须逐叶处理，
+              // 同时保证当前节点不被它自己所在格子的总质量排斥。
+              const rx = lqx[q], ry = lqy[q];
+              const xGap = nix < rx ? rx - nix : (nix > rx + size ? nix - rx - size : 0);
+              const yGap = niy < ry ? ry - niy : (niy > ry + size ? niy - ry - size : 0);
+              const rad = lqMaxR[q] + nir + padding;
+              if (xGap * xGap + yGap * yGap > rad * rad) {
+                const denom = d2 > minDist2 ? d2 : minDist2;
+                const f = repelAlpha * lqMass[q] / (denom * Math.sqrt(d2));
+                fx += dx * f; fy += dy * f;
+                continue;
+              }
+            }
+            const base = q << 2;
+            // 倒序入栈以保持与 0..3 顺序遍历完全一致的浮点累加次序。
+            const c3 = lqChild[base + 3]; if (c3 !== -1) lStack[sp++] = c3;
+            const c2 = lqChild[base + 2]; if (c2 !== -1) lStack[sp++] = c2;
+            const c1 = lqChild[base + 1]; if (c1 !== -1) lStack[sp++] = c1;
+            const c0 = lqChild[base];     if (c0 !== -1) lStack[sp++] = c0;
+          }
+        }
+        ax[i] = fx; ay[i] = fy;
+      }
+
+      const linkAlpha = alpha * options.linkStrength;
+      const linkDist = options.linkDistance;
+      for (let i = 0; i < linkCount; i++) {
+        const a = linkA[i], b = linkB[i];
+        let dx = px[b] - px[a], dy = py[b] - py[a];
         let d = Math.sqrt(dx * dx + dy * dy);
         if (d < 1e-6) {
-          const angle = pairAngle(l.b, l.a);
+          const angle = pairAngle(b, a);
           d = 1e-6; dx = d * Math.cos(angle); dy = d * Math.sin(angle);
         }
-        const rest = options.linkDistance + a.r + b.r;
-        const f = alpha * options.linkStrength * l.weight * (d - rest) / d;
-        ax[l.a] += dx * f * l.bias; ay[l.a] += dy * f * l.bias;
-        ax[l.b] -= dx * f * (1 - l.bias); ay[l.b] -= dy * f * (1 - l.bias);
+        const rest = linkDist + pr[a] + pr[b];
+        const f = linkAlpha * linkWeight[i] * (d - rest) / d;
+        const bias = linkBias[i];
+        const fx = dx * f, fy = dy * f;
+        ax[a] += fx * bias; ay[a] += fy * bias;
+        ax[b] -= fx * (1 - bias); ay[b] -= fy * (1 - bias);
       }
     }
 

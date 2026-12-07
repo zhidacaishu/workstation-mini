@@ -9,7 +9,9 @@ const path = require('node:path');
 // 只有真正要碰文件系统时才转成平台原生分隔符。
 
 function toPosix(value) {
-  return String(value ?? '').replaceAll('\\', '/').replace(/\/+/g, '/');
+  const text = String(value ?? '');
+  if (!text.includes('\\') && !text.includes('//')) return text;
+  return text.replaceAll('\\', '/').replace(/\/+/g, '/');
 }
 
 function samePath(left, right, platform = process.platform) {
@@ -110,7 +112,7 @@ function isSafeRelativePath(relativePath) {
   return !segments.some(segment => {
     if (segment === '..' || segment === '.' || segment === '') return true;
     if (/[<>:"|?*]/.test(segment) || /[ .]$/.test(segment)) return true;
-    if ([...segment].some(character => character.charCodeAt(0) < 32)) return true;
+    if (/[\x00-\x1f]/.test(segment)) return true;
     const stem = segment.split('.')[0].replace(/[ .]+$/g, '');
     return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem);
   });
@@ -137,8 +139,9 @@ function toAbsolute(vaultDir, relativePath) {
  * 笔记所属的分区：`diary/2026-08-06.md` → `diary`。顶层文件返回空串。
  */
 function sectionOf(relativePath) {
-  const segments = toPosix(relativePath).split('/');
-  return segments.length > 1 ? segments[0] : '';
+  const posix = toPosix(relativePath);
+  const slash = posix.indexOf('/');
+  return slash > 0 ? posix.slice(0, slash) : '';
 }
 
 /**
@@ -146,18 +149,31 @@ function sectionOf(relativePath) {
  * `notes/diary/2026-08-06.md` → `notes/diary/2026-08-06`
  */
 function stripExtension(relativePath) {
-  return toPosix(relativePath).replace(/\.md$/i, '');
+  const posix = toPosix(relativePath);
+  if (posix.length >= 3 && posix.charCodeAt(posix.length - 3) === 46) {
+    const c1 = posix.charCodeAt(posix.length - 2);
+    const c2 = posix.charCodeAt(posix.length - 1);
+    if ((c1 === 109 || c1 === 77) && (c2 === 100 || c2 === 68)) return posix.slice(0, -3);
+  }
+  return posix;
 }
 
 // 写进 [[...]] 或待建笔记 URL 的目标需要能还原文件名。foo.md.md 的最后一层不能省略。
 function wikilinkTarget(value) {
-  const path = toPosix(value);
-  const stem = stripExtension(path);
-  return /\.md$/i.test(stem) ? path : stem;
+  const posix = toPosix(value);
+  const stem = stripExtension(posix);
+  if (stem.length >= 3 && stem.charCodeAt(stem.length - 3) === 46) {
+    const c1 = stem.charCodeAt(stem.length - 2);
+    const c2 = stem.charCodeAt(stem.length - 1);
+    if ((c1 === 109 || c1 === 77) && (c2 === 100 || c2 === 68)) return posix;
+  }
+  return stem;
 }
 
 function basename(relativePath) {
-  return stripExtension(toPosix(relativePath).split('/').pop() || '');
+  const posix = toPosix(relativePath);
+  const slash = posix.lastIndexOf('/');
+  return stripExtension(slash === -1 ? posix : posix.slice(slash + 1));
 }
 
 /**

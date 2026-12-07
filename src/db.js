@@ -84,8 +84,10 @@ const SCHEMA = `
   );
 
   CREATE INDEX IF NOT EXISTS notes_section_idx ON notes(section);
+  CREATE INDEX IF NOT EXISTS notes_mtime_path_idx ON notes(mtime_ms DESC, path ASC);
   CREATE INDEX IF NOT EXISTS tasks_due_idx ON tasks(due);
   CREATE INDEX IF NOT EXISTS tasks_done_idx ON tasks(done);
+  CREATE INDEX IF NOT EXISTS tasks_done_due_idx ON tasks(done, due);
   CREATE INDEX IF NOT EXISTS tags_tag_idx ON tags(tag);
   CREATE INDEX IF NOT EXISTS links_to_path_idx ON links(to_path);
 `;
@@ -188,8 +190,65 @@ function openDatabase(dbPath, { logger = console } = {}) {
     allIndexed: db.prepare(`SELECT path, hash, size, mtime_ms AS mtimeMs FROM notes`),
     oneIndexed: db.prepare(`SELECT path, hash, size, mtime_ms AS mtimeMs FROM notes WHERE path = ?`),
     allPaths: db.prepare(`SELECT path FROM notes ORDER BY path`),
+    allPathsPluck: db.prepare(`SELECT path FROM notes ORDER BY path`).pluck(),
     getNote: db.prepare(`SELECT * FROM notes WHERE path = ?`),
-    countNotes: db.prepare(`SELECT count(*) AS c FROM notes`)
+    countNotes: db.prepare(`SELECT count(*) AS c FROM notes`),
+    listNoteTitles: db.prepare(`SELECT path, title_raw AS title FROM notes`),
+    getNoteTitle: db.prepare(`SELECT title_raw FROM notes WHERE path = ?`).pluck(),
+    graphNotes: db.prepare(`SELECT path, title_raw AS title, section, mtime_ms AS mtimeMs FROM notes ORDER BY path`),
+    graphLinks: db.prepare(`SELECT from_path AS source, to_target AS target, to_path AS resolved FROM links ORDER BY from_path, to_target`),
+    graphTags: db.prepare(`SELECT path, tag FROM tags ORDER BY path, tag`),
+    linksFrom: db.prepare(`SELECT from_path, to_target, to_path FROM links WHERE from_path = ?`),
+    allLinks: db.prepare(`SELECT from_path, to_target, to_path FROM links`),
+    updateLinkTarget: db.prepare(`UPDATE links SET to_path = ? WHERE from_path = ? AND to_target = ?`),
+    backlinks: db.prepare(`
+      SELECT DISTINCT links.from_path AS path, notes.title_raw AS title, notes.section AS section
+      FROM links
+      JOIN notes ON notes.path = links.from_path
+      WHERE links.to_path = ? AND links.from_path != ?
+      ORDER BY notes.path
+    `),
+    backlinksWithBody: db.prepare(`
+      SELECT path, title_raw AS title, section, body_raw AS body FROM notes
+      WHERE path IN (SELECT from_path FROM links WHERE to_path = ? AND from_path != ?)
+      ORDER BY path
+    `),
+    outboundLinks: db.prepare(`
+      SELECT links.to_target AS target, links.to_path AS path, notes.title_raw AS title
+      FROM links LEFT JOIN notes ON notes.path = links.to_path
+      WHERE links.from_path = ? ORDER BY links.to_target
+    `),
+    listTasksOpen: db.prepare(`
+      SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
+             notes.title_raw AS noteTitle, notes.section, notes.hash
+      FROM tasks JOIN notes ON notes.path = tasks.path
+      WHERE tasks.done = 0
+      ORDER BY tasks.path, tasks.line
+    `),
+    listTasksAll: db.prepare(`
+      SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
+             notes.title_raw AS noteTitle, notes.section, notes.hash
+      FROM tasks JOIN notes ON notes.path = tasks.path
+      ORDER BY tasks.path, tasks.line
+    `),
+    countOverdueTasks: db.prepare(`SELECT count(*) FROM tasks WHERE done = 0 AND due IS NOT NULL AND due < ?`).pluck(),
+    hasAnyTask: db.prepare(`SELECT 1 FROM tasks LIMIT 1`).pluck(),
+    hasKnowledgeNote: db.prepare(`SELECT 1 FROM notes WHERE section != 'calendar' LIMIT 1`).pluck(),
+    listNotePaths: db.prepare(`SELECT path FROM notes`).pluck(),
+    listItems: db.prepare(`
+      SELECT path, title_raw AS title, data_json AS dataJson, hash, mtime_ms AS mtimeMs
+      FROM notes WHERE section = ? ORDER BY path
+    `),
+    listTags: db.prepare(`
+      SELECT tag, count(*) AS count FROM tags GROUP BY tag ORDER BY count DESC, tag ASC
+    `),
+    listSections: db.prepare(`
+      SELECT section, count(*) AS count
+      FROM notes
+      WHERE section != ''
+      GROUP BY section
+      ORDER BY section
+    `)
   };
 
   // 一篇笔记的全部派生行一次性替换。分成多条语句写会在崩溃时留下
@@ -269,24 +328,24 @@ function openDatabase(dbPath, { logger = console } = {}) {
     },
 
     listPaths() {
-      return statements.allPaths.all().map(row => row.path);
+      return statements.allPathsPluck.all();
     },
 
     /** 渲染双链时用来把 [[路径]] 显示成笔记标题。 */
     listNoteTitles() {
-      return db.prepare('SELECT path, title_raw AS title FROM notes').all();
+      return statements.listNoteTitles.all();
     },
 
     getNoteTitle(notePath) {
-      return db.prepare('SELECT title_raw FROM notes WHERE path = ?').pluck().get(notePath);
+      return statements.getNoteTitle.get(notePath);
     },
 
     // 图谱只读三组窄列；不要把全库正文、frontmatter 或 FTS 数据带进画布快照。
     graphRows() {
       return {
-        notes: db.prepare('SELECT path, title_raw AS title, section, mtime_ms AS mtimeMs FROM notes ORDER BY path').all(),
-        links: db.prepare('SELECT from_path AS source, to_target AS target, to_path AS resolved FROM links ORDER BY from_path, to_target').all(),
-        tags: db.prepare('SELECT path, tag FROM tags ORDER BY path, tag').all()
+        notes: statements.graphNotes.all(),
+        links: statements.graphLinks.all(),
+        tags: statements.graphTags.all()
       };
     },
 
@@ -296,6 +355,26 @@ function openDatabase(dbPath, { logger = console } = {}) {
 
     countNotes() {
       return statements.countNotes.get().c;
+    },
+
+    countOverdueTasks(today) {
+      return statements.countOverdueTasks.get(today);
+    },
+
+    hasAnyTask() {
+      return statements.hasAnyTask.get() !== undefined;
+    },
+
+    hasKnowledgeNote() {
+      return statements.hasKnowledgeNote.get() !== undefined;
+    },
+
+    listNotePaths() {
+      return statements.listNotePaths.all();
+    },
+
+    inTransaction(operation) {
+      return db.transaction(operation)();
     },
 
     /**
@@ -309,14 +388,12 @@ function openDatabase(dbPath, { logger = console } = {}) {
      * 解析结果，必须走 resolveAllLinks。
      */
     resolveLinksFrom: db.transaction((paths, resolve) => {
-      const select = db.prepare(`SELECT from_path, to_target, to_path FROM links WHERE from_path = ?`);
-      const update = db.prepare(`UPDATE links SET to_path = ? WHERE from_path = ? AND to_target = ?`);
       let changed = 0;
       for (const notePath of paths) {
-        for (const row of select.all(notePath)) {
+        for (const row of statements.linksFrom.all(notePath)) {
           const resolved = resolve(row.to_target) || '';
           if (resolved !== row.to_path) {
-            update.run(resolved, row.from_path, row.to_target);
+            statements.updateLinkTarget.run(resolved, row.from_path, row.to_target);
             changed += 1;
           }
         }
@@ -327,13 +404,11 @@ function openDatabase(dbPath, { logger = console } = {}) {
     // 新增或删除笔记后，所有链接的解析结果都可能变化：新写的笔记会让
     // 之前的「待建」链接变成有效链接。这一步是纯内存查表，很便宜。
     resolveAllLinks: db.transaction(resolve => {
-      const rows = db.prepare(`SELECT from_path, to_target, to_path FROM links`).all();
-      const update = db.prepare(`UPDATE links SET to_path = ? WHERE from_path = ? AND to_target = ?`);
       let changed = 0;
-      for (const row of rows) {
+      for (const row of statements.allLinks.all()) {
         const resolved = resolve(row.to_target) || '';
         if (resolved !== row.to_path) {
-          update.run(resolved, row.from_path, row.to_target);
+          statements.updateLinkTarget.run(resolved, row.from_path, row.to_target);
           changed += 1;
         }
       }
@@ -342,54 +417,35 @@ function openDatabase(dbPath, { logger = console } = {}) {
 
     backlinks(notePath) {
       // 同一篇笔记用两种写法（[[B]] 和 [[research/B]]）链过来只算一次；自己链自己不算反链。
-      return db.prepare(`
-        SELECT DISTINCT links.from_path AS path, notes.title_raw AS title, notes.section AS section
-        FROM links
-        JOIN notes ON notes.path = links.from_path
-        WHERE links.to_path = ? AND links.from_path != ?
-        ORDER BY notes.path
-      `).all(notePath, notePath);
+      return statements.backlinks.all(notePath, notePath);
     },
 
     backlinksWithBody(notePath) {
       // 先在轻量的路径列上去重，不让 DISTINCT 拷贝整篇正文。
-      return db.prepare(`
-        SELECT path, title_raw AS title, section, body_raw AS body FROM notes
-        WHERE path IN (SELECT from_path FROM links WHERE to_path = ? AND from_path != ?)
-        ORDER BY path
-      `).all(notePath, notePath);
+      return statements.backlinksWithBody.all(notePath, notePath);
     },
 
     outboundLinks(notePath) {
-      return db.prepare(`
-        SELECT links.to_target AS target, links.to_path AS path, notes.title_raw AS title
-        FROM links LEFT JOIN notes ON notes.path = links.to_path
-        WHERE links.from_path = ? ORDER BY links.to_target
-      `).all(notePath);
+      return statements.outboundLinks.all(notePath);
     },
 
     listTasks({ includeDone = false } = {}) {
-      return db.prepare(`
-        SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
-               notes.title_raw AS noteTitle, notes.section, notes.hash
-        FROM tasks JOIN notes ON notes.path = tasks.path
-        ${includeDone ? '' : 'WHERE tasks.done = 0'}
-        ORDER BY tasks.path, tasks.line
-      `).all().map(row => ({ ...row, done: row.done === 1 }));
+      const rows = (includeDone ? statements.listTasksAll : statements.listTasksOpen).all();
+      for (let i = 0; i < rows.length; i += 1) rows[i].done = rows[i].done === 1;
+      return rows;
     },
 
     /** 某个分区里带状态的条目，供 E6 看板使用。 */
     listItems(section) {
-      return db.prepare(`
-        SELECT path, title_raw AS title, data_json AS dataJson, hash, mtime_ms AS mtimeMs
-        FROM notes WHERE section = ? ORDER BY path
-      `).all(section);
+      return statements.listItems.all(section);
     },
 
     listTags() {
-      return db.prepare(`
-        SELECT tag, count(*) AS count FROM tags GROUP BY tag ORDER BY count DESC, tag ASC
-      `).all();
+      return statements.listTags.all();
+    },
+
+    listSections() {
+      return statements.listSections.all();
     },
 
     close() {

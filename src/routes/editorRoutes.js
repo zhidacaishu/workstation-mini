@@ -13,6 +13,7 @@ const { httpError, blockWhenReadOnly, writeHandler } = require('./http');
 const ATTACHMENTS_DIR = 'attachments';
 const IMAGE_LIMIT = 15 * 1024 * 1024;
 const SUGGEST_LIMIT = 8;
+const ZH_COLLATOR = new Intl.Collator('zh-Hans-CN');
 
 /**
  * 按文件开头的特征字节认图片类型，不信请求头里的 Content-Type：
@@ -64,20 +65,21 @@ function createEditorRoutes({ config, db, now = () => new Date() }) {
    */
   router.get('/api/link-suggest', (req, res) => {
     const query = String(req.query.q || '').replaceAll('\\#', '#').trim().toLowerCase();
-    const terms = query.split(/\s+/).filter(Boolean);
+    const terms = query ? query.split(/\s+/).filter(Boolean) : [];
     const rows = db.listNoteTitles();
-    const basenameCount = new Map();
-    for (const row of rows) {
-      const name = basename(row.path);
-      basenameCount.set(name, (basenameCount.get(name) || 0) + 1);
-    }
-    const scored = [];
-    for (const row of rows) {
+    const top = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
       const title = String(row.title || '');
-      const path = wikilinkTarget(row.path);
+      const targetPath = wikilinkTarget(row.path);
       const lowerTitle = title.toLowerCase();
-      const lowerPath = path.toLowerCase();
-      if (!terms.every(term => lowerTitle.includes(term) || lowerPath.includes(term))) continue;
+      const lowerPath = targetPath.toLowerCase();
+      let matched = true;
+      for (let t = 0; t < terms.length; t += 1) {
+        const term = terms[t];
+        if (!lowerTitle.includes(term) && !lowerPath.includes(term)) { matched = false; break; }
+      }
+      if (!matched) continue;
       let score = 0;
       if (query) {
         if (lowerTitle === query) score += 100;
@@ -87,12 +89,41 @@ function createEditorRoutes({ config, db, now = () => new Date() }) {
       }
       // 月历备注数量多、很少被链接，排到后面。
       if (row.path.startsWith('calendar/')) score -= 30;
+      if (top.length === SUGGEST_LIMIT && score < top[SUGGEST_LIMIT - 1].score) continue;
       const name = basename(row.path);
-      const target = basenameCount.get(name) === 1 ? path.split('/').pop() : path;
-      scored.push({ score, title: title || name, path: row.path, target: escapeWikilinkTarget(target) });
+      const displayTitle = title || name;
+      if (top.length === SUGGEST_LIMIT && score === top[SUGGEST_LIMIT - 1].score
+        && ZH_COLLATOR.compare(displayTitle, top[SUGGEST_LIMIT - 1].title) >= 0) {
+        continue;
+      }
+      const entry = { score, title: displayTitle, path: row.path, targetPath, name };
+      let pos = top.length;
+      while (pos > 0) {
+        const prev = top[pos - 1];
+        if (score < prev.score) break;
+        if (score === prev.score && ZH_COLLATOR.compare(displayTitle, prev.title) >= 0) break;
+        pos -= 1;
+      }
+      top.splice(pos, 0, entry);
+      if (top.length > SUGGEST_LIMIT) top.pop();
     }
-    scored.sort((left, right) => right.score - left.score || left.title.localeCompare(right.title, 'zh-Hans-CN'));
-    res.json({ results: scored.slice(0, SUGGEST_LIMIT).map(({ title, path, target }) => ({ title, path, target })) });
+    const winnerCounts = new Map();
+    for (const item of top) winnerCounts.set(item.name, 0);
+    if (winnerCounts.size > 0) {
+      for (let i = 0; i < rows.length; i += 1) {
+        const name = basename(rows[i].path);
+        const count = winnerCounts.get(name);
+        if (count !== undefined) winnerCounts.set(name, count + 1);
+      }
+    }
+    res.json({
+      results: top.map(item => {
+        const slash = item.targetPath.lastIndexOf('/');
+        const shortTarget = slash === -1 ? item.targetPath : item.targetPath.slice(slash + 1);
+        const target = winnerCounts.get(item.name) === 1 ? shortTarget : item.targetPath;
+        return { title: item.title, path: item.path, target: escapeWikilinkTarget(target) };
+      })
+    });
   });
 
   /**

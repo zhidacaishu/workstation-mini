@@ -26,7 +26,9 @@ function createItemRoutes({ config, db, indexer, now = () => new Date() }) {
         let overdueCount;
         try {
           const today = toLocalDate(now());
-          overdueCount = db.listTasks({ includeDone: false }).filter(task => task.due && task.due < today).length;
+          overdueCount = typeof db.countOverdueTasks === 'function'
+            ? db.countOverdueTasks(today)
+            : db.listTasks({ includeDone: false }).filter(task => task.due && task.due < today).length;
         } catch {}
         res.json({ ok: true, ...result, ...(overdueCount !== undefined ? { overdueCount } : {}) });
       }
@@ -47,7 +49,9 @@ function createItemRoutes({ config, db, indexer, now = () => new Date() }) {
       let overdueCount;
       try {
         const today = toLocalDate(now());
-        overdueCount = db.listTasks({ includeDone: false }).filter(task => task.due && task.due < today).length;
+        overdueCount = typeof db.countOverdueTasks === 'function'
+          ? db.countOverdueTasks(today)
+          : db.listTasks({ includeDone: false }).filter(task => task.due && task.due < today).length;
       } catch {}
       res.json({ ok: true, hash: result.hash, ...(overdueCount !== undefined ? { overdueCount } : {}) });
     } catch (error) { next(error); }

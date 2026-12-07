@@ -136,32 +136,63 @@ function modifiedLabel(ms, today = toLocalDate()) {
  * 引用符号不再露出来。只影响展示，不影响检索。
  */
 function plainSnippet(value) {
-  return String(value || '')
-    // 嵌入的图片、音频在摘要里没有可读的内容。
-    .replace(/!\[\[[^\]]*\]\]/g, '')
-    // [[inbox/笔记名#小节]] 只留笔记名：路径和锚点是给解析器看的。
-    .replace(WIKILINK_PATTERN, (...match) => {
+  let text = String(value || '');
+  if (!text) return '';
+  // 嵌入的图片、音频在摘要里没有可读的内容。
+  if (text.includes('![[')) text = text.replace(/!\[\[[^\]]*\]\]/g, '');
+  // [[inbox/笔记名#小节]] 只留笔记名：路径和锚点是给解析器看的。
+  if (text.includes('[[')) {
+    text = text.replace(WIKILINK_PATTERN, (...match) => {
       const { literal, display } = wikilinkParts(match);
       return display || literal.split('/').pop() || match[0];
-    })
-    // 待办的日期标记（@2026-11-14）。
-    .replace(/(^|\s)@\d{4}-\d{2}-\d{2}(?=\s|$)/g, '$1')
-    .replace(/(^|\s)(?:[-*+]\s+)?\[(?: |x|X)\]\s+/g, '$1')
-    .replace(/(^|\s)(?:#{1,6}|>|[-*+])\s+/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, '$1$2')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+    });
+  }
+  // 待办的日期标记（@2026-11-14）。
+  if (text.includes('@')) text = text.replace(/(^|\s)@\d{4}-\d{2}-\d{2}(?=\s|$)/g, '$1');
+  if (text.includes('[')) text = text.replace(/(^|\s)(?:[-*+]\s+)?\[(?: |x|X)\]\s+/g, '$1');
+  if (/[#>+*_-]/.test(text)) text = text.replace(/(^|\s)(?:#{1,6}|>|[-*+])\s+/g, '$1');
+  if (text.includes('*')) text = text.replace(/\*\*([^*]+)\*\*/g, '$1');
+  if (text.includes('*') || text.includes('_')) text = text.replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, '$1$2');
+  if (text.includes('`')) text = text.replace(/`([^`]+)`/g, '$1');
+  if (/\s{2,}/.test(text)) text = text.replace(/\s{2,}/g, ' ');
+  return text.trim();
 }
 
 const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const escapeHtml = value => String(value).replace(/[&<>"']/g, char => HTML_ESCAPES[char]);
+const HTML_ESCAPE_TEST = /[&<>"']/;
+const escapeHtml = value => {
+  const str = String(value);
+  return HTML_ESCAPE_TEST.test(str) ? str.replace(/[&<>"']/g, char => HTML_ESCAPES[char]) : str;
+};
 const PREVIEW_MATH = /\$\$([^$]+?)\$\$|\$([^$\n]+?)\$/g;
+const PREVIEW_KATEX_LIMIT = 1536;
+const PREVIEW_KATEX_MAX_CHARS = 6_000_000;
+const previewKatexCache = new Map();
+let previewKatexChars = 0;
 function previewFormula(tex) {
+  const cached = previewKatexCache.get(tex);
+  if (cached !== undefined) {
+    previewKatexCache.delete(tex);
+    previewKatexCache.set(tex, cached);
+    return cached;
+  }
+  let html;
   try {
-    return katex.renderToString(tex, { output: 'html', trust: false, throwOnError: false, strict: 'ignore', maxExpand: 1000, maxSize: 20 });
-  } catch { return escapeHtml(tex); }
+    html = katex.renderToString(tex, { output: 'html', trust: false, throwOnError: false, strict: 'ignore', maxExpand: 1000, maxSize: 20 });
+  } catch {
+    html = escapeHtml(tex);
+  }
+  if (html.length <= 32_768) {
+    while (previewKatexCache.size >= PREVIEW_KATEX_LIMIT || previewKatexChars + html.length > PREVIEW_KATEX_MAX_CHARS) {
+      const oldest = previewKatexCache.entries().next().value;
+      if (!oldest) break;
+      previewKatexCache.delete(oldest[0]);
+      previewKatexChars -= oldest[1].length;
+    }
+    previewKatexCache.set(tex, html);
+    previewKatexChars += html.length;
+  }
+  return html;
 }
 
 /**
@@ -247,10 +278,16 @@ function backlinkExcerptHtml(snippet, hitTargets = []) {
  * 先把公式换成占位符再处理文字，免得 `$\hat y - y$` 里的减号被当成列表符号吃掉。
  */
 function cardPreview(value, limit = 240) {
+  let raw = String(value || '');
+  if (!raw) return '';
+  if (raw.includes('\u0000')) raw = raw.replace(/\u0000/g, '');
+  raw = /[\r\n\t]| {2}/.test(raw) ? raw.replace(/\s+/g, ' ').trim() : raw.trim();
+  if (raw.length > limit) raw = raw.slice(0, limit);
+  if (!raw.includes('$')) return escapeHtml(plainSnippet(raw));
   const formulas = [];
   // 占位符用 \u0000 包住编号；原文里自带的 \u0000 先去掉，免得被当成占位符。
-  const text = String(value || '').replace(/\u0000/g, '').replace(/\s+/g, ' ').trim().slice(0, limit)
-    .replace(PREVIEW_MATH, (match, block, inline) => `\u0000${formulas.push(block ?? inline) - 1}\u0000`);
+  const text = raw.replace(PREVIEW_MATH, (match, block, inline) => `\u0000${formulas.push(block ?? inline) - 1}\u0000`);
+  if (!formulas.length) return escapeHtml(plainSnippet(text));
   return escapeHtml(plainSnippet(text)).replace(/\u0000(\d+)\u0000/g, (match, index) => formulas[index] === undefined ? '' : previewFormula(formulas[index]));
 }
 
@@ -287,11 +324,18 @@ function createNavCounts({ config, db, now = () => new Date(), review: shared = 
     // 逾期数每次现查：一条 SQL，很便宜；缓存的话，外部编辑、首次建索引和 Git 拉取
     // 之后角标会和今日页的数字对不上，最长 30 秒。
     try {
-      value.overdue = (db?.listTasks?.() || []).filter(task => task.due && task.due < today).length;
+      value.overdue = typeof db?.countOverdueTasks === 'function'
+        ? db.countOverdueTasks(today)
+        : (db?.listTasks?.() || []).filter(task => task.due && task.due < today).length;
     } catch {}
     try {
-      const queue = await reviewService()?.queue({});
-      value.review = queue?.due?.length || 0;
+      const svc = reviewService();
+      if (typeof svc?.counts === 'function') {
+        value.review = (await svc.counts()).due;
+      } else {
+        const queue = await svc?.queue({});
+        value.review = queue?.due?.length || 0;
+      }
     } catch {}
     return value;
   }

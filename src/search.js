@@ -56,6 +56,16 @@ function buildFilterClause(filters, params, alias = 'notes') {
 }
 
 function createSearch(db) {
+  const prepared = new Map();
+  function stmt(key, sql) {
+    let cached = prepared.get(key);
+    if (!cached) {
+      cached = db.raw.prepare(sql);
+      prepared.set(key, cached);
+    }
+    return cached;
+  }
+
   /**
    * 搜索笔记。
    *
@@ -79,13 +89,14 @@ function createSearch(db) {
 
     const params = [];
     const clause = buildFilterClause(filters, params);
+    const filterKey = (filters.section ? 1 : 0) | (filters.tag ? 2 : 0);
     const matchExpression = toMatchExpression(text);
     // Intl.Segmenter 有时保留词内标点（如版本号中的点），unicode61 仍会丢掉它。
     const literalFirst = /[^\p{L}\p{N}\p{M}\s]/u.test(text);
 
     function fullTextRows() {
       if (!matchExpression) return [];
-      return db.raw.prepare(`
+      return stmt(`fts:${filterKey}`, `
         SELECT notes.path, notes.title_raw AS title, notes.section, notes.body_raw AS body,
                'fts' AS via, bm25(notes_fts) AS score
         FROM notes_fts
@@ -98,7 +109,7 @@ function createSearch(db) {
 
     function literalRows() {
       const pattern = `%${escapeLike(text)}%`;
-      return db.raw.prepare(`
+      return stmt(`like:${filterKey}`, `
         SELECT notes.path, notes.title_raw AS title, notes.section, notes.body_raw AS body, 'like' AS via
         FROM notes
         WHERE (notes.body_raw LIKE ? ESCAPE '\\' OR notes.title_raw LIKE ? ESCAPE '\\')${clause}
@@ -133,17 +144,21 @@ function createSearch(db) {
   function browse(options = {}) {
     const limit = Math.min(Math.max(Number(options.limit) || DEFAULT_LIMIT, 1), 200);
     const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
+    const includeSnippet = options.includeSnippet !== false;
     const filters = { section: options.section || '', tag: options.tag || '', excludeSection: options.excludeSection || '' };
     const params = [];
     const clause = buildFilterClause(filters, params);
-    const rows = db.raw.prepare(`
+    const filterKey = (filters.section ? 1 : 0) | (filters.tag ? 2 : 0) | (filters.excludeSection ? 4 : 0);
+    const rows = stmt(`browse:${includeSnippet ? 1 : 0}:${filterKey}`, `
       SELECT notes.path, notes.title_raw AS title, notes.section,
-             notes.mtime_ms, notes.body_raw AS body
+             notes.mtime_ms${includeSnippet ? ', notes.body_raw AS body' : ''}
       FROM notes
       WHERE 1 = 1${clause}
       ORDER BY notes.mtime_ms DESC, notes.path ASC
-      LIMIT ${limit} OFFSET ${offset}
-    `).all(...params);
+      LIMIT ? OFFSET ?
+    `).all(...params, limit, offset);
+
+    if (!includeSnippet) return rows;
 
     return rows.map(row => ({
       path: row.path,
@@ -160,15 +175,17 @@ function createSearch(db) {
     }));
   }
 
-  function recent(limit = 20, { excludeSection = '' } = {}) {
-    return browse({ limit, excludeSection }).map(({ mtime_ms, ...note }) => ({ ...note, mtimeMs: mtime_ms }));
+  function recent(limit = 20, { excludeSection = '', includeSnippet = true } = {}) {
+    return browse({ limit, excludeSection, includeSnippet }).map(({ mtime_ms, ...note }) => ({ ...note, mtimeMs: mtime_ms }));
   }
 
   /** 和 browse 同一套筛选条件下一共有多少篇，供翻页和「共 N 篇」使用。 */
   function count(options = {}) {
+    const filters = { section: options.section || '', tag: options.tag || '' };
     const params = [];
-    const clause = buildFilterClause({ section: options.section || '', tag: options.tag || '' }, params);
-    return db.raw.prepare(`SELECT count(*) AS total FROM notes WHERE 1 = 1${clause}`).get(...params).total;
+    const clause = buildFilterClause(filters, params);
+    const filterKey = (filters.section ? 1 : 0) | (filters.tag ? 2 : 0);
+    return stmt(`count:${filterKey}`, `SELECT count(*) AS total FROM notes WHERE 1 = 1${clause}`).get(...params).total;
   }
 
   return { search, browse, count, recent, buildSnippet, PAGE_SIZE: DEFAULT_LIMIT };

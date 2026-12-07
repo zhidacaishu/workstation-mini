@@ -28,7 +28,7 @@ function createNoteRoutes({ config, db, indexer, search, review, now = () => new
     const pages = Math.max(1, Math.ceil(total / pageSize));
     const page = isBrowsing ? Math.min(pages, Math.max(1, Math.floor(Number(req.query.page)) || 1)) : 1;
     const outcome = isBrowsing
-      ? { results: search.browse({ section, tag, limit: pageSize, offset: (page - 1) * pageSize }), usedFallback: false }
+      ? { results: search.browse({ section, tag, limit: pageSize, offset: (page - 1) * pageSize, includeSnippet: false }), usedFallback: false }
       : search.search(query, { section, tag, limit: pageSize });
 
     res.render('search', {
@@ -43,7 +43,7 @@ function createNoteRoutes({ config, db, indexer, search, review, now = () => new
       pages,
       pageSize,
       usedFallback: outcome.usedFallback,
-      sections: db.raw.prepare(`
+      sections: typeof db.listSections === 'function' ? db.listSections() : db.raw.prepare(`
         SELECT section, count(*) AS count
         FROM notes
         WHERE section != ''
@@ -256,7 +256,7 @@ function createNoteRoutes({ config, db, indexer, search, review, now = () => new
   router.get('/api/search', (req, res) => {
     const query = String(req.query.q || '');
     if (!query.trim()) {
-      res.json({ results: search.recent(10).map(n => ({ path: n.path, title: n.title, section: n.section })) });
+      res.json({ results: search.recent(10, { includeSnippet: false }).map(n => ({ path: n.path, title: n.title, section: n.section })) });
       return;
     }
     res.json(search.search(query, { limit: 20 }));

@@ -24,7 +24,11 @@ function createTodayRoutes({ config, db, search, guide, now, review }) {
       const snapshot = await aggregate.today();
       // 月历备注不算「最近的笔记」：在查询里就排除，而不是取了 8 篇再滤，
       // 否则最近 8 篇恰好都是备注时会误显示「还没有笔记」。
-      const recent = search.recent(8, { excludeSection: 'calendar' });
+      const recent = search.recent(8, { excludeSection: 'calendar', includeSnippet: false });
+      res.locals.precomputedNavCounts = {
+        overdue: snapshot.tasks?.overdue || 0,
+        review: snapshot.review?.due || 0
+      };
       res.render('today', {
         title: '今日',
         snapshot,

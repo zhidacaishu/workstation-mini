@@ -41,13 +41,15 @@ function createAggregator({ config, db, now = () => new Date(), review: shared }
 
   async function today() {
     const date = toLocalDate(now());
-    const queue = await review.queue({});
+    const reviewSummary = typeof review.counts === 'function'
+      ? await review.counts()
+      : await review.queue({}).then(q => ({ due: q.due.length, fresh: q.fresh.length, total: q.cards.length }));
     const everything = db.listTasks({ includeDone: true });
     const allTasks = sortTasks(everything.filter(task => !task.done), date);
     return {
       date,
       weekday: new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(now()),
-      review: { due: queue.due.length, fresh: queue.fresh.length, total: queue.cards.length },
+      review: { due: reviewSummary.due, fresh: reviewSummary.fresh, total: reviewSummary.total },
       // 「今天需要处理」只放逾期和今天到期的；都没有时才给出最近几条有截止日的，
       // 未排期的待办留在计划页，不冒充今天的事。
       tasks: {

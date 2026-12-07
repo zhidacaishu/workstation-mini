@@ -9,6 +9,7 @@ const { extractTasks } = require('../tasks');
 const { stripMachineDirectives } = require('../machineDirectives');
 
 const FAILURE_LIMIT = 50;
+const SCAN_CONCURRENCY = 24;
 
 function sameEntry(left, right) {
   return Boolean(
@@ -25,11 +26,21 @@ function sameEntries(left, right) {
     && left.every((entry, index) => sameEntry(entry, right[index]));
 }
 
-async function inspectRelativePath(fsOps, vaultDir, relativePath) {
+async function inspectRelativePath(fsOps, vaultDir, relativePath, dirCache = null) {
   const segments = toPosix(relativePath).split('/');
   const entries = [];
   for (let index = 0; index < segments.length; index += 1) {
-    const current = segments.slice(0, index + 1).join('/');
+    const final = index === segments.length - 1;
+    const current = index === segments.length - 1 ? toPosix(relativePath) : segments.slice(0, index + 1).join('/');
+    // 仅缓存已确认有效的祖先目录，不缓存 ENOENT 或异常等负结果，
+    // 避免某次瞬时缺失把同目录下后续正常笔记一并误判为已删除。
+    if (!final && dirCache) {
+      const cached = dirCache.get(current);
+      if (cached) {
+        entries.push(cached);
+        continue;
+      }
+    }
     let stats;
     try {
       stats = await fsOps.lstat(toAbsolute(vaultDir, current), { bigint: true });
@@ -37,8 +48,8 @@ async function inspectRelativePath(fsOps, vaultDir, relativePath) {
       if (error.code === 'ENOENT') return null;
       throw error;
     }
-    const final = index === segments.length - 1;
     if (stats.isSymbolicLink() || (final ? !stats.isFile() : !stats.isDirectory())) return null;
+    if (!final && dirCache) dirCache.set(current, stats);
     entries.push(stats);
   }
   return entries;
@@ -237,7 +248,7 @@ function createIndexer({
     return [...seen.values()];
   }
 
-  async function indexOne(relativePath, previous, force) {
+  async function prepareIndexOne(relativePath, previous, force, dirCache = null) {
     if (!isSafeRelativePath(relativePath)) {
       return { kind: 'failed', failure: classifyFileError(relativePath, null, 'name') };
     }
@@ -247,9 +258,9 @@ function createIndexer({
       // 快路径只用 lstat：周期对账每 30 秒把整个资料库过一遍，绝大多数笔记没变，
       // 不该为了比一下 mtime 就把几千个文件逐个打开。
       if (!force && previous) {
-        const entries = await inspectRelativePath(fsOps, vaultDir, relativePath);
+        const entries = await inspectRelativePath(fsOps, vaultDir, relativePath, dirCache);
         if (!entries) return { kind: 'missing' };
-        const current = entries.at(-1);
+        const current = entries[entries.length - 1];
         if (Math.floor(Number(current.mtimeMs)) === previous.mtimeMs && Number(current.size) === previous.size) {
           return { kind: 'unchanged' };
         }
@@ -271,17 +282,22 @@ function createIndexer({
 
     const mtimeMs = Math.floor(record.mtimeMs);
     if (!previous) {
-      db.replaceNote(record);
-      return { kind: 'added' };
+      return { kind: 'added', action: 'replace', record };
     }
-
     if (record.hash === previous.hash) {
-      db.touchNote(relativePath, mtimeMs, record.size, record.indexedAt);
-      return { kind: 'unchanged' };
+      return { kind: 'unchanged', action: 'touch', relativePath, mtimeMs, size: record.size, indexedAt: record.indexedAt };
     }
+    return { kind: 'updated', action: 'replace', record };
+  }
 
-    db.replaceNote(record);
-    return { kind: 'updated' };
+  function commitPrepared(prepared) {
+    if (prepared.action === 'replace') db.replaceNote(prepared.record);
+    else if (prepared.action === 'touch') db.touchNote(prepared.relativePath, prepared.mtimeMs, prepared.size, prepared.indexedAt);
+    return prepared;
+  }
+
+  async function indexOne(relativePath, previous, force) {
+    return commitPrepared(await prepareIndexOne(relativePath, previous, force));
   }
 
   // 笔记事务和链接解析分开提交。重启或扫描失败后补做解析，文件原文可能完全没变。
@@ -333,26 +349,47 @@ function createIndexer({
       }
       beginScan(kind, onDisk.length);
       let done = 0;
+      const dirCache = new Map();
+      const runBatch = typeof db.inTransaction === 'function' ? db.inTransaction : fn => fn();
 
-      for (const relativePath of onDisk) {
-        const result = await indexOne(relativePath, indexed.get(relativePath), force || forcePaths.has(relativePath.toLowerCase()));
-        if (result.kind === 'failed') {
-          eligibleSet.add(relativePath);
-          nextFailures.set(relativePath, result.failure);
-        } else if (result.kind !== 'missing') {
-          eligibleSet.add(relativePath);
-          stats[result.kind] += 1;
-          if (result.kind === 'added' || result.kind === 'updated') touched.push(relativePath);
+      for (let offset = 0; offset < onDisk.length; offset += SCAN_CONCURRENCY) {
+        const chunk = onDisk.slice(offset, offset + SCAN_CONCURRENCY);
+        const prepared = await Promise.all(chunk.map(relativePath => (
+          prepareIndexOne(relativePath, indexed.get(relativePath), force || forcePaths.has(relativePath.toLowerCase()), dirCache)
+        )));
+        const hasWrites = prepared.some(item => item.action);
+        if (hasWrites) {
+          runBatch(() => {
+            for (let i = 0; i < prepared.length; i += 1) commitPrepared(prepared[i]);
+          });
         }
-        done += 1;
-        if (done % 50 === 0 || done === onDisk.length) publish({ done, total: onDisk.length });
+        for (let i = 0; i < chunk.length; i += 1) {
+          const relativePath = chunk[i];
+          const result = prepared[i];
+          if (result.kind === 'failed') {
+            eligibleSet.add(relativePath);
+            nextFailures.set(relativePath, result.failure);
+          } else if (result.kind !== 'missing') {
+            eligibleSet.add(relativePath);
+            stats[result.kind] += 1;
+            if (result.kind === 'added' || result.kind === 'updated') touched.push(relativePath);
+          }
+          done += 1;
+          if (done % 50 === 0 || done === onDisk.length) publish({ done, total: onDisk.length });
+        }
       }
 
+      const toRemove = [];
       for (const indexedPath of indexed.keys()) {
-        if (!eligibleSet.has(indexedPath)) {
-          db.removeNote(indexedPath);
-          stats.removed += 1;
-        }
+        if (!eligibleSet.has(indexedPath)) toRemove.push(indexedPath);
+      }
+      if (toRemove.length) {
+        runBatch(() => {
+          for (let i = 0; i < toRemove.length; i += 1) {
+            db.removeNote(toRemove[i]);
+            stats.removed += 1;
+          }
+        });
       }
 
       reresolveLinks(stats, touched, force);
@@ -396,31 +433,44 @@ function createIndexer({
     // Windows 和 macOS 的默认磁盘都不区分大小写。少数区分大小写的卷上多做一次对账
     // 只是多扫一遍，结果不变。
     if ((platform !== 'win32' && platform !== 'darwin') || candidates.length === 0) return false;
-    const indexed = new Map();
-    // 从未成功入库的文件也可能留下失败记录，删除别名时必须一并对账。
-    const knownPaths = new Set([...db.listIndexed().map(row => row.path), ...failureMap.keys()]);
-    for (const knownPath of knownPaths) {
-      const key = knownPath.toLowerCase();
-      const aliases = indexed.get(key) || [];
-      aliases.push(knownPath);
-      indexed.set(key, aliases);
-    }
     let root;
     try { root = await fsOps.realpath(vaultDir); } catch { return false; }
+
+    // 先检查候选路径在磁盘上的真实拼写；若与传入路径不同，立刻触发对账，无需查库。
+    // 对齐的候选统一用 JS toLowerCase() 做完整 Unicode 大小写归一化（覆盖 K/k、增补平面等），
+    // 再仅拉取 path 单列线性核对，避免构造全表 Map 与行对象。
+    const lookupKeys = new Map();
+    const recordTarget = target => {
+      const lower = target.toLowerCase();
+      if (!lookupKeys.has(lower)) lookupKeys.set(lower, target);
+      else if (lookupKeys.get(lower) !== target) lookupKeys.set(lower, null);
+    };
     for (const candidate of candidates) {
       try {
         // 只用实际拼写判断是否需要对账，不把跟随链接的结果直接拿去入库。
         const actual = toPosix(path.relative(root, await fsOps.realpath(toAbsolute(vaultDir, candidate))));
-        if (actual !== candidate || indexed.get(actual.toLowerCase())?.some(alias => alias !== actual)) {
-          return true;
-        }
+        if (actual !== candidate) return true;
+        recordTarget(actual);
       } catch (error) {
-        if (error.code === 'ENOENT' && indexed.get(candidate.toLowerCase())?.some(alias => alias !== candidate)) {
-          return true;
-        }
+        if (error.code === 'ENOENT') recordTarget(candidate);
         // 普通删除只清理该路径；其他大小写的索引行才需要按磁盘拼写对账。
         // 权限等读取错误交给原有逐文件检查，不能把失败误当删除。
       }
+    }
+    if (lookupKeys.size === 0) return false;
+
+    // 从未成功入库的文件也可能留下失败记录，删除别名时必须一并对账。
+    for (const failedPath of failureMap.keys()) {
+      const expected = lookupKeys.get(failedPath.toLowerCase());
+      if (expected !== undefined && (expected === null || failedPath !== expected)) return true;
+    }
+    const knownPaths = typeof db.listNotePaths === 'function'
+      ? db.listNotePaths()
+      : db.listIndexed().map(row => row.path);
+    for (let i = 0; i < knownPaths.length; i += 1) {
+      const knownPath = knownPaths[i];
+      const expected = lookupKeys.get(knownPath.toLowerCase());
+      if (expected !== undefined && (expected === null || knownPath !== expected)) return true;
     }
     return false;
   }
