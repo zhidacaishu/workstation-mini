@@ -58,7 +58,14 @@ function windowsFileOperation(operation, source, target, captured = '') {
   ].join(' ');
   return run(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', script], {
-      env: { ...process.env, WS_STAGED: source, WS_TARGET: target, WS_CAPTURED: captured }, windowsHide: true
+      // Windows PowerShell 的文件 API 需要扩展长度路径，临时文件和备份也可能超过 MAX_PATH。
+      env: {
+        ...process.env,
+        WS_STAGED: path.toNamespacedPath(source),
+        WS_TARGET: path.toNamespacedPath(target),
+        WS_CAPTURED: path.toNamespacedPath(captured)
+      },
+      windowsHide: true
     });
 }
 

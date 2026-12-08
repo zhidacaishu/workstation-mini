@@ -499,11 +499,14 @@ test('保存期间外部改写或落盘失败时保留当前文件，同版本�
   await save((await readNote(env.notesDir, 'inbox/a.md')).hash).expect(200);
 });
 
-test('保存长文件名并保留已有 POSIX 权限', async t => {
+test('深层目录的长文件名笔记可保存，并保留已有 POSIX 权限', async t => {
   const env = makeVault();
   t.after(() => env.cleanup());
-  const name = 'm'.repeat(224) + '.md';
+  // 即使临时目录的路径很短，也让正文、暂存文件和备份的绝对路径都超过 MAX_PATH。
+  const directory = 'notes-archive/'.repeat(20);
+  const name = directory + 'm'.repeat(224) + '.md';
   const file = path.join(env.notesDir, name);
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
   await fs.promises.writeFile(file, '旧稿', { mode: 0o600 });
   const saved = await writeNote(env.notesDir, name, { raw: '新稿' });
   assert.equal((await readNote(env.notesDir, name)).hash, saved.hash);
@@ -598,7 +601,7 @@ test('没有硬链接时采用独占改名发布，安装能力检查失败则�
   t.after(env.cleanup);
   const fsp = require('node:fs/promises');
   const { publishNote } = require('../src/vault/publish-note');
-  const file = 'inbox/no-link.md';
+  const file = 'notes-archive/'.repeat(20) + 'no-link.md';
   const target = path.join(env.notesDir, file);
   await writeNote(env.notesDir, file, { raw: '原稿' });
   const previous = await readNote(env.notesDir, file);
