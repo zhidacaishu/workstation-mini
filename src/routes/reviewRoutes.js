@@ -82,8 +82,8 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
   function renderCards(cards, resolve) {
     if (!cards.length) return [];
     resolve ||= resolver();
-    const fastOptions = { anchors: false, readOnly: config.readOnly };
-    const anchorOptions = { anchors: true, readOnly: config.readOnly };
+    const fastOptions = { anchors: false, readOnly: config.readOnly, breaks: true };
+    const anchorOptions = { anchors: true, readOnly: config.readOnly, breaks: true };
     const current = (now || (() => new Date()))();
     return cards.map(card => {
       // 仅在卡片含本地锚点链接（如 [跳转](#H-detail)）时保留标题/行锚点，其余走无锚点缓存快路径。

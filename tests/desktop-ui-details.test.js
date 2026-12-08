@@ -398,6 +398,40 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
         await assertPage(page);
       }
     });
+    await check('卡片编辑页右上角状态与按钮垂直居中对齐，列表日期仅悬停日期区才显示输入框', async () => {
+      await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+      await resize(page, 1280);
+      await page.goto(origin + cardEditPath);
+      await page.evaluate(() => document.fonts.ready);
+      const cardHeaderAlign = await page.locator('.card-edit > .page-head .actions').evaluate(actions => {
+        const status = actions.querySelector('.editor-status').getBoundingClientRect();
+        const save = actions.querySelector('button[type="submit"]').getBoundingClientRect();
+        return {
+          statusCenter: status.top + status.height / 2,
+          saveCenter: save.top + save.height / 2
+        };
+      });
+      assert.ok(Math.abs(cardHeaderAlign.statusCenter - cardHeaderAlign.saveCenter) <= 1.5,
+        '状态文案应与操作按钮垂直居中对齐：' + JSON.stringify(cardHeaderAlign));
+
+      await page.goto(origin + '/plan?view=list');
+      await page.evaluate(() => document.fonts.ready);
+      const taskRow = page.locator('[data-plan-task]').first();
+      await taskRow.locator('.plan-task-content a').hover();
+      const onTitleHover = await taskRow.evaluate(form => ({
+        dateOpacity: getComputedStyle(form.querySelector('input.plan-task-date')).opacity,
+        whenOpacity: getComputedStyle(form.querySelector('.plan-task-when')).opacity
+      }));
+      assert.equal(onTitleHover.dateOpacity, '0', '悬停任务标题时不应弹出日期输入框');
+      assert.equal(onTitleHover.whenOpacity, '1');
+      await taskRow.locator('.plan-task-due').hover();
+      const onDueHover = await taskRow.evaluate(form => ({
+        dateOpacity: getComputedStyle(form.querySelector('input.plan-task-date')).opacity,
+        whenOpacity: getComputedStyle(form.querySelector('.plan-task-when')).opacity
+      }));
+      assert.equal(onDueHover.dateOpacity, '1', '悬停日期区域时才显示日期输入框');
+      assert.equal(onDueHover.whenOpacity, '0');
+    });
     const opened = app.waitForEvent('window');
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('show-settings').click());
     const settings = await opened;
@@ -437,6 +471,32 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
           assert.equal(await settings.locator('#sync-status-detail').textContent(), message, '错误信息不丢失或截断');
         }
       }
+    });
+    await check('设置页跳转章节不显示默认焦点框，启用自动同步使用圆角页内确认框', async () => {
+      await resize(settings, 1040);
+      await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/settings/')).webContents.send('settings:navigate', 'sync');
+      });
+      await settings.waitForFunction(() => document.activeElement === document.querySelector('#sync h2'));
+      const headingOutline = await settings.locator('#sync h2').evaluate(el => {
+        const style = getComputedStyle(el);
+        return { style: style.outlineStyle, width: style.outlineWidth };
+      });
+      assert.equal(headingOutline.style, 'none', '程序化聚焦的章节标题不应绘制焦点框：' + JSON.stringify(headingOutline));
+
+      const beforeWindows = app.windows().length;
+      await settings.locator('input[name="syncEnabled"]').check();
+      await settings.locator('#save').click();
+      const dialog = settings.locator('dialog.message-dialog[open]');
+      await dialog.waitFor({ state: 'visible' });
+      assert.equal(app.windows().length, beforeWindows, '确认启用同步应使用页内对话框而非独立直角窗口');
+      const radius = await dialog.evaluate(el => parseFloat(getComputedStyle(el).borderRadius));
+      assert.ok(radius >= 12, '页内确认框应保持统一圆角：' + radius);
+      await dialog.getByRole('button', { name: '取消' }).click();
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await settings.locator('body').getAttribute('data-settings-state'), 'dirty');
+      await settings.locator('#discard-changes').click();
+      await settings.waitForSelector('body[data-settings-state="clean"]');
     });
     const recoveryOpened = app.waitForEvent('window');
     await settings.locator('#open-recovery').click();

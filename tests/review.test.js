@@ -452,6 +452,33 @@ test('FSRS 关闭了间隔扰动，否则两台设备算出的到期日会不一
   assert.equal(review.FSRS_PARAMETERS.enable_fuzz, false);
 });
 
+test('FSRS 单步 10 分钟学习步：新卡点记得直接进入跨天复习，忘了后重答记得次日到期', () => {
+  assert.deepEqual(review.FSRS_PARAMETERS.learning_steps, ['10m']);
+  assert.deepEqual(review.FSRS_PARAMETERS.relearning_steps, ['10m']);
+
+  const start = new Date('2026-12-08T10:00:00Z');
+  const preview = review.previewIntervals(null, start);
+  assert.deepEqual(preview.intervals, ['10 分钟', '15 分钟', '2 天', '8 天']);
+  assert.equal(preview.relearnIntervals[0], '10 分钟');
+  assert.equal(preview.relearnIntervals[2], '1 天');
+
+  // 新卡首次答「记得」立即毕业进入 Review，15 分钟后不会再次到期。
+  const afterGood = review.replay([
+    { cardId: 'c1', ts: start.toISOString(), rating: Rating.Good, source: 'a.jsonl', line: 0 }
+  ], ['c1']).get('c1');
+  assert.equal(afterGood.state, review.State.Review);
+  assert.ok(Date.parse(afterGood.due) - start.getTime() >= 24 * 3600 * 1000);
+
+  // 新卡先「忘了」，5 分钟后本轮末尾重答「记得」进入跨天 Review。
+  const relearnTime = new Date(start.getTime() + 5 * 60 * 1000);
+  const afterAgainThenGood = review.replay([
+    { cardId: 'c1', ts: start.toISOString(), rating: Rating.Again, source: 'a.jsonl', line: 0 },
+    { cardId: 'c1', ts: relearnTime.toISOString(), rating: Rating.Good, source: 'a.jsonl', line: 1 }
+  ], ['c1']).get('c1');
+  assert.equal(afterAgainThenGood.state, review.State.Review);
+  assert.ok(Date.parse(afterAgainThenGood.due) - relearnTime.getTime() >= 18 * 3600 * 1000);
+});
+
 test('非法评分被拒绝，不写进日志', async () => {
   const vault = await makeVault();
   try {

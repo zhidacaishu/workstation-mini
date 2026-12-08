@@ -40,6 +40,7 @@
         <label class="field wide">
           <span>资料库目录</span>
           <div class="path-control"><input name="vaultDir" type="text" autocomplete="off" required><button type="button" data-choose-dir="vaultDir">选择</button></div>
+          <small>更换到空目录时可选择复制迁移当前资料库，或直接切换为新目录。</small>
         </label>
         <div class="field-grid">
           <label class="field"><span>设备名</span><input name="device" type="text" autocomplete="off"><small>区分不同设备的复习记录，多台设备请勿使用同一名称。</small></label>
@@ -63,6 +64,27 @@
         <div class="field-grid">
           <label class="toggle"><input name="syncEnabled" type="checkbox"><span><strong>启用自动同步</strong><small>可写时自动提交并同步修改，只读时仅同步复习记录。发生 Git 冲突时会停止同步，保留冲突现场。</small></span></label>
           <label class="field" id="sync-interval-field"><span>全库同步间隔（分钟）</span><input name="syncIntervalMinutes" type="number" min="1" max="1440" step="1" required></label>
+        </div>
+        <div class="git-remote-panel" id="git-remote-panel">
+          <div class="git-remote-head">
+            <div>
+              <strong id="git-repo-title">正在检查 Git 仓库…</strong>
+              <p id="git-repo-detail">读取当前资料库的分支与远端配置。</p>
+            </div>
+            <button type="button" class="secondary small" id="git-init" hidden>初始化 Git 仓库</button>
+          </div>
+          <div class="git-remote-controls" id="git-remote-controls" hidden>
+            <label class="field git-remote-field" for="git-remote-url">
+              <span id="git-remote-label">远端仓库地址（origin）</span>
+              <div class="git-remote-row">
+                <input id="git-remote-url" type="text" autocomplete="off" spellcheck="false" placeholder="https://github.com/user/vault.git 或 git@github.com:user/vault.git">
+                <button type="button" class="secondary" id="git-test-remote">测试连接</button>
+                <button type="button" class="secondary" id="git-save-remote">连接远端</button>
+                <button type="button" class="secondary danger" id="git-remove-remote" hidden>移除</button>
+              </div>
+            </label>
+          </div>
+          <p class="git-remote-feedback" id="git-remote-feedback" role="status" aria-live="polite"></p>
         </div>
         <div class="sync-status" id="sync-status" data-phase="disabled">
           <div><strong id="sync-status-title">自动同步已关闭</strong><p id="sync-status-detail">本地编辑和索引不受影响。</p></div>
@@ -91,7 +113,8 @@
         <p id="message" role="status" aria-live="polite"></p>
         <button type="button" class="secondary" id="discard-changes" hidden>放弃更改</button>
         <button type="button" class="secondary" id="reload-settings" hidden>载入外部设置</button>
-        <button type="submit" class="primary" id="save" disabled>保存设置</button>
+        <button type="submit" class="secondary" id="save" disabled>保存</button>
+        <button type="button" class="primary" id="save-and-close" disabled>保存并关闭</button>
       </footer>
     </form>
   </main>

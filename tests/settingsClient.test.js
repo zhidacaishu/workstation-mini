@@ -93,6 +93,10 @@ async function loadSettings(initial = makeData(), apiOverrides = {}) {
   const message = createElement({ id: 'message' });
   const save = createElement({ id: 'save' });
   save.disabled = true;
+  const saveAndClose = createElement({ id: 'save-and-close' });
+  saveAndClose.disabled = true;
+  const discard = createElement({ id: 'discard-changes' });
+  discard.hidden = true;
   const reload = createElement({ id: 'reload-settings' });
   reload.hidden = true;
   const runtime = createElement({ id: 'runtime-status' });
@@ -103,6 +107,19 @@ async function loadSettings(initial = makeData(), apiOverrides = {}) {
   const syncStatusDetail = createElement({ id: 'sync-status-detail' });
   const abortGit = createElement({ id: 'abort-git-operation' });
   abortGit.hidden = true;
+  const gitRepoTitle = createElement({ id: 'git-repo-title' });
+  const gitRepoDetail = createElement({ id: 'git-repo-detail' });
+  const gitInit = createElement({ id: 'git-init' });
+  gitInit.hidden = true;
+  const gitRemoteControls = createElement({ id: 'git-remote-controls' });
+  gitRemoteControls.hidden = true;
+  const gitRemoteLabel = createElement({ id: 'git-remote-label' });
+  const gitRemoteUrl = createElement({ id: 'git-remote-url', type: 'text' });
+  const gitTestRemote = createElement({ id: 'git-test-remote' });
+  const gitSaveRemote = createElement({ id: 'git-save-remote' });
+  const gitRemoveRemote = createElement({ id: 'git-remove-remote' });
+  gitRemoveRemote.hidden = true;
+  const gitRemoteFeedback = createElement({ id: 'git-remote-feedback' });
   const conflictPanel = createElement({ id: 'conflict-panel' });
   const conflictList = createElement({ id: 'conflict-list' });
   const conflictProgress = createElement({ id: 'conflict-progress' });
@@ -114,14 +131,19 @@ async function loadSettings(initial = makeData(), apiOverrides = {}) {
   launchCapability.dataset.capability = 'launchAtLogin';
   launchCapability.querySelectorAll = () => [fields.get('launchAtLogin')];
   const capabilityElements = [launchCapability];
-  const controls = [...fields.values(), save, reload, sync, abortGit, resolve, openVault, openConfig, openRecovery];
+  const controls = [...fields.values(), save, saveAndClose, discard, reload, sync, abortGit, gitInit, gitRemoteUrl, gitTestRemote, gitSaveRemote, gitRemoveRemote, resolve, openVault, openConfig, openRecovery];
   form.querySelectorAll = selector => selector === 'input, button' ? controls : [];
 
   const byId = new Map([
-    ['settings-form', form], ['message', message], ['save', save],
-    ['reload-settings', reload], ['runtime-status', runtime],
+    ['settings-form', form], ['message', message], ['save', save], ['save-and-close', saveAndClose],
+    ['discard-changes', discard], ['reload-settings', reload], ['runtime-status', runtime],
     ['sync-now', sync], ['sync-status', syncStatus], ['sync-status-title', syncStatusTitle],
     ['sync-status-detail', syncStatusDetail], ['abort-git-operation', abortGit],
+    ['git-repo-title', gitRepoTitle], ['git-repo-detail', gitRepoDetail], ['git-init', gitInit],
+    ['git-remote-controls', gitRemoteControls], ['git-remote-label', gitRemoteLabel],
+    ['git-remote-url', gitRemoteUrl], ['git-test-remote', gitTestRemote],
+    ['git-save-remote', gitSaveRemote], ['git-remove-remote', gitRemoveRemote],
+    ['git-remote-feedback', gitRemoteFeedback],
     ['sync-interval-field', syncIntervalField], ['conflict-panel', conflictPanel], ['conflict-list', conflictList],
     ['conflict-progress', conflictProgress], ['resolve-conflicts', resolve],
     ['open-vault', openVault], ['open-config', openConfig],
@@ -146,6 +168,7 @@ async function loadSettings(initial = makeData(), apiOverrides = {}) {
   let getCalls = 0;
   const savedUpdates = [];
   const recoveryModes = [];
+  const previewedThemes = [];
   const api = {
     async get() { getCalls += 1; return clone(current); },
     async save(update) {
@@ -154,6 +177,7 @@ async function loadSettings(initial = makeData(), apiOverrides = {}) {
       current = clone(result);
       return result;
     },
+    async previewTheme(theme) { previewedThemes.push(theme); return { ok: true, theme }; },
     async chooseDirectory() { return ''; },
     async syncNow() { return { ok: true }; },
     async abortGitOperation() { return { ok: true, aborted: 'rebase' }; },
@@ -165,11 +189,21 @@ async function loadSettings(initial = makeData(), apiOverrides = {}) {
     ...apiOverrides
   };
 
+  let confirmImpl = async () => true;
+  let askImpl = async () => 0;
+  let closeCalls = 0;
+  const confirmCalls = [];
+  const askCalls = [];
   const windowListeners = new Map();
   const window = {
     workstationSettings: api,
     location: { hash: '' },
-    workstationDialog: { confirm: async () => true, mayLeave: () => false },
+    close() { closeCalls += 1; },
+    workstationDialog: {
+      async confirm(...args) { confirmCalls.push(clone(args)); return confirmImpl(...args); },
+      async ask(...args) { askCalls.push(clone(args)); return askImpl(...args); },
+      mayLeave: () => false
+    },
     addEventListener(event, handler) {
       if (!windowListeners.has(event)) windowListeners.set(event, []);
       windowListeners.get(event).push(handler);
@@ -185,11 +219,16 @@ async function loadSettings(initial = makeData(), apiOverrides = {}) {
   await flush();
 
   return {
-    fields, form, message, save, reload, runtime, sync, syncStatus,
+    fields, form, message, save, saveAndClose, discard, reload, runtime, sync, syncStatus,
     syncIntervalField, conflictPanel, conflictList, conflictProgress, resolve,
     syncStatusTitle, syncStatusDetail, abortGit, openVault, openConfig, openRecovery,
-    launchCapability, body, savedUpdates, recoveryModes,
+    gitRepoTitle, gitRepoDetail, gitInit, gitRemoteControls, gitRemoteLabel, gitRemoteUrl,
+    gitTestRemote, gitSaveRemote, gitRemoveRemote, gitRemoteFeedback,
+    launchCapability, body, savedUpdates, recoveryModes, confirmCalls, askCalls, previewedThemes,
+    getCloseCalls: () => closeCalls,
     setSave(implementation) { saveImpl = implementation; },
+    setConfirm(implementation) { confirmImpl = implementation; },
+    setAsk(implementation) { askImpl = implementation; },
     setCurrent(data) { current = clone(data); },
     async change() { await changed(); await flush(); },
     async changeSyncStatus(status) { syncStatusChanged(status); await flush(); },
@@ -444,14 +483,51 @@ test('取消启用同步后保留 dirty 表单，不伪装成已保存', async (
   const ui = await loadSettings(makeData({ syncEnabled: false }));
   ui.fields.get('syncEnabled').checked = true;
   await ui.form.dispatch('change');
-  ui.setSave(async () => ({ cancelled: true }));
+  ui.setConfirm(async () => false);
 
   await ui.form.dispatch('submit');
 
+  assert.equal(ui.confirmCalls.length, 1);
+  assert.match(ui.confirmCalls[0][0], /修改并同步整个资料库/);
+  assert.equal(ui.savedUpdates.length, 0);
   assert.equal(ui.body.dataset.settingsState, 'dirty');
   assert.equal(ui.fields.get('syncEnabled').checked, true);
   assert.match(ui.message.textContent, /尚未保存/);
   assert.equal(ui.save.disabled, false);
+
+  ui.setConfirm(async () => true);
+  ui.setSave(async () => ({ cancelled: true }));
+  await ui.form.dispatch('submit');
+
+  assert.equal(ui.savedUpdates.length, 1);
+  assert.equal(ui.savedUpdates[0].syncEnableConfirmed, true);
+  assert.equal(ui.body.dataset.settingsState, 'dirty');
+  assert.match(ui.message.textContent, /尚未保存/);
+});
+
+test('中止当前 Git 操作使用页内确认框，取消时不调用接口', async () => {
+  const calls = [];
+  const ui = await loadSettings(makeData(), {
+    abortGitOperation: async options => { calls.push(clone(options)); return { ok: true, aborted: 'rebase' }; }
+  });
+  await ui.changeSyncStatus(rebaseStatus);
+  ui.setConfirm(async () => false);
+
+  await ui.abortGit.dispatch('click');
+  assert.equal(ui.confirmCalls.length, 1);
+  assert.match(ui.confirmCalls[0][0], /确认中止当前 rebase 操作/);
+  assert.deepEqual(ui.confirmCalls[0][3], { danger: true });
+  assert.equal(calls.length, 0);
+  assert.match(ui.message.textContent, /未中止/);
+
+  ui.setConfirm(async () => true);
+  await ui.abortGit.dispatch('click');
+  assert.deepEqual(calls, [{
+    confirmed: true,
+    expectedRevision: 0,
+    expectedVaultDir: 'C:/vault',
+    expectedRecovery: 'rebase:1'
+  }]);
 });
 
 test('恢复入口只打开独立窗口，不改变未保存设置状态', async () => {
@@ -571,4 +647,194 @@ test('revision 冲突保留本地输入并等待显式合并', async () => {
   assert.equal(ui.fields.get('device').value, 'local-draft');
   assert.match(ui.message.textContent, /没有被覆盖/);
   assert.equal(ui.save.disabled, false);
+});
+
+test('切换外观立即预览，放弃更改恢复原外观，保存并关闭在成功后关闭窗口', async () => {
+  const ui = await loadSettings(makeData({ theme: 'light' }));
+  assert.equal(ui.saveAndClose.disabled, true);
+
+  ui.fields.get('theme').value = 'dark';
+  await ui.form.dispatch('change', { target: ui.fields.get('theme') });
+  assert.equal(ui.previewedThemes.at(-1), 'dark');
+  assert.equal(ui.saveAndClose.disabled, false);
+
+  await ui.discard.dispatch('click');
+  assert.equal(ui.fields.get('theme').value, 'light');
+  assert.equal(ui.previewedThemes.at(-1), null);
+  assert.equal(ui.saveAndClose.disabled, true);
+
+  ui.fields.get('theme').value = 'dark';
+  await ui.form.dispatch('change', { target: ui.fields.get('theme') });
+  ui.setSave(async () => ({ cancelled: true }));
+  await ui.saveAndClose.dispatch('click');
+  assert.equal(ui.getCloseCalls(), 0, '保存未完成时不能关闭窗口');
+
+  ui.setSave(async update => makeData(update.settings));
+  await ui.saveAndClose.dispatch('click');
+  assert.equal(ui.getCloseCalls(), 1, '保存并关闭在成功后关闭设置窗口');
+});
+
+test('更改资料库为空目录时询问复制迁移或仅切换，并按选择传递模式', async () => {
+  const ui = await loadSettings(makeData({ vaultDir: 'C:/old-vault' }), {
+    inspectVaultChange: async nextVaultDir => ({
+      changed: true,
+      previousVaultDir: 'C:/old-vault',
+      nextVaultDir,
+      sourceExists: true,
+      targetEmpty: true,
+      overlapping: false,
+      isLinkedWorktree: false,
+      canMigrate: true
+    })
+  });
+
+  ui.fields.get('vaultDir').value = 'C:/new-vault';
+  await ui.form.dispatch('input');
+  ui.setAsk(async () => 0);
+  await ui.form.dispatch('submit');
+  assert.equal(ui.savedUpdates.length, 0);
+  assert.equal(ui.body.dataset.settingsState, 'dirty');
+
+  ui.setAsk(async () => 2);
+  await ui.form.dispatch('submit');
+  assert.equal(ui.savedUpdates.length, 1);
+  assert.equal(ui.savedUpdates[0].vaultChangeMode, 'copy');
+  assert.match(ui.message.textContent, /已复制资料库/);
+});
+
+test('Git 同步面板显示仓库状态，并支持初始化、测试连接、连接和移除远端', async () => {
+  let repo = {
+    gitInstalled: true, isRepo: false, hasIdentity: true,
+    branch: '', upstream: '', remotes: [], remoteName: '', remoteUrl: '', multipleWithoutOrigin: false
+  };
+  const ui = await loadSettings(makeData(), {
+    getGitInfo: async () => clone(repo),
+    initGitRepo: async () => {
+      repo = { ...repo, isRepo: true, branch: 'main' };
+      return clone(repo);
+    },
+    testGitRemote: async url => ({ ok: true, empty: true, message: `可连接：${url}` }),
+    setGitRemote: async ({ remoteUrl }) => {
+      repo = { ...repo, remotes: [{ name: 'origin', url: remoteUrl }], remoteName: 'origin', remoteUrl };
+      return clone(repo);
+    },
+    removeGitRemote: async () => {
+      repo = { ...repo, remotes: [], remoteName: '', remoteUrl: '' };
+      return clone(repo);
+    }
+  });
+
+  assert.match(ui.gitRepoTitle.textContent, /还不是 Git 仓库/);
+  assert.equal(ui.gitInit.hidden, false);
+  assert.equal(ui.gitRemoteControls.hidden, true);
+
+  await ui.gitInit.dispatch('click');
+  assert.match(ui.gitRepoTitle.textContent, /分支 main/);
+  assert.equal(ui.gitInit.hidden, true);
+  assert.equal(ui.gitRemoteControls.hidden, false);
+
+  ui.gitRemoteUrl.value = 'https://github.com/example/vault.git';
+  await ui.form.dispatch('input', { target: ui.gitRemoteUrl });
+  assert.equal(ui.body.dataset.settingsState, 'clean', '填写远端地址不应把设置表单标成未保存');
+
+  await ui.gitTestRemote.dispatch('click');
+  assert.match(ui.gitRemoteFeedback.textContent, /可连接/);
+
+  await ui.gitSaveRemote.dispatch('click');
+  assert.match(ui.gitRepoTitle.textContent, /远端 origin/);
+  assert.equal(ui.gitSaveRemote.textContent, '更新远端');
+  assert.equal(ui.gitRemoveRemote.hidden, false);
+
+  await ui.gitRemoveRemote.dispatch('click');
+  assert.match(ui.gitRepoTitle.textContent, /未配置远端/);
+  assert.equal(ui.gitRemoveRemote.hidden, true);
+});
+
+test('目录预检期间锁定表单防丢输入；资料库未保存改动禁用 Git 写操作', async () => {
+  let resolveInspect;
+  const ui = await loadSettings(makeData({ vaultDir: 'C:/old-vault', device: 'first' }), {
+    getGitInfo: async () => ({
+      gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+      branch: 'main', detachedHead: false, upstream: '',
+      remotes: [{ name: 'origin', url: 'https://github.com/a/b.git', displayUrl: 'https://github.com/a/b.git', pushUrls: ['https://github.com/a/b.git'] }],
+      remoteName: 'origin', remoteUrl: 'https://github.com/a/b.git', remoteDisplayUrl: 'https://github.com/a/b.git',
+      remoteUrlRedacted: false, fetchRemote: 'origin', fetchUrl: 'https://github.com/a/b.git',
+      pushRemote: 'origin', pushUrls: ['https://github.com/a/b.git'], hasCustomPushUrl: false, otherRemotes: []
+    }),
+    inspectVaultChange: () => new Promise(resolve => {
+      resolveInspect = () => resolve({
+        changed: true, previousVaultDir: 'C:/old-vault', nextVaultDir: 'C:/new-vault',
+        sourceExists: true, targetEmpty: true, overlapping: false, isLinkedWorktree: false, canMigrate: true
+      });
+    })
+  });
+
+  ui.fields.get('vaultDir').value = 'C:/new-vault';
+  await ui.form.dispatch('input');
+  assert.equal(ui.gitSaveRemote.disabled, true, '资料库路径未保存改动时禁用 Git 写操作');
+  assert.equal(ui.gitRemoveRemote.disabled, true);
+
+  ui.setAsk(async () => 0);
+  const submitting = ui.form.dispatch('submit');
+  await flush();
+  assert.equal(ui.fields.get('device').disabled, true, '预检期间必须锁定其他表单项防止静默丢失');
+  resolveInspect();
+  await submitting;
+  assert.equal(ui.fields.get('device').disabled, false);
+});
+
+test('移除远端且另有剩余远端并开启同步时提供「移除并关闭自动同步」；只读切可写同样确认全库同步', async () => {
+  const removeCalls = [];
+  const ui = await loadSettings(makeData({ syncEnabled: true, readOnly: false }), {
+    getGitInfo: async () => ({
+      gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+      branch: 'main', detachedHead: false, upstream: 'origin/main',
+      remotes: [
+        { name: 'origin', url: 'https://github.com/a/b.git', displayUrl: 'https://github.com/a/b.git', pushUrls: ['https://github.com/a/b.git'] },
+        { name: 'team', url: 'https://github.com/a/team.git', displayUrl: 'https://github.com/a/team.git', pushUrls: ['https://github.com/a/team.git'] }
+      ],
+      remoteName: 'origin', remoteUrl: 'https://github.com/a/b.git', remoteDisplayUrl: 'https://github.com/a/b.git',
+      remoteUrlRedacted: false, fetchRemote: 'origin', fetchUrl: 'https://github.com/a/b.git',
+      pushRemote: 'origin', pushUrls: ['https://github.com/a/b.git'], hasCustomPushUrl: false, otherRemotes: ['team']
+    }),
+    removeGitRemote: async opts => {
+      removeCalls.push(clone(opts));
+      return {
+        info: {
+          gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+          branch: 'main', detachedHead: false, upstream: '',
+          remotes: [{ name: 'team', url: 'https://github.com/a/team.git', displayUrl: 'https://github.com/a/team.git', pushUrls: ['https://github.com/a/team.git'] }],
+          remoteName: 'team', remoteUrl: 'https://github.com/a/team.git', remoteDisplayUrl: 'https://github.com/a/team.git',
+          remoteUrlRedacted: false, fetchRemote: 'team', fetchUrl: 'https://github.com/a/team.git',
+          pushRemote: 'team', pushUrls: ['https://github.com/a/team.git'], hasCustomPushUrl: false, otherRemotes: []
+        },
+        state: makeData({ syncEnabled: false, readOnly: false, revision: 2 })
+      };
+    }
+  });
+
+  ui.setAsk(async opts => {
+    assert.deepEqual(clone(opts.buttons), ['取消', '仅移除此远端', '移除并关闭自动同步']);
+    return 2;
+  });
+  await ui.gitRemoveRemote.dispatch('click');
+  assert.equal(removeCalls.length, 1);
+  assert.equal(removeCalls[0].remoteName, 'origin');
+  assert.equal(removeCalls[0].disableSync, true);
+  assert.equal(ui.fields.get('syncEnabled').checked, false);
+
+  // 只读模式启用同步 -> 复习同步确认；从已启用同步的只读模式切回可写 -> 全库同步确认。
+  const roUi = await loadSettings(makeData({ syncEnabled: false, readOnly: true }));
+  roUi.fields.get('syncEnabled').checked = true;
+  await roUi.form.dispatch('change');
+  roUi.setConfirm(async () => true);
+  roUi.setSave(async update => makeData({ ...update.settings, revision: 2 }));
+  await roUi.form.dispatch('submit');
+  assert.match(roUi.confirmCalls[0][0], /仅同步本设备的复习记录/);
+
+  roUi.fields.get('readOnly').checked = false;
+  await roUi.form.dispatch('change');
+  await roUi.form.dispatch('submit');
+  assert.match(roUi.confirmCalls[1][0], /修改并同步整个资料库/);
+  assert.match(roUi.confirmCalls[1][1], /先执行 git add -A/);
 });

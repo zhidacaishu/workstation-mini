@@ -24,10 +24,18 @@ const {
 
 const { createConfigStore } = require('./config-store');
 const { createGuideStore } = require('./guide-store');
-const { createRuntimeConfig, pruneStaleIndexes, removeLegacyVaultIndex } = require('./runtime-config');
+const { createRuntimeConfig, clearIndexDatabase, pruneStaleIndexes, removeLegacyVaultIndex } = require('./runtime-config');
 const { validateSettingsUpdate, validateConflictChoices } = require('./settings-validation');
 const { resolveVaultDir } = require('./vault-resolution');
-const { checkVaultChange } = require('./vault-change');
+const { checkVaultChange, samePhysicalDir } = require('./vault-change');
+const { inspectVaultChange, migrateVaultContents } = require('./vault-migrate');
+const {
+  inspectGitRepository,
+  initGitRepository,
+  testGitRemote,
+  configureGitRemote,
+  removeGitRemote
+} = require('../src/gitRemote');
 const { createQuitCoordinator, windowVetoesUnload, waitForWindowResponse } = require('./quit-coordinator');
 const { createLeaveGuard } = require('./leave-guard');
 const { showAppMessage, focusMessage } = require('./message-window');
@@ -74,12 +82,17 @@ function windowBackgroundColor() {
 // 外观设置交给 nativeTheme：它会改写所有窗口里的 prefers-color-scheme，
 // 主窗口、设置和恢复的样式表无需各自再做一套切换逻辑。
 const THEME_SOURCES = new Set(['system', 'light', 'dark']);
+let previewThemeOverride = '';
 
-function applyThemeSetting() {
-  nativeTheme.themeSource = THEME_SOURCES.has(settings?.theme) ? settings.theme : 'system';
+function applyThemeSource(theme) {
+  nativeTheme.themeSource = THEME_SOURCES.has(theme) ? theme : 'system';
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.setBackgroundColor(windowBackgroundColor());
   }
+}
+
+function applyThemeSetting() {
+  applyThemeSource(previewThemeOverride || settings?.theme);
 }
 
 // 设置和恢复窗口是本地文件页面，没有服务端可以替它们输出 html.chrome-inset，
@@ -271,13 +284,14 @@ function chooseInitialVault() {
   });
 }
 
-async function startConfiguredRuntime(nextSettings = settings) {
+async function startConfiguredRuntime(nextSettings = settings, { rebuildIndex = false } = {}) {
   const indexDir = path.join(app.getPath('userData'), 'workstation-data', 'index');
   const config = createRuntimeConfig(nextSettings, {
     isProduction: app.isPackaged,
     windowChrome: platformPolicy.insetTitleBar ? 'inset' : 'native',
     indexDir
   });
+  if (rebuildIndex) clearIndexDatabase(config.dbPath);
   pruneStaleIndexes(indexDir, config.dbPath);
   const legacy = removeLegacyVaultIndex(config.vaultDir);
   if (legacy.length) console.log(`[index] 已清理资料库里旧版本留下的索引文件：${legacy.join('、')}`);
@@ -333,6 +347,12 @@ async function openResource(window, target) {
     const detail = error.code === 'ENOENT' ? `资料库里没有 ${target.relative}。` : String(error.message || error);
     if (isTestRun) { console.log(`[resource] 打不开：${detail}`); return; }
     const parent = window && !window.isDestroyed() ? window : undefined;
+    if (parent && parent === mainWindow) {
+      const shownInPage = await parent.webContents.executeJavaScript(
+        `Boolean(window.workstationDialog?.alert) && (window.workstationDialog.alert(${JSON.stringify('打不开这个附件')}, ${JSON.stringify(detail)}), true)`
+      ).catch(() => false);
+      if (shownInPage) return;
+    }
     await showAppMessage(parent, { buttons: ['好'], message: '打不开这个附件', detail }).catch(showFatalError);
   }
 }
@@ -562,25 +582,41 @@ function syncRecoveryLabel(recovery) {
   return labels[recovery?.kind] || 'Git';
 }
 
-async function confirmAndAbortGitOperation() {
+async function confirmAndAbortGitOperation({ confirmed = false, expectedRevision, expectedVaultDir, expectedRecovery } = {}) {
   if (!runtime) throw new Error('工作台尚未启动。');
   if (runtime.config.readOnly) throw new Error('只读模式下不能中止 Git 操作。');
+  if (confirmed) {
+    if (expectedRevision !== undefined && expectedRevision !== settingsRevision) {
+      throw new Error('设置已发生变化，请刷新后再确认是否中止 Git 操作。');
+    }
+    if (expectedVaultDir && !(await samePhysicalDir(expectedVaultDir, settings.vaultDir))) {
+      throw new Error('当前资料库已切换，原确认已失效，未中止 Git 操作。');
+    }
+  }
   const status = runtime.getSyncStatus();
   const recovery = status.recovery;
   if (!recovery) return { ok: true, skipped: '没有需要恢复的 Git 操作' };
+  if (confirmed && expectedRecovery) {
+    const currentFingerprint = `${recovery.kind || ''}:${recovery.unmergedCount || 0}`;
+    if (currentFingerprint !== expectedRecovery) {
+      throw new Error('当前 Git 冲突状态已变化，请重新查看后再决定是否中止。');
+    }
+  }
   if (!recovery.abortable) throw new Error('当前只有未合并文件，无法安全自动中止；请用 Git 工具手工处理。');
-  const options = {
-    title: `中止 Git ${syncRecoveryLabel(recovery)}`,
-    message: `确认中止当前 ${syncRecoveryLabel(recovery)} 操作？`,
-    detail: 'Git 会回到该操作开始前的状态，这之后保存过、还没提交的修改会从笔记里撤掉。\n\n撤掉的笔记和卡组内容会先存进「历史与草稿」，复习记录会自动补回。\n\n中止后不会自动重新同步；同一处冲突没解决的话，下次同步还会停在这里。',
-    buttons: ['取消', '确认中止'],
-    defaultId: 0,
-    cancelId: 0,
-    dangerId: 1
-  };
-  const parent = dialogParent();
-  const response = await showAppMessage(parent, options);
-  if (response !== 1) return { cancelled: true };
+  if (!confirmed) {
+    const options = {
+      title: `中止 Git ${syncRecoveryLabel(recovery)}`,
+      message: `确认中止当前 ${syncRecoveryLabel(recovery)} 操作？`,
+      detail: 'Git 会回到该操作开始前的状态，这之后保存过、还没提交的修改会从笔记里撤掉。\n\n撤掉的笔记和卡组内容会先存进「历史与草稿」，复习记录会自动补回。\n\n中止后不会自动重新同步；同一处冲突没解决的话，下次同步还会停在这里。',
+      buttons: ['取消', '确认中止'],
+      defaultId: 0,
+      cancelId: 0,
+      dangerId: 1
+    };
+    const parent = dialogParent();
+    const response = await showAppMessage(parent, options);
+    if (response !== 1) return { cancelled: true };
+  }
   return runtime.abortGitOperation();
 }
 
@@ -816,6 +852,9 @@ function showSettingsWindow(section) {
       settingsWindow = null;
       settingsWindowReady = false;
       pendingSettingsSection = '';
+      // 若用户在设置页里预览了外观但未保存就关窗，清除预览覆盖并恢复已保存的主题。
+      previewThemeOverride = '';
+      applyThemeSetting();
     }
   });
   window.loadURL(SETTINGS_URL)
@@ -849,19 +888,28 @@ async function canReplaceRuntime() {
   return confirmLeave(mainWindow, 'restart');
 }
 
-async function replaceRuntime(nextSettings, previousSettings, { unloadChecked = false } = {}) {
+async function replaceRuntime(nextSettings, previousSettings, { unloadChecked = false, migrateVault = false } = {}) {
   if (!unloadChecked && !await canReplaceRuntime()) {
     return { cancelled: true, reason: '主窗口有未保存的编辑或附件任务。' };
+  }
+  const vaultChanged = !(await samePhysicalDir(previousSettings?.vaultDir, nextSettings?.vaultDir));
+  if (vaultChanged) {
+    const targetStat = await fs.promises.stat(nextSettings.vaultDir).catch(() => null);
+    if (!targetStat?.isDirectory()) {
+      throw new Error(`目标资料库目录不存在或已失效：${nextSettings.vaultDir}`);
+    }
   }
   const previousRuntime = runtime;
   // 失败回滚后设置回到原样，revision 也要回到设置窗口手里那一版：否则用户改好
   // 再存一次，必然被当成「设置已在其它位置更新」。整个替换在重启队列里串行，
   // 这期间不会有别的设置写入。
   const revisionBefore = settingsRevision;
+  const previousPreview = previewThemeOverride;
   const showMainAfterRestart = !previousRuntime
     || Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   let candidateRuntime;
+  let settingsWritten = false;
   setRuntime(null);
 
   try {
@@ -875,12 +923,19 @@ async function replaceRuntime(nextSettings, previousSettings, { unloadChecked = 
       }
     }
     destroyMainWindow();
-    candidateRuntime = await startConfiguredRuntime(nextSettings);
-    writeSettings(nextSettings);
-    applyLoginItemSetting();
+    if (migrateVault && vaultChanged) {
+      await migrateVaultContents({ sourceDir: previousSettings.vaultDir, targetDir: nextSettings.vaultDir });
+    }
+    candidateRuntime = await startConfiguredRuntime(nextSettings, { rebuildIndex: migrateVault && vaultChanged });
+    previewThemeOverride = '';
+    applyThemeSource(nextSettings.theme);
     setRuntime(candidateRuntime);
     candidateRuntime = null;
     await createMainWindow({ hidden: !showMainAfterRestart });
+    // 等新运行时与主窗口都成功就绪后再落盘设置，避免失败时污染 settings.previous.json。
+    writeSettings(nextSettings);
+    settingsWritten = true;
+    applyLoginItemSetting();
     refreshMenus();
     notifySettingsChanged();
     return runtimeState();
@@ -891,11 +946,17 @@ async function replaceRuntime(nextSettings, previousSettings, { unloadChecked = 
     destroyMainWindow();
 
     const rollbackErrors = [];
-    try {
-      writeSettings(previousSettings);
-    } catch (rollbackError) {
+    previewThemeOverride = previousPreview;
+    if (settingsWritten) {
+      try {
+        writeSettings(previousSettings);
+      } catch (rollbackError) {
+        settings = previousSettings;
+        rollbackErrors.push(rollbackError);
+      }
+    } else {
       settings = previousSettings;
-      rollbackErrors.push(rollbackError);
+      applyThemeSetting();
     }
     settingsRevision = revisionBefore;
     try {
@@ -931,10 +992,31 @@ function enqueueRestart(operation) {
 async function chooseAndSaveVault() {
   const vaultDir = await promptForVaultDir('replace');
   if (!vaultDir) return;
+  pickedVaultDirs.add(vaultDir);
+  const info = await inspectVaultChange({
+    previousVaultDir: settings.vaultDir,
+    nextVaultDir: vaultDir,
+    pickedDirs: pickedVaultDirs
+  });
+  if (!info.changed) return;
+  let migrateVault = false;
+  if (info.canMigrate) {
+    const choice = await showAppMessage(dialogParent(), {
+      title: '更换资料库',
+      message: '要将当前资料库复制到新目录吗？',
+      detail: `旧目录：${info.previousVaultDir}\n新目录：${info.nextVaultDir}\n\n「复制并切换」会把笔记、卡片、复习记录、附件和 Git 仓库完整复制到新目录并切过去，原目录保留不动。\n「仅切换」会直接将新目录作为空白资料库打开。`,
+      buttons: ['取消', '仅切换', '复制并切换'],
+      defaultId: 2,
+      primaryId: 2,
+      cancelId: 0
+    });
+    if (choice === 0) return;
+    migrateVault = choice === 2;
+  }
   await enqueueRestart(() => {
     const previous = settings;
     const next = { ...settings, vaultDir };
-    return replaceRuntime(next, previous);
+    return replaceRuntime(next, previous, { migrateVault });
   });
   showMainWindow();
 }
@@ -1079,12 +1161,36 @@ function registerIpc() {
     return { ...runtimeState(), ...(pendingSection ? { pendingSection } : {}) };
   });
 
+  ipcMain.handle('settings:preview-theme', (event, theme) => {
+    assertSettingsSender(event);
+    if (theme === null || theme === '') {
+      previewThemeOverride = '';
+      applyThemeSetting();
+      return { ok: true, theme: settings?.theme || 'system' };
+    }
+    if (!THEME_SOURCES.has(theme)) throw new Error('外观只能是跟随系统、浅色或深色。');
+    previewThemeOverride = theme === settings?.theme ? '' : theme;
+    applyThemeSetting();
+    return { ok: true, theme };
+  });
+
+  ipcMain.handle('settings:inspect-vault-change', async (event, nextVaultDir) => {
+    assertSettingsSender(event);
+    return inspectVaultChange({
+      previousVaultDir: settings.vaultDir,
+      nextVaultDir,
+      pickedDirs: pickedVaultDirs
+    });
+  });
+
   ipcMain.handle('settings:save', (event, update) => {
     assertSettingsSender(event);
     return enqueueRestart(async () => {
       if (update?.expectedRevision !== settingsRevision) {
         return { conflict: true, latest: runtimeState() };
       }
+      const vaultChangeMode = update?.vaultChangeMode === undefined ? 'switch' : update.vaultChangeMode;
+      if (!['switch', 'copy'].includes(vaultChangeMode)) throw new Error('资料库切换方式无效。');
       const previous = settings;
       const supportedUpdate = {
         settings: {
@@ -1102,23 +1208,39 @@ function registerIpc() {
       });
       // 只换外观时不必重启内部服务，也不打断主窗口里正在进行的编辑。
       if (onlyThemeChanged(previous, next)) {
+        previewThemeOverride = '';
         writeSettings(next);
         notifySettingsChanged();
         return runtimeState();
       }
-      if (!previous.syncEnabled && next.syncEnabled) {
-        const response = await showAppMessage(settingsWindow, {
-          title: '启用 Git 自动同步',
-          message: '启用后，科研工作台会修改并同步整个资料库。',
-          detail: '每轮同步会拉取并 rebase，然后执行 git add -A、提交和推送。git add -A 会包含资料库内所有未被 .gitignore 排除的文件，而不只是应用创建的 Markdown。请先确认远端和忽略规则正确。',
-          buttons: ['取消', '确认启用'],
-          defaultId: 0,
-          cancelId: 0,
-          primaryId: 1
-        });
+      const previousFullSync = Boolean(previous.syncEnabled && !previous.readOnly);
+      const nextFullSync = Boolean(next.syncEnabled && !next.readOnly);
+      const enablingFullSync = !previousFullSync && nextFullSync;
+      const enablingReviewOnlySync = !previous.syncEnabled && next.syncEnabled && next.readOnly;
+      if ((enablingFullSync || enablingReviewOnlySync) && update?.syncEnableConfirmed !== true) {
+        const response = await showAppMessage(settingsWindow, enablingFullSync
+          ? {
+            title: '启用 Git 自动同步',
+            message: '启用后，科研工作台会修改并同步整个资料库。',
+            detail: '每轮同步会先执行 git add -A 并提交本机修改，再拉取、变基（rebase）并推送。git add -A 会包含资料库内所有未被 .gitignore 排除的文件，而不只是应用创建的 Markdown。请先确认远端和忽略规则正确。',
+            buttons: ['取消', '确认启用'],
+            defaultId: 0,
+            cancelId: 0,
+            primaryId: 1
+          }
+          : {
+            title: '启用复习记录同步',
+            message: '启用后，只读模式仅同步本设备的复习记录。',
+            detail: '当前处于只读模式，不会自动提交或修改笔记与卡片，仅在复习后提交并推送本设备的复习日志。关闭只读模式后才会启用全库同步。',
+            buttons: ['取消', '确认启用'],
+            defaultId: 0,
+            cancelId: 0,
+            primaryId: 1
+          });
         if (response !== 1) return { cancelled: true };
       }
-      return replaceRuntime(next, previous);
+      const vaultChanged = !(await samePhysicalDir(previous.vaultDir, next.vaultDir));
+      return replaceRuntime(next, previous, { migrateVault: vaultChangeMode === 'copy' && vaultChanged });
     });
   });
 
@@ -1134,14 +1256,74 @@ function registerIpc() {
     return result.filePaths[0];
   });
 
+  const assertGitMutationTarget = async options => {
+    if (settings.readOnly) throw new Error('只读模式下不能修改 Git 仓库或远端配置。');
+    if (!settings.vaultDir) throw new Error('尚未设置资料库目录。');
+    if (options?.expectedRevision !== undefined && options.expectedRevision !== settingsRevision) {
+      throw new Error('设置已在其他位置更新，请刷新后再操作 Git 远端。');
+    }
+    if (options?.expectedVaultDir && !(await samePhysicalDir(options.expectedVaultDir, settings.vaultDir))) {
+      throw new Error('当前资料库已切换，原 Git 操作确认已失效。');
+    }
+  };
+  const runGitMutation = async (options, task) => enqueueRestart(async () => {
+    await assertGitMutationTarget(options);
+    const execute = async () => task(settings.vaultDir);
+    if (runtime?.sync?.runSerialized) return runtime.sync.runSerialized(execute);
+    return execute();
+  });
+
+  ipcMain.handle('settings:git-info', async event => {
+    assertSettingsSender(event);
+    return inspectGitRepository(settings.vaultDir);
+  });
+  ipcMain.handle('settings:git-init', async (event, options) => {
+    assertSettingsSender(event);
+    const info = await runGitMutation(options, vaultDir => initGitRepository(vaultDir));
+    if (runtime?.sync) {
+      await runtime.sync.probe();
+      if (settings.syncEnabled) {
+        await runtime.sync.ensureGitignore?.();
+        await runtime.sync.ensureGitattributes?.();
+      }
+    }
+    return info;
+  });
+  ipcMain.handle('settings:git-test-remote', async (event, remoteUrl) => {
+    assertSettingsSender(event);
+    return testGitRemote('', remoteUrl);
+  });
+  ipcMain.handle('settings:git-set-remote', async (event, options) => {
+    assertSettingsSender(event);
+    const info = await runGitMutation(options, vaultDir => configureGitRemote(vaultDir, options?.remoteUrl, { remoteName: options?.remoteName }));
+    await runtime?.sync?.probe?.();
+    return info;
+  });
+  ipcMain.handle('settings:git-remove-remote', async (event, options) => {
+    assertSettingsSender(event);
+    const payload = typeof options === 'string' ? { remoteName: options } : (options || {});
+    const info = await runGitMutation(payload, vaultDir => removeGitRemote(vaultDir, payload.remoteName));
+    await runtime?.sync?.probe?.();
+    if (payload.disableSync === true && settings.syncEnabled) {
+      const state = await enqueueRestart(() => replaceRuntime({ ...settings, syncEnabled: false }, settings));
+      return { info, state };
+    }
+    return { info };
+  });
+
   ipcMain.handle('settings:sync-now', async event => {
     assertSettingsSender(event);
     if (!runtime) throw new Error('工作台尚未启动。');
     return runtime.syncNow();
   });
-  ipcMain.handle('settings:abort-git-operation', async event => {
+  ipcMain.handle('settings:abort-git-operation', async (event, options) => {
     assertSettingsSender(event);
-    return confirmAndAbortGitOperation();
+    return confirmAndAbortGitOperation({
+      confirmed: options?.confirmed === true,
+      expectedRevision: options?.expectedRevision,
+      expectedVaultDir: options?.expectedVaultDir,
+      expectedRecovery: options?.expectedRecovery
+    });
   });
   ipcMain.handle('settings:list-git-conflicts', async event => {
     assertSettingsSender(event);

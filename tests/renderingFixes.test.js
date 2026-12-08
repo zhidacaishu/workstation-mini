@@ -129,6 +129,32 @@ test('井号文件名的双链在阅读页、反向索引与补全中指向同�
   } finally { await ctx.cleanup(); }
 });
 
+test('卡片渲染保留单换行，且缓存不与普通笔记互相串用', async () => {
+  const sample = '第一行内容\n第二行内容\n第三行内容';
+  const noteHtml = renderMarkdown(sample, () => '', { anchors: false });
+  const cardHtml = renderMarkdown(sample, () => '', { anchors: false, breaks: true });
+  const noteAgain = renderMarkdown(sample, () => '', { anchors: false });
+  assert.doesNotMatch(noteHtml, /<br\s*\/?>/);
+  assert.equal((cardHtml.match(/<br\s*\/?>/g) || []).length, 2);
+  assert.doesNotMatch(noteAgain, /<br\s*\/?>/);
+
+  const ctx = await setup();
+  try {
+    await fs.mkdir(path.join(ctx.config.vaultDir, 'cards'), { recursive: true });
+    await fs.writeFile(path.join(ctx.config.vaultDir, 'cards', 'bit.md'), '---\ndeck: 计算机基础\n---\n\n## 按位与\n\n第一行\n第二行\n第三行\n');
+    const previewCard = await request(ctx.app).post('/api/preview')
+      .send({ kind: 'card', front: '按位与', raw: '第一行\n第二行\n第三行' }).expect(200);
+    assert.equal((previewCard.body.html.match(/<br\s*\/?>/g) || []).length, 2);
+
+    const previewNote = await request(ctx.app).post('/api/preview')
+      .send({ kind: 'note', path: 'inbox/a.md', raw: '第一行\n第二行\n第三行' }).expect(200);
+    assert.doesNotMatch(previewNote.body.html, /<br\s*\/?>/);
+
+    const reviewQueue = await request(ctx.app).get('/review').set('Accept', 'application/json').expect(200);
+    assert.equal((reviewQueue.body.cards[0].back.match(/<br\s*\/?>/g) || []).length, 2);
+  } finally { await ctx.cleanup(); }
+});
+
 // ---------- 附件超限 ----------
 
 test('粘贴的图片超过 15 MB 时提示图片太大，不提示拆分笔记', async () => {

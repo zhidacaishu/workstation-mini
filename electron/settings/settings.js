@@ -2,6 +2,7 @@ const api = window.workstationSettings;
 const form = document.getElementById('settings-form');
 const message = document.getElementById('message');
 const saveButton = document.getElementById('save');
+const saveAndCloseButton = document.getElementById('save-and-close');
 const discardButton = document.getElementById('discard-changes');
 const reloadButton = document.getElementById('reload-settings');
 const runtimeStatus = document.getElementById('runtime-status');
@@ -12,6 +13,16 @@ const syncStatusPanel = document.getElementById('sync-status');
 const syncStatusTitle = document.getElementById('sync-status-title');
 const syncStatusDetail = document.getElementById('sync-status-detail');
 const abortGitButton = document.getElementById('abort-git-operation');
+const gitRepoTitle = document.getElementById('git-repo-title');
+const gitRepoDetail = document.getElementById('git-repo-detail');
+const gitInitButton = document.getElementById('git-init');
+const gitRemoteControls = document.getElementById('git-remote-controls');
+const gitRemoteLabel = document.getElementById('git-remote-label');
+const gitRemoteUrlInput = document.getElementById('git-remote-url');
+const gitTestRemoteButton = document.getElementById('git-test-remote');
+const gitSaveRemoteButton = document.getElementById('git-save-remote');
+const gitRemoveRemoteButton = document.getElementById('git-remove-remote');
+const gitRemoteFeedback = document.getElementById('git-remote-feedback');
 const conflictPanel = document.getElementById('conflict-panel');
 const conflictList = document.getElementById('conflict-list');
 const conflictProgress = document.getElementById('conflict-progress');
@@ -49,6 +60,10 @@ const conflictChoices = new Map();
 let conflictFingerprints = new Map();
 let conflictSignature = '';
 let conflictToken = 0;
+let gitInfo = null;
+let gitInfoToken = 0;
+let gitBusy = false;
+let lastAppliedRemoteUrl = '';
 
 function field(name) {
   return form.elements.namedItem(name);
@@ -110,10 +125,157 @@ function formUsesSyncInterval() {
   return baselineSettings.readOnly || !isReviewOnlySync();
 }
 
+function hasUnsavedVaultDirChange() {
+  if (!loaded) return false;
+  const appliedVault = String((externalData?.settings || baselineSettings).vaultDir || savedVaultDir || '').trim();
+  const currentVault = String(field('vaultDir')?.value || '').trim();
+  return currentVault !== appliedVault;
+}
+
+function updateGitRemoteControls() {
+  const locked = phase === 'loading' || phase === 'busy' || gitBusy || !savedVaultDir;
+  const readOnly = Boolean((externalData?.settings || baselineSettings).readOnly);
+  const blockedByVaultChange = hasUnsavedVaultDirChange() || phase === 'conflict';
+  const typedUrl = String(gitRemoteUrlInput?.value || '').trim();
+  if (gitInitButton) gitInitButton.disabled = locked || readOnly || blockedByVaultChange;
+  if (gitRemoteUrlInput) gitRemoteUrlInput.disabled = locked || readOnly || blockedByVaultChange;
+  if (gitTestRemoteButton) gitTestRemoteButton.disabled = locked || !typedUrl;
+  if (gitSaveRemoteButton) gitSaveRemoteButton.disabled = locked || readOnly || blockedByVaultChange || !typedUrl;
+  if (gitRemoveRemoteButton) gitRemoveRemoteButton.disabled = locked || readOnly || blockedByVaultChange;
+}
+
+function setGitFeedback(text = '', tone = '') {
+  if (!gitRemoteFeedback) return;
+  gitRemoteFeedback.textContent = text;
+  gitRemoteFeedback.classList?.toggle('is-ok', tone === 'ok');
+  gitRemoteFeedback.classList?.toggle('is-error', tone === 'error');
+  gitRemoteFeedback.classList?.toggle('is-warn', tone === 'warn');
+}
+
+const DEFAULT_REMOTE_PLACEHOLDER = 'https://github.com/user/vault.git 或 git@github.com:user/vault.git';
+
+function renderGitInfo(info) {
+  gitInfo = info || null;
+  if (!gitRepoTitle || !gitRepoDetail) return;
+  if (!savedVaultDir) {
+    gitRepoTitle.textContent = '尚未选择资料库';
+    gitRepoDetail.textContent = '请先在「工作区」选好资料库目录。';
+    if (gitInitButton) gitInitButton.hidden = true;
+    if (gitRemoteControls) gitRemoteControls.hidden = true;
+    updateGitRemoteControls();
+    return;
+  }
+  if (!info) {
+    gitRepoTitle.textContent = '无法读取 Git 仓库状态';
+    gitRepoDetail.textContent = '请检查目录权限或稍后重新打开设置。';
+    if (gitInitButton) gitInitButton.hidden = true;
+    if (gitRemoteControls) gitRemoteControls.hidden = true;
+    updateGitRemoteControls();
+    return;
+  }
+  if (!info.gitInstalled) {
+    gitRepoTitle.textContent = '未检测到 Git';
+    gitRepoDetail.textContent = '请先在本机安装 Git（如 Git for Windows 或 Xcode 命令行工具）。';
+    if (gitInitButton) gitInitButton.hidden = true;
+    if (gitRemoteControls) gitRemoteControls.hidden = true;
+    updateGitRemoteControls();
+    return;
+  }
+  if (info.repoError) {
+    const errorCopy = {
+      'unsafe-ownership': 'Git 拒绝读取此目录（safe.directory 安全所有权校验未通过），请在终端配置 git config --global --add safe.directory 后重试。',
+      permission: '没有权限读取此目录的 Git 状态，请检查文件系统权限。',
+      timeout: '读取 Git 仓库状态超时，磁盘可能响应缓慢，请稍后重试。',
+      error: '读取 Git 仓库状态失败，请检查资料库目录或 .git 配置。'
+    };
+    gitRepoTitle.textContent = '无法确认 Git 仓库状态';
+    gitRepoDetail.textContent = errorCopy[info.repoError] || errorCopy.error;
+    if (gitInitButton) gitInitButton.hidden = true;
+    if (gitRemoteControls) gitRemoteControls.hidden = true;
+    updateGitRemoteControls();
+    return;
+  }
+  if (!info.isRepo) {
+    gitRepoTitle.textContent = '当前资料库还不是 Git 仓库';
+    gitRepoDetail.textContent = info.hasIdentity
+      ? '初始化 Git 仓库后即可配置远端并启用自动同步。'
+      : '初始化后可配置远端；自动提交前还需在终端配置 Git 的 user.name 和 user.email。';
+    if (gitInitButton) gitInitButton.hidden = false;
+    if (gitRemoteControls) gitRemoteControls.hidden = true;
+    updateGitRemoteControls();
+    return;
+  }
+
+  const branchLabel = info.branch
+    ? `分支 ${info.branch}`
+    : info.detachedHead
+      ? '游离 HEAD'
+      : '尚未提交（默认分支待建立）';
+  const remoteSummary = info.remoteName
+    ? `远端 ${info.remoteName}`
+    : info.multipleWithoutOrigin
+      ? `多个远端（${info.remotes.map(item => item.name).join('、')}）`
+      : '未配置远端';
+  gitRepoTitle.textContent = `Git 仓库 · ${branchLabel} · ${remoteSummary}`;
+
+  const details = [];
+  if (info.detachedHead) {
+    details.push('当前处于游离 HEAD（未在分支上），同步前请先在终端用 git switch 切回分支。');
+  } else if (info.upstream) {
+    details.push(`上游分支：${info.upstream}。`);
+  } else if (info.remoteName) {
+    details.push('尚未建立上游分支，首次同步推送时会尝试关联。');
+  } else if (info.multipleWithoutOrigin) {
+    details.push('检测到多个远端且没有 origin，可在下方添加 origin 或在终端设置上游分支。');
+  } else {
+    details.push('当前仅在本地提交；填写下方远端地址后，开启同步时会自动拉取并推送。');
+  }
+  if (info.hasCustomPushUrl && info.pushRemote) {
+    const pushList = Array.isArray(info.pushUrls) && info.pushUrls.length ? info.pushUrls.join('、') : info.pushRemote;
+    details.push(`实际推送目标：${info.pushRemote}（${pushList}）。`);
+  }
+  if (info.remoteUrlRedacted && info.remoteDisplayUrl) {
+    details.push(`当前配置地址含内嵌凭据已隐藏（${info.remoteDisplayUrl}），如需替换请在下方重新输入。`);
+  }
+  if (!info.hasIdentity) details.push('未检测到提交身份（user.name / user.email），请先在终端配置。');
+  gitRepoDetail.textContent = details.join(' ');
+
+  if (gitInitButton) gitInitButton.hidden = true;
+  if (gitRemoteControls) gitRemoteControls.hidden = false;
+  if (gitRemoteLabel) {
+    gitRemoteLabel.textContent = info.remoteName ? `远端仓库地址（${info.remoteName}）` : '远端仓库地址（origin）';
+  }
+  const nextUrl = info.remoteUrlRedacted ? '' : (info.remoteUrl || '');
+  if (gitRemoteUrlInput) {
+    gitRemoteUrlInput.placeholder = info.remoteUrlRedacted
+      ? '原地址含内嵌凭据已隐藏，请重新输入 HTTPS 或 SSH 地址以替换'
+      : DEFAULT_REMOTE_PLACEHOLDER;
+    const untouched = gitRemoteUrlInput.value === lastAppliedRemoteUrl || !gitRemoteUrlInput.value;
+    if (untouched) gitRemoteUrlInput.value = nextUrl;
+  }
+  lastAppliedRemoteUrl = nextUrl;
+  if (gitSaveRemoteButton) gitSaveRemoteButton.textContent = (nextUrl || info.remoteUrlRedacted) ? '更新远端' : '连接远端';
+  if (gitRemoveRemoteButton) gitRemoveRemoteButton.hidden = !info.remoteName;
+  updateGitRemoteControls();
+}
+
+async function refreshGitInfo() {
+  if (!gitRepoTitle || typeof api.getGitInfo !== 'function') return;
+  const token = ++gitInfoToken;
+  try {
+    const info = await api.getGitInfo();
+    if (token !== gitInfoToken) return;
+    renderGitInfo(info);
+  } catch {
+    if (token === gitInfoToken) renderGitInfo(null);
+  }
+}
+
 function updateActions() {
   const locked = phase === 'loading' || phase === 'busy';
   const dirty = isDirty();
   saveButton.disabled = locked || !dirty;
+  if (saveAndCloseButton) saveAndCloseButton.disabled = locked || !dirty;
   if (discardButton) {
     discardButton.hidden = !dirty || phase === 'conflict' || phase === 'loading';
     discardButton.disabled = locked;
@@ -131,6 +293,7 @@ function updateActions() {
   document.getElementById('open-vault').disabled = locked || !savedVaultDir;
   document.getElementById('open-config').disabled = locked;
   document.getElementById('open-recovery').disabled = locked;
+  updateGitRemoteControls();
 }
 
 function localCommitPushSkipReason(result) {
@@ -162,10 +325,10 @@ function renderSyncStatusCopy() {
       : syncStatus.lastResult?.error || '可检查网络和远端后重试。';
   } else if (syncToggleDirty && enabledInForm && syncStatus.phase === 'disabled') {
     syncStatusTitle.textContent = '自动同步尚未保存';
-    syncStatusDetail.textContent = '点击右下角「保存设置」并确认后生效。';
+    syncStatusDetail.textContent = '点击右下角「保存」或「保存并关闭」并确认后生效。';
   } else if (syncToggleDirty && !enabledInForm && syncStatus.phase !== 'disabled') {
     syncStatusTitle.textContent = '自动同步将在保存后关闭';
-    syncStatusDetail.textContent = '点击右下角「保存设置」生效；本地编辑和索引不受影响。';
+    syncStatusDetail.textContent = '点击右下角「保存」或「保存并关闭」生效；本地编辑和索引不受影响。';
   } else if (syncStatus.phase === 'disabled') {
     syncStatusTitle.textContent = '自动同步已关闭';
     syncStatusDetail.textContent = '本地编辑和索引不受影响。';
@@ -414,12 +577,19 @@ function fill(data) {
   baseline = snapshot();
   externalData = null;
   renderSyncStatus(data.syncStatus);
+  const previousSavedVaultDir = savedVaultDir;
   savedVaultDir = String(data.settings.vaultDir || '');
+  if (previousSavedVaultDir && previousSavedVaultDir !== savedVaultDir) {
+    lastAppliedRemoteUrl = '';
+    if (gitRemoteUrlInput) gitRemoteUrlInput.value = '';
+    setGitFeedback('');
+  }
   runtimeStatus.textContent = runtimeRunning ? '工作台运行中' : '等待选择资料库';
   // 正常运行时不必说；只有还没选资料库、工作台没跑起来时才挂出来。
   runtimeStatus.hidden = runtimeRunning;
   lastServerSignature = serverSignature(data);
   syncThemeIndicator?.({ immediate: true });
+  api.previewTheme?.(null)?.catch?.(() => {});
   revealPathEnds();
 }
 
@@ -476,6 +646,8 @@ async function load() {
     setPhase('clean');
     setMessage('');
     if (data.pendingSection) navigateToSection(data.pendingSection);
+    // Git 仓库探测单独异步刷新，避免慢盘阻塞与 Git 无关的设置项加载。
+    refreshGitInfo();
     if (pendingExternalChange) {
       pendingExternalChange = false;
       handleExternalChange();
@@ -505,6 +677,7 @@ async function handleExternalChange() {
       fill(data);
       setPhase('clean');
       setMessage('设置已从其它位置更新。');
+      refreshGitInfo();
     }
   } catch (error) {
     setPhase('error');
@@ -512,9 +685,23 @@ async function handleExternalChange() {
   }
 }
 
-form.addEventListener('input', updateDirtyState);
+form.addEventListener('input', event => {
+  if (event?.target === gitRemoteUrlInput) {
+    setGitFeedback('');
+    updateGitRemoteControls();
+    return;
+  }
+  updateDirtyState();
+});
 form.addEventListener('change', event => {
-  if (event.target?.name === 'theme') syncThemeIndicator?.();
+  if (event?.target === gitRemoteUrlInput) {
+    updateGitRemoteControls();
+    return;
+  }
+  if (event.target?.name === 'theme') {
+    syncThemeIndicator?.();
+    api.previewTheme?.(field('theme').value)?.catch?.(() => {});
+  }
   updateDirtyState();
 });
 
@@ -523,14 +710,105 @@ form.addEventListener('submit', event => {
   return saveSettings();
 });
 
+saveAndCloseButton?.addEventListener('click', async () => {
+  if (activeOperation || !isDirty() || form.reportValidity?.() === false) return;
+  const saved = await saveSettings();
+  if (saved) window.close?.();
+});
+
 window.workstationSaveForSessionEnd = () => form.reportValidity() && saveSettings();
+
+async function confirmVaultMigration(update) {
+  const currentVaultDir = String((externalData?.settings || baselineSettings).vaultDir || savedVaultDir || '').trim();
+  const nextVaultDir = String(update.settings.vaultDir || '').trim();
+  if (!nextVaultDir || nextVaultDir === currentVaultDir || typeof api.inspectVaultChange !== 'function') {
+    return { proceed: true };
+  }
+  let info;
+  try {
+    info = await api.inspectVaultChange(nextVaultDir);
+  } catch (error) {
+    failOperation(error);
+    return { proceed: false, failed: true };
+  }
+  if (!info?.changed) return { proceed: true };
+
+  if (info.canMigrate && typeof window.workstationDialog?.ask === 'function') {
+    const choice = await window.workstationDialog.ask({
+      message: '要将当前资料库复制到新目录吗？',
+      detail: `旧目录：${info.previousVaultDir}\n新目录：${info.nextVaultDir}\n\n「复制并切换」会把笔记、卡片、复习记录、附件和 Git 仓库完整复制到新目录并切过去，原目录保留不动。\n「仅切换」会直接将新目录作为空白资料库打开。`,
+      buttons: ['取消', '仅切换', '复制并切换'],
+      defaultId: 2,
+      primaryId: 2,
+      cancelId: 0
+    });
+    if (choice === 0) return { proceed: false };
+    update.vaultChangeMode = choice === 2 ? 'copy' : 'switch';
+    return { proceed: true };
+  }
+
+  if (typeof window.workstationDialog?.confirm === 'function') {
+    const reason = info.overlapping
+      ? '目标目录与原目录存在包含关系，无法复制迁移；本次仅切换到目标目录。'
+      : info.isLinkedWorktree
+        ? '当前资料库是 Git linked worktree，无法直接复制迁移；本次仅切换到目标目录。'
+        : info.gitIncomplete
+          ? '当前资料库的 Git 对象库引用了外部路径，无法直接复制迁移；本次仅切换到目标目录。'
+          : !info.sourceExists
+            ? '原资料库目录当前不可访问，本次仅切换到新目录。'
+            : '目标目录已有内容，不会移动或复制旧目录的文件。如需迁移当前资料库，请先选择一个空目录。';
+    const confirmed = await window.workstationDialog.confirm(
+      '切换到这个资料库目录？',
+      `${reason}\n\n切换后旧目录（${info.previousVaultDir || '原目录'}）保留在原处不受影响。`,
+      '确认切换'
+    );
+    if (!confirmed) return { proceed: false };
+    update.vaultChangeMode = 'switch';
+  }
+  return { proceed: true };
+}
 
 async function saveSettings() {
   if (!isDirty() || activeOperation) return;
 
   const update = collect();
-  beginOperation('save', '正在保存设置…');
+  // 从采集快照起即锁定表单，防止异步预检或确认框期间继续修改其他字段导致无声丢失。
+  beginOperation('save', '正在检查设置…');
   try {
+    const vaultDecision = await confirmVaultMigration(update);
+    if (!vaultDecision.proceed) {
+      if (!vaultDecision.failed) settleOperation('设置尚未保存。');
+      return false;
+    }
+
+    const applied = externalData?.settings || baselineSettings;
+    const currentSyncEnabled = Boolean(applied.syncEnabled);
+    const currentFullSync = Boolean(applied.syncEnabled && !applied.readOnly);
+    const nextSyncEnabled = Boolean(update.settings.syncEnabled);
+    const nextReadOnly = Boolean(update.settings.readOnly);
+    const nextFullSync = nextSyncEnabled && !nextReadOnly;
+    const enablingFullSync = !currentFullSync && nextFullSync;
+    const enablingReviewOnlySync = !currentSyncEnabled && nextSyncEnabled && nextReadOnly;
+    if ((enablingFullSync || enablingReviewOnlySync) && typeof window.workstationDialog?.confirm === 'function') {
+      const confirmed = enablingFullSync
+        ? await window.workstationDialog.confirm(
+          '启用后，科研工作台会修改并同步整个资料库。',
+          '每轮同步会先执行 git add -A 并提交本机修改，再拉取、变基（rebase）并推送。git add -A 会包含资料库内所有未被 .gitignore 排除的文件，而不只是应用创建的 Markdown。请先确认远端和忽略规则正确。',
+          '确认启用'
+        )
+        : await window.workstationDialog.confirm(
+          '启用后，只读模式仅同步本设备的复习记录。',
+          '当前处于只读模式，不会自动提交或修改笔记与卡片，仅在复习后提交并推送本设备的复习日志。关闭只读模式后才会启用全库同步。',
+          '确认启用'
+        );
+      if (!confirmed) {
+        settleOperation('设置尚未保存。');
+        return false;
+      }
+      update.syncEnableConfirmed = true;
+    }
+
+    setMessage(update.vaultChangeMode === 'copy' ? '正在复制资料库并保存设置…' : '正在保存设置…');
     const result = await api.save(update);
     if (result.conflict) {
       activeOperation = '';
@@ -539,17 +817,18 @@ async function saveSettings() {
       renderSyncStatusCopy();
       setPhase('conflict');
       setMessage('设置已在其它位置更新；本页未保存内容没有被覆盖。', 'conflict');
-      return;
+      return false;
     }
     if (result.cancelled) {
       settleOperation(result.reason || '设置尚未保存。');
-      return;
+      return false;
     }
     fill(result);
     activeOperation = '';
     unlockControls();
     setPhase('clean');
-    setMessage('设置已保存。');
+    setMessage(update.vaultChangeMode === 'copy' ? '已复制资料库并保存设置。' : '设置已保存。');
+    refreshGitInfo();
     if (pendingExternalChange) {
       pendingExternalChange = false;
       handleExternalChange();
@@ -557,6 +836,7 @@ async function saveSettings() {
     return !isDirty();
   } catch (error) {
     failOperation(error);
+    return false;
   }
 }
 
@@ -609,16 +889,201 @@ syncButton.addEventListener('click', async () => {
     const pushSkipped = localCommitPushSkipReason(result);
     if (pushSkipped) settleOperation(`已保存本地提交；未推送远端（${pushSkipped}）。`);
     else settleOperation(result.skipped ? `同步跳过：${result.skipped}` : '同步完成。');
+    refreshGitInfo();
   } catch (error) {
     failOperation(error);
   }
 });
 
+gitRemoteUrlInput?.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  if (!gitSaveRemoteButton?.disabled) gitSaveRemoteButton.click();
+});
+
+gitInitButton?.addEventListener('click', async () => {
+  if (activeOperation || gitBusy || hasUnsavedVaultDirChange() || typeof api.initGitRepo !== 'function') return;
+  const expectedRevision = revision;
+  const expectedVaultDir = savedVaultDir;
+  gitBusy = true;
+  setGitFeedback('正在初始化 Git 仓库…');
+  updateGitRemoteControls();
+  try {
+    const info = await api.initGitRepo({ expectedRevision, expectedVaultDir });
+    if (savedVaultDir !== expectedVaultDir) return;
+    renderGitInfo(info);
+    setGitFeedback('已初始化本地 Git 仓库，现在可以在下方填写远端仓库地址。', 'ok');
+  } catch (error) {
+    setGitFeedback(error.message || String(error), 'error');
+  } finally {
+    gitBusy = false;
+    updateGitRemoteControls();
+  }
+});
+
+gitTestRemoteButton?.addEventListener('click', async () => {
+  if (activeOperation || gitBusy || typeof api.testGitRemote !== 'function') return;
+  const remoteUrl = String(gitRemoteUrlInput?.value || '').trim();
+  if (!remoteUrl) return;
+  gitBusy = true;
+  setGitFeedback('正在测试远端读取…');
+  updateGitRemoteControls();
+  try {
+    const result = await api.testGitRemote(remoteUrl);
+    setGitFeedback(result?.message || '远端可读取。', 'ok');
+  } catch (error) {
+    setGitFeedback(error.message || String(error), 'error');
+  } finally {
+    gitBusy = false;
+    updateGitRemoteControls();
+  }
+});
+
+gitSaveRemoteButton?.addEventListener('click', async () => {
+  if (activeOperation || gitBusy || hasUnsavedVaultDirChange() || typeof api.setGitRemote !== 'function') return;
+  const remoteUrl = String(gitRemoteUrlInput?.value || '').trim();
+  if (!remoteUrl) return;
+  const expectedRevision = revision;
+  const expectedVaultDir = savedVaultDir;
+  const existingName = gitInfo?.remoteName || '';
+  const existingDisplay = gitInfo?.remoteDisplayUrl || gitInfo?.remoteUrl || '';
+  const isUpdating = Boolean(existingName && (existingDisplay || gitInfo?.remoteUrlRedacted));
+  if (isUpdating && existingDisplay !== remoteUrl && typeof window.workstationDialog?.confirm === 'function') {
+    const pushNote = gitInfo?.pushRemote && gitInfo.pushRemote !== existingName
+      ? `\n注意：当前仓库的推送配置仍指向远端 ${gitInfo.pushRemote}，如需调整请同时检查本地 Git 配置。`
+      : '\n同时会清除旧的独立 pushurl，并解除原上游跟踪，下次同步前会重新校验历史一致性。';
+    const confirmed = await window.workstationDialog.confirm(
+      `更新远端 ${existingName} 的地址？`,
+      `原地址：${existingDisplay || '（已隐藏）'}\n新地址：${remoteUrl}${pushNote}`,
+      '更新远端'
+    );
+    if (!confirmed) return;
+  }
+  gitBusy = true;
+  setGitFeedback('正在保存远端地址…');
+  updateGitRemoteControls();
+  try {
+    const info = await api.setGitRemote({
+      remoteUrl,
+      remoteName: existingName || 'origin',
+      expectedRevision,
+      expectedVaultDir
+    });
+    if (savedVaultDir !== expectedVaultDir) return;
+    lastAppliedRemoteUrl = '';
+    renderGitInfo(info);
+    setGitFeedback(
+      isUpdating
+        ? '已更新 Git 远端地址；可点「测试连接」验证读取。'
+        : '已保存 Git 远端地址；可点「测试连接」验证读取，开启自动同步后将自动拉取与推送。',
+      'ok'
+    );
+  } catch (error) {
+    setGitFeedback(error.message || String(error), 'error');
+  } finally {
+    gitBusy = false;
+    updateGitRemoteControls();
+  }
+});
+
+gitRemoveRemoteButton?.addEventListener('click', async () => {
+  if (activeOperation || gitBusy || hasUnsavedVaultDirChange() || typeof api.removeGitRemote !== 'function') return;
+  const targetName = gitInfo?.remoteName;
+  if (!targetName) return;
+  const expectedRevision = revision;
+  const expectedVaultDir = savedVaultDir;
+  const others = Array.isArray(gitInfo?.otherRemotes) ? gitInfo.otherRemotes : [];
+  const syncActive = Boolean((externalData?.settings || baselineSettings).syncEnabled);
+  let disableSync = false;
+
+  if (others.length > 0 && syncActive && typeof window.workstationDialog?.ask === 'function') {
+    const choice = await window.workstationDialog.ask({
+      message: `移除 Git 远端 ${targetName}？`,
+      detail: `移除后仓库中仍保留远端：${others.join('、')}。\n若保持自动同步开启，后续同步可能会改向剩余远端推送。\n\n如需停止外发，请选择「移除并关闭自动同步」。`,
+      buttons: ['取消', '仅移除此远端', '移除并关闭自动同步'],
+      defaultId: 0,
+      cancelId: 0,
+      dangerId: 1,
+      primaryId: 2
+    });
+    if (choice === 0) return;
+    disableSync = choice === 2;
+  } else if (typeof window.workstationDialog?.confirm === 'function') {
+    const detail = others.length > 0
+      ? `移除后不会删除本地或远端文件，但仓库中仍保留远端（${others.join('、')}）；若之后开启自动同步，将按 Git 配置向剩余远端推送。`
+      : '移除后不会删除任何本地或远端文件，自动同步将只在本地提交，不再拉取或推送。';
+    const confirmed = await window.workstationDialog.confirm(
+      `移除 Git 远端 ${targetName}？`,
+      detail,
+      '确认移除',
+      { danger: true }
+    );
+    if (!confirmed) return;
+  }
+  gitBusy = true;
+  setGitFeedback(disableSync ? '正在移除远端并关闭自动同步…' : '正在移除远端…');
+  updateGitRemoteControls();
+  try {
+    const response = await api.removeGitRemote({
+      remoteName: targetName,
+      disableSync,
+      expectedRevision,
+      expectedVaultDir
+    });
+    if (savedVaultDir !== expectedVaultDir) return;
+    const info = response && typeof response === 'object' && 'info' in response ? response.info : response;
+    if (response?.state) {
+      fill(response.state);
+      setPhase('clean');
+    }
+    lastAppliedRemoteUrl = '';
+    if (gitRemoteUrlInput) gitRemoteUrlInput.value = '';
+    renderGitInfo(info);
+    setGitFeedback(
+      disableSync ? `已移除远端 ${targetName} 并关闭自动同步。` : `已移除远端 ${targetName}。`,
+      'warn'
+    );
+  } catch (error) {
+    setGitFeedback(error.message || String(error), 'error');
+  } finally {
+    gitBusy = false;
+    updateGitRemoteControls();
+  }
+});
+
 abortGitButton.addEventListener('click', async () => {
   if (activeOperation) return;
+  const recovery = syncStatus.recovery;
+  const expectedRevision = revision;
+  const expectedVaultDir = savedVaultDir;
+  const expectedRecovery = recovery ? `${recovery.kind || ''}:${recovery.unmergedCount || 0}` : '';
+  let preConfirmed = false;
+  if (recovery?.abortable && typeof window.workstationDialog?.confirm === 'function') {
+    const labels = { rebase: 'rebase', merge: 'merge', 'cherry-pick': 'cherry-pick', revert: 'revert', unmerged: '未合并文件' };
+    const kindLabel = labels[recovery.kind] || 'Git';
+    activeOperation = 'confirm-abort';
+    let confirmed = false;
+    try {
+      confirmed = await window.workstationDialog.confirm(
+        `确认中止当前 ${kindLabel} 操作？`,
+        'Git 会回到该操作开始前的状态，这之后保存过、还没提交的修改会从笔记里撤掉。\n\n撤掉的笔记和卡组内容会先存进「历史与草稿」，复习记录会自动补回。\n\n中止后不会自动重新同步；同一处冲突没解决的话，下次同步还会停在这里。',
+        '确认中止',
+        { danger: true }
+      );
+    } finally {
+      activeOperation = '';
+    }
+    if (!confirmed) {
+      settleOperation('未中止 Git 操作。');
+      return;
+    }
+    preConfirmed = true;
+  }
   beginOperation('abort', '正在中止当前 Git 操作…');
   try {
-    const result = await api.abortGitOperation();
+    const result = await (preConfirmed
+      ? api.abortGitOperation({ confirmed: true, expectedRevision, expectedVaultDir, expectedRecovery })
+      : api.abortGitOperation());
     if (result.cancelled) settleOperation('未中止 Git 操作。');
     else if (result.ok === false) throw new Error(result.error || 'Git 操作未能安全中止。');
     else {
@@ -686,6 +1151,7 @@ discardButton?.addEventListener('click', () => {
     else input.value = baselineSettings[name] ?? '';
   }
   syncThemeIndicator?.();
+  api.previewTheme?.(null)?.catch?.(() => {});
   updateDirtyState();
   revealPathEnds();
   setMessage('已放弃未保存的更改。');
@@ -699,6 +1165,7 @@ reloadButton.addEventListener('click', async () => {
   fill(latest);
   setPhase('clean');
   setMessage('已载入外部设置。');
+  refreshGitInfo();
 });
 
 window.addEventListener('beforeunload', event => {

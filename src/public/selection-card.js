@@ -311,7 +311,23 @@
     const read = node => {
       if (node.nodeType === 3) return node.textContent;
       if (node.nodeName === 'BR') return '\n';
-      const text = [...node.childNodes].map(read).join('');
+      let text = '';
+      let afterBr = false;
+      for (const child of node.childNodes) {
+        if (child.nodeName === 'BR') {
+          text += '\n';
+          afterBr = true;
+          continue;
+        }
+        if (afterBr && child.nodeType === 3) {
+          // Markdown 渲染硬换行时会生成 `<br>\n`，只消费紧随 <br> 的那一个序列化换行，避免单换行变成空行。
+          text += child.textContent.replace(/^\r?\n/, '');
+          afterBr = false;
+          continue;
+        }
+        afterBr = false;
+        text += read(child);
+      }
       return /^(P|DIV|LI|H[1-6]|BLOCKQUOTE|PRE)$/.test(node.nodeName) ? text + '\n' : text;
     };
     return read(fragment);

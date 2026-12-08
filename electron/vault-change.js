@@ -20,10 +20,11 @@ async function checkVaultChange({
   previousVaultDir = '',
   nextVaultDir = '',
   pickedDirs = new Set(),
-  stat = target => fsp.stat(target)
+  stat = target => fsp.stat(target),
+  realpath = target => fsp.realpath(target)
 }) {
   const next = String(nextVaultDir).trim();
-  if (sameDir(next, previousVaultDir)) return;
+  if (await samePhysicalDir(next, previousVaultDir, { realpath })) return;
   let info;
   try {
     info = await stat(next);
@@ -34,7 +35,9 @@ async function checkVaultChange({
     throw error;
   }
   if (!info.isDirectory()) throw new Error(`资料库路径不是目录：${next}`);
-  if ([...pickedDirs].some(picked => sameDir(picked, next))) return;
+  for (const picked of pickedDirs) {
+    if (await samePhysicalDir(picked, next, { realpath })) return;
+  }
   for (const marker of VAULT_MARKERS) {
     try {
       const entry = await stat(path.join(next, marker));
@@ -47,11 +50,30 @@ async function checkVaultChange({
   throw new Error(`这个目录里没有 notes、cards、reviews 或 .git，不像资料库：${next}。新建资料库请用「选择」按钮挑选或新建目录。`);
 }
 
-function sameDir(left, right) {
+function normalizePathKey(value, platform = process.platform) {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return '';
+  const resolved = path.resolve(trimmed);
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function sameDir(left, right, { platform = process.platform } = {}) {
+  const a = normalizePathKey(left, platform);
+  const b = normalizePathKey(right, platform);
+  return a === b;
+}
+
+async function samePhysicalDir(left, right, { realpath = target => fsp.realpath(target), platform = process.platform } = {}) {
   const a = String(left || '').trim();
   const b = String(right || '').trim();
   if (!a || !b) return a === b;
-  return path.resolve(a) === path.resolve(b);
+  if (sameDir(a, b, { platform })) return true;
+  try {
+    const [leftReal, rightReal] = await Promise.all([realpath(a), realpath(b)]);
+    return sameDir(leftReal, rightReal, { platform });
+  } catch {
+    return false;
+  }
 }
 
-module.exports = { checkVaultChange };
+module.exports = { checkVaultChange, sameDir, samePhysicalDir, normalizePathKey };

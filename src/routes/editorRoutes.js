@@ -41,8 +41,9 @@ function createEditorRoutes({ config, db, now = () => new Date() }) {
       const options = { anchors: false, readOnly: true, taskToggle: false, today: res.locals.today };
       if (req.body.kind === 'card') {
         const resolve = resolver();
-        res.json({ html: renderClozeAnswer(raw, text => renderMarkdown(text, resolve, options)),
-          frontHtml: renderMarkdown(String(req.body.front || ''), resolve, options) });
+        const cardOptions = { ...options, breaks: true };
+        res.json({ html: renderClozeAnswer(raw, text => renderMarkdown(text, resolve, cardOptions)),
+          frontHtml: renderMarkdown(String(req.body.front || ''), resolve, cardOptions) });
         return;
       }
       const requested = toPosix(String(req.body.path || '')).trim();

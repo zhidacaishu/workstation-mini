@@ -211,7 +211,8 @@ test('保存设置换资料库前先检查目录，选择框挑过的目录可�
   const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
   const save = main.slice(main.indexOf("ipcMain.handle('settings:save'"), main.indexOf("ipcMain.handle('settings:choose-directory'"));
   assert.match(save, /await checkVaultChange\(\{[\s\S]*?pickedDirs: pickedVaultDirs/);
-  assert.ok(save.indexOf('checkVaultChange') < save.indexOf('replaceRuntime(next, previous)'));
+  assert.ok(save.indexOf('checkVaultChange') >= 0
+    && save.indexOf('replaceRuntime(next, previous') > save.indexOf('checkVaultChange'));
   const choose = main.slice(main.indexOf("ipcMain.handle('settings:choose-directory'"));
   assert.match(choose.slice(0, 800), /pickedVaultDirs\.add\(/);
 });

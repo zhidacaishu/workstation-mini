@@ -32,6 +32,7 @@ const BASE_IGNORE_RULES = [
   },
   { probe: 'workstation.db-shm', text: 'workstation.db-shm\n' },
   { probe: 'workstation.db-wal', text: 'workstation.db-wal\n' },
+  { probe: 'workstation.db-journal', text: 'workstation.db-journal\n' },
   { probe: 'workstation.db-corrupt', text: '# 运行中发现索引库损坏时留下的标记，下次启动据此重建\nworkstation.db-corrupt\n' },
   { probe: '.workstation-save-' + legacyUuid + '/', text: '# 正在保存的本机版本副本\n.workstation-save-' + legacyUuid + '/\n' },
   ...temporaryPatterns.flatMap(pattern => [
@@ -1502,6 +1503,7 @@ function createSync({
     ensureGitignore,
     ensureGitattributes,
     idle,
+    runSerialized: operation => enqueue(operation),
     cancel: () => {
       cancelledThrough = enqueued;
       cancellation.abort();

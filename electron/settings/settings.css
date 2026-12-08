@@ -71,6 +71,7 @@ nav a:hover { background: var(--hover); color: var(--text); }
 nav a:active { transform: scale(0.98); }
 nav a.is-active { background: var(--nav-active); color: var(--text); font-weight: 600; }
 /* 焦点：链接、按钮、勾选框用 outline；文本框只画一圈（见下面的 input:focus），不叠双线。 */
+:focus:not(:focus-visible) { outline: none; }
 nav a:focus-visible, button:focus-visible, input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -108,6 +109,8 @@ h1 { margin: 0; font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -.01
 .settings-section:first-child { border-top: 0; padding-top: 0; }
 .section-heading { margin-bottom: 16px; }
 h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: -.01em; line-height: 1.35; }
+/* 分组标题带 tabindex="-1" 只作程序化跳转的焦点落点，不画浏览器默认焦点框。 */
+.section-heading h2:focus, .section-heading h2:focus-visible { outline: none; }
 .section-heading p { color: var(--subtle); font-size: var(--fs-sm); line-height: 1.6; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
 .field-grid:has(> [hidden]) { grid-template-columns: minmax(0, 1fr); }
@@ -146,6 +149,7 @@ button:hover:not(:disabled) { background: var(--button-hover); }
 button:active:not(:disabled) { transform: scale(0.975); }
 .primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); font-weight: 600; }
 .primary:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); color: var(--on-primary); }
+button.danger { color: var(--danger); }
 /* 开关类设置：文字在左，开关在右，整块可点。 */
 .toggle {
   display: flex;
@@ -172,15 +176,16 @@ button:active:not(:disabled) { transform: scale(0.975); }
   appearance: none;
   -webkit-appearance: none;
   border-radius: var(--radius-pill);
+  border: 1px solid var(--muted);
   background: var(--line-strong);
   cursor: pointer;
-  transition: background var(--motion-base);
+  transition: border-color var(--motion-base), background var(--motion-base);
 }
 .toggle input::before {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1px;
+  left: 1px;
   width: 14px;
   height: 14px;
   border-radius: var(--radius-pill);
@@ -190,7 +195,7 @@ button:active:not(:disabled) { transform: scale(0.975); }
 }
 .toggle:active input:not(:disabled)::before { width: 17px; }
 /* 打开的开关和实心按钮同色：深色主题下白色滑块落在中等明度的蓝上，比落在浅蓝上清楚。 */
-.toggle input:checked { background: var(--primary); }
+.toggle input:checked { border-color: var(--primary); background: var(--primary); }
 .toggle input:checked::before { transform: translateX(14px); }
 .toggle:active input:checked:not(:disabled)::before { transform: translateX(11px); }
 .toggle strong, .toggle small { display: block; }
@@ -233,6 +238,36 @@ button:active:not(:disabled) { transform: scale(0.975); }
 .recovery-entry strong { display: block; color: var(--text); font-size: var(--fs-sm); font-weight: 600; }
 .recovery-entry p { margin: 3px 0 0; color: var(--subtle); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .recovery-entry button { flex: 0 0 auto; }
+.git-remote-panel {
+  margin: 0 0 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.git-remote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  gap: 16px;
+}
+.git-remote-head > div { min-width: 0; overflow-wrap: anywhere; }
+.git-remote-head strong { display: block; color: var(--text); font-size: var(--fs-sm); font-weight: 600; }
+.git-remote-head p { margin: 3px 0 0; color: var(--subtle); font-size: var(--fs-xs); line-height: 1.55; }
+.git-remote-head p:empty { display: none; }
+.git-remote-head button { flex: none; }
+.git-remote-controls { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.git-remote-controls[hidden] { display: none; }
+.git-remote-field { margin-bottom: 0; }
+.git-remote-row { display: flex; align-items: center; gap: 8px; }
+.git-remote-row input { flex: 1 1 220px; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-xs); }
+.git-remote-row button { flex: none; white-space: nowrap; }
+.git-remote-feedback { margin: 8px 0 0; color: var(--subtle); font-size: var(--fs-xs); line-height: 1.55; overflow-wrap: anywhere; }
+.git-remote-feedback:empty { display: none; }
+.git-remote-feedback.is-ok { color: var(--ok); }
+.git-remote-feedback.is-error { color: var(--danger); }
+.git-remote-feedback.is-warn { color: var(--warn-text); }
 .sync-status {
   position: relative;
   overflow: hidden;
@@ -377,7 +412,7 @@ button.small { min-height: var(--control-sm); padding: 0 10px; font-size: var(--
   .local-note { margin: 4px 0 0; padding: 0; text-align: center; }
   main { padding-block: 20px; }
   .field-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .page-header, .conflict-head, .recovery-entry, .sync-status { gap: 8px; flex-wrap: wrap; }
+  .page-header, .conflict-head, .recovery-entry, .sync-status, .git-remote-head, .git-remote-row { gap: 8px; flex-wrap: wrap; }
   .save-bar { position: sticky; bottom: 0; margin-inline: calc(-1 * var(--content-gutter)); flex-wrap: wrap; }
   .save-bar p:not(:empty) { flex-basis: 100%; overflow-wrap: anywhere; }
 }

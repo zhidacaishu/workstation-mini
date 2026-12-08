@@ -567,15 +567,18 @@ const SNIPPET_HTML_MAX_TOTAL_CHARS = 2_000_000;
 const snippetHtmlCache = new Map();
 let snippetHtmlChars = 0;
 
-function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = true, images = true, today = '', taskToggle = false, title = '', readOnly = false, outline = null } = {}) {
+const mdBreakOptions = { ...md.options, breaks: true };
+
+function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = true, images = true, today = '', taskToggle = false, title = '', readOnly = false, outline = null, breaks = false } = {}) {
   const visible = stripMachineDirectives(body);
+  const renderOptions = breaks ? mdBreakOptions : md.options;
   // 卡片正反面等短文本渲染（无锚点、无目录、无交互待办）：先按实时解析器展开双链，
   // 对不含待办日期依赖的短输出做带字节预算的 LRU 缓存（含大公式的输出已由 katexCache 兜底，避免双份常驻内存）。
   if (!anchors && !taskToggle && !title && !outline && !notePath) {
     const normalized = visible.includes('\r') ? visible.replace(/\r\n?/g, '\n') : visible;
     const source = replaceWikilinks(normalized, resolve, '', { linkMissing: !readOnly });
     const cacheable = source.length <= SNIPPET_HTML_MAX_INPUT && !/\[[ xX]\]/.test(source);
-    const cacheKey = cacheable ? (images ? '1:' : '0:') + source : '';
+    const cacheKey = cacheable ? `${images ? '1' : '0'}:${breaks ? '1' : '0'}:${source}` : '';
     if (cacheable) {
       const cached = snippetHtmlCache.get(cacheKey);
       if (cached !== undefined) {
@@ -586,7 +589,7 @@ function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = tru
     }
     const env = { notePath: '', images, today, taskToggle: false };
     const tokens = md.parse(source, env);
-    const html = md.renderer.render(tokens, md.options, env);
+    const html = md.renderer.render(tokens, renderOptions, env);
     if (cacheable && html.length <= SNIPPET_HTML_MAX_OUTPUT) {
       while (snippetHtmlCache.size >= SNIPPET_HTML_CACHE_LIMIT || snippetHtmlChars + html.length > SNIPPET_HTML_MAX_TOTAL_CHARS) {
         const oldest = snippetHtmlCache.entries().next().value;
@@ -602,7 +605,7 @@ function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = tru
   const env = { notePath, images, today, taskToggle };
   const tokens = readingTokens(visible, resolve, env, { title, readOnly, anchors });
   if (outline) collectOutline(tokens, outline);
-  return md.renderer.render(tokens, md.options, env);
+  return md.renderer.render(tokens, renderOptions, env);
 }
 
 /**

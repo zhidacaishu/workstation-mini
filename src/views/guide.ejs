@@ -99,7 +99,7 @@ $$</code></pre>
     <li><strong>复习本篇</strong>：卡片任意一面写入笔记双链，就会出现在该笔记的「反向链接 → 关联卡片」。从这里复习只会看到本篇的到期卡和限量新卡；当天学完还可以提前巩固全部未暂停的关联卡片。</li>
     <li><strong>挖空</strong>：背面写 <code>梯度下降沿 {{负梯度}} 方向更新</code>；挖空整个公式写 <code>{{ $\frac{a}{b}$ }}</code>。</li>
     <li><strong>卡组文件</strong>：<code>cards/</code> 下的 Markdown，<code>##</code> 标题是正面，下面的正文是背面。</li>
-    <li><strong>评分</strong>：按真实的回忆情况选，而不是看完答案觉得眼熟就选「记得」。下次复习时间由 FSRS 根据评分安排。选「忘了」的卡会在这一轮末尾再出现一次。</li>
+    <li><strong>评分</strong>：按真实的回忆情况选，而不是看完答案觉得眼熟就选「记得」。按钮下方显示的是 FSRS 按该评分安排的下次到期时间；选「忘了」的卡会在本轮末尾立即再考一次（不用干等倒计时），再次答对后次日复习。</li>
     <li><strong>改卡与暂停</strong>：「复习」页里点卡组名或「全部卡片」能看到每一张卡，可以改正面背面、挪到别的卡组、删除，或者暂停复习；复习中也能直接「编辑」或「暂停」当前这张。改正面或挪卡组不会丢复习记录。</li>
   </ul>
 </section>
@@ -133,7 +133,7 @@ $$</code></pre>
     </li>
     <li class="<%= git.syncEnabled && !git.readOnly ? 'is-done' : '' %>">
       <h3>在设置里开启自动同步<% if (git.syncEnabled && !git.readOnly) { %><span class="guide-check-state">已开启</span><% } %></h3>
-      <p>「设置 → Git 同步」勾选「启用自动同步」，选好间隔，点「保存设置」并确认提示。<% if (git.readOnly) { %>只读模式下不会自动提交笔记，需要先关闭只读模式。<% } %></p>
+      <p>「设置 → Git 同步」勾选「启用自动同步」，选好间隔，点「保存」或「保存并关闭」并确认提示。<% if (git.readOnly) { %>只读模式下不会自动提交笔记，需要先关闭只读模式。<% } %></p>
       <button type="button" class="button small" data-guide-settings="sync">打开设置</button>
     </li>
     <li>
@@ -146,7 +146,7 @@ $$</code></pre>
 
   <details class="guide-more">
     <summary>还要在多台设备间同步？</summary>
-    <p>准备一个空的远端仓库，在本机配好 SSH 或 HTTPS 凭据，然后在资料库目录运行 <code>git remote add origin 你的仓库地址</code>，再点「立即同步」。已有远端时先用 <code>git remote -v</code> 核对，不要重复添加。</p>
+    <p>准备一个空的远端仓库并在本机配好 SSH 或 HTTPS 凭据后，可以直接在「设置 → Git 同步」里初始化仓库、填写远端地址并测试读取，也可以在资料库目录运行 <code>git remote add origin 你的仓库地址</code>，再点「立即同步」。已有远端时先用 <code>git remote -v</code> 核对，不要重复添加。</p>
     <p>有远端时，每轮同步先提交本机修改，再拉取、变基并推送。只有本地仓库时也能留下提交。若已设置 <code>push.default=simple</code>，本机分支与同一远端的上游分支异名时会停止推送并列出分支名。</p>
     <p>两台设备修改同一篇笔记并产生冲突时，同步会停下，保留 Git 冲突现场，等待你处理。打开「设置 → Git 同步」，冲突文件会逐个列出来：每个文件选用远端的还是本机的版本（可以展开看两边差在哪里），选好后应用继续同步。笔记与卡组选边前的完整内容和没采用的版本可在「历史与草稿」里找回。附件的现场副本保存在资料库的 <code>.workstation-local/git-conflicts/</code> 下。手工合并后还有冲突标记时，设置会标出行号。也可以中止当前 Git 操作、回到变基前的本机提交。想手工处理时，在资料库目录运行 git status，合并后执行 git add 和 git rebase --continue。</p>
     <p>开启同步后，应用会在资料库里维护一份 <code>.gitattributes</code>，让 Markdown 和复习日志在 Mac 与 Windows 之间统一用 LF 换行。</p>

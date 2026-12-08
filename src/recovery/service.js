@@ -17,6 +17,7 @@ const EXCLUDED_ROOT_FILES = new Set([
   'workstation.db',
   'workstation.db-wal',
   'workstation.db-shm',
+  'workstation.db-journal',
   'workstation.db-corrupt'
 ]);
 const PUBLIC_LIMIT = 50;

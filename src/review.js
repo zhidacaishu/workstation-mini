@@ -21,7 +21,13 @@ const RATING_LABELS = [
 // 卡片状态是由事件日志重放算出来的，两台设备重放同一批事件必须得到同一个结果。
 // 有扰动就不成立了。ts-fsrs 当前默认就是 false，但这条性质太关键，
 // 不能依赖库的默认值 —— 哪天上游改了默认值，同步会静默错乱。
-const FSRS_PARAMETERS = generatorParameters({ enable_fuzz: false });
+// learning_steps / relearning_steps 收敛为单步 10m：新卡答「记得」直接毕业到跨天排期，
+// 避免一轮 20 张卡超过 10 分钟后已答对的新卡又回弹；「忘了」的卡由界面本轮末尾重学。
+const FSRS_PARAMETERS = generatorParameters({
+  enable_fuzz: false,
+  learning_steps: ['10m'],
+  relearning_steps: ['10m']
+});
 const FSRS_SCHEDULER = fsrs(FSRS_PARAMETERS);
 
 /** 事件日志文件名：按「年月 + 设备」分文件，不同设备写不同文件，git 合并永不冲突。 */

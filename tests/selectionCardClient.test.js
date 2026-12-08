@@ -578,3 +578,51 @@ test('阅读页刷新失败仍关闭已保存的卡片并显示成功提示', as
   assert.equal(ui.dialog(), undefined);
   assert.deepEqual(ui.notifications, [{ message: '已存到 cards/inbox.md', options: {} }]);
 });
+
+test('划词建卡遇到 Markdown 硬换行 <br>\\n 不产生额外空行，同时保留连续硬换行、真段落与代码块', async () => {
+  const txt = value => ({ nodeType: 3, textContent: value });
+  const el = (name, childNodes = []) => ({
+    nodeType: 1,
+    nodeName: name.toUpperCase(),
+    childNodes,
+    querySelectorAll: () => []
+  });
+
+  async function extractFragment(fragment) {
+    const ui = await loadSelectionCard(async () => ({}));
+    ui.prose.closest = () => null;
+    ui.selection.getRangeAt = () => ({
+      commonAncestorContainer: ui.selection.anchorNode,
+      startContainer: ui.selection.anchorNode,
+      endContainer: ui.selection.focusNode,
+      getBoundingClientRect: () => ui.rect,
+      cloneRange() {
+        return {
+          startContainer: ui.selection.anchorNode,
+          endContainer: ui.selection.focusNode,
+          cloneContents: () => fragment
+        };
+      }
+    });
+    await ui.selectionChange();
+    await ui.bubble().children[0].dispatch('click');
+    const dialog = ui.dialog();
+    return dialog.parts.back.value || dialog.parts.front.value;
+  }
+
+  // 单个硬换行：<br> 后紧跟序列化器添加的 \n，只能保留一个换行。
+  const singleBr = el('div', [el('p', [txt('第一行'), el('br'), txt('\n第二行'), el('br'), txt('\n第三行')])]);
+  assert.equal(await extractFragment(singleBr), '第一行\n第二行\n第三行');
+
+  // 连续两个硬换行：<br>\n<br>\n 保留两个换行。
+  const doubleBr = el('div', [el('p', [txt('甲'), el('br'), txt('\n'), el('br'), txt('\n乙')])]);
+  assert.equal(await extractFragment(doubleBr), '甲\n\n乙');
+
+  // 真实双段落与代码块内部空行不受影响。
+  const paragraphsAndCode = el('div', [
+    el('p', [txt('段落一')]),
+    el('p', [txt('段落二')]),
+    el('pre', [el('code', [txt('line1\n\nline2')])])
+  ]);
+  assert.equal(await extractFragment(paragraphsAndCode), '段落一\n段落二\nline1\n\nline2');
+});

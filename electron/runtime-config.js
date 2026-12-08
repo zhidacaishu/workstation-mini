@@ -88,4 +88,20 @@ function createRuntimeConfig(settings, { isProduction = true, windowChrome = 'na
   });
 }
 
-module.exports = { createRuntimeConfig, indexDatabasePath, pruneStaleIndexes, removeLegacyVaultIndex, STALE_INDEX_DAYS, LEGACY_INDEX_IDLE_DAYS };
+function clearIndexDatabase(dbPath) {
+  if (!dbPath) return;
+  for (const suffix of INDEX_SUFFIXES) {
+    try { fs.rmSync(dbPath + suffix, { force: true }); } catch {}
+  }
+}
+
+module.exports = {
+  createRuntimeConfig,
+  indexDatabasePath,
+  clearIndexDatabase,
+  pruneStaleIndexes,
+  removeLegacyVaultIndex,
+  STALE_INDEX_DAYS,
+  LEGACY_INDEX_IDLE_DAYS,
+  INDEX_SUFFIXES
+};
