@@ -61,6 +61,15 @@
   window.workstationDialog = {
     ask,
     mayLeave,
+    alert: async (message, detail, action = '好') => {
+      await ask({
+        message,
+        detail,
+        buttons: [action],
+        defaultId: 0,
+        cancelId: 0
+      });
+    },
     confirm: async (message, detail, action, options = {}) =>
       await ask({
         message,

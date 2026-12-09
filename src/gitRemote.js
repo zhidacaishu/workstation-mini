@@ -5,15 +5,72 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 
 const { validateRemote } = require('./recovery/git');
+const { isGitUnavailableError, resolveGitCommand } = require('./gitBinary');
+
+function stripTrailingNewline(value, platform = process.platform) {
+  const text = String(value || '');
+  if (platform === 'win32') return text.replace(/\r?\n$/, '');
+  return text.endsWith('\n') ? text.slice(0, -1) : text;
+}
+
+function joinWithoutCollapsing(baseDir, relPath, platform = process.platform) {
+  if (path.isAbsolute(relPath)) return relPath;
+  if (!baseDir) return relPath;
+  // 保留 baseDir 原文（POSIX 下末尾反斜杠是合法目录名字符），仅在缺少当前平台路径分隔符时补充。
+  const hasTrailingSep = platform === 'win32'
+    ? (baseDir.endsWith('\\') || baseDir.endsWith('/'))
+    : baseDir.endsWith('/');
+  return hasTrailingSep ? `${baseDir}${relPath}` : `${baseDir}${path.sep}${relPath}`;
+}
 
 function normalizePathKey(value, platform = process.platform) {
-  const trimmed = String(value || '').trim();
-  if (!trimmed) return '';
-  const resolved = path.resolve(trimmed);
+  const raw = String(value || '');
+  if (!raw) return '';
+  const resolved = path.resolve(raw);
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 const run = promisify(execFile);
+
+const ISOLATED_STRIPPED_ENV_KEYS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_CONFIG',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_CONFIG_NOSYSTEM',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_NAMESPACE'
+]);
+const ISOLATED_STRIPPED_ENV_PATTERN = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
+
+function gitBinaryFor(runner) {
+  return runner === run ? resolveGitCommand() : 'git';
+}
+
+function buildIsolatedEnv(ceiling, extraEnv = {}, sourceEnv = process.env) {
+  const clean = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    // Windows 环境变量名不区分大小写，统一按大写剥离仓库定位与配置重定向变量。
+    const upper = key.toUpperCase();
+    if (ISOLATED_STRIPPED_ENV_KEYS.has(upper) || ISOLATED_STRIPPED_ENV_PATTERN.test(upper)) continue;
+    clean[key] = value;
+  }
+  return {
+    ...clean,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_DISCOVERY_ACROSS_FILESYSTEM: '0',
+    GIT_CEILING_DIRECTORIES: ceiling,
+    ...extraEnv
+  };
+}
 
 const AUTH_REQUIRED = /terminal prompts disabled|could not read (?:Username|Password)|Authentication failed|Permission denied \(publickey|Host key verification failed|Too many authentication failures|interactivity|GCM_INTERACTIVE/i;
 const REMOTE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -62,9 +119,9 @@ function sanitizeGitText(value) {
     .replace(/(\?[^\s'"]+)/g, '?***');
 }
 
-async function execGit(vaultDir, args, { timeoutMs = 8_000, env = {}, runner = run } = {}) {
-  return runner('git', ['-C', vaultDir, ...args], {
-    encoding: 'utf8',
+async function execGit(vaultDir, args, { timeoutMs = 8_000, env = {}, runner = run, encoding = 'utf8' } = {}) {
+  return runner(gitBinaryFor(runner), ['-C', vaultDir, ...args], {
+    encoding,
     windowsHide: true,
     shell: false,
     timeout: timeoutMs,
@@ -81,28 +138,22 @@ async function execGit(vaultDir, args, { timeoutMs = 8_000, env = {}, runner = r
 
 /**
  * 在与任何资料库完全隔离的空目录上下文中运行 Git（仅读取可信全局/系统用户配置，
- * 绝不发现资料库工作树，也不信任仓库级 core.sshCommand / credential.helper / insteadOf）。
+ * 绝不发现资料库工作树，也不继承外部 GIT_DIR / GIT_CONFIG_* 等仓库注入变量，
+ * 不信任仓库级 core.sshCommand / credential.helper / insteadOf）。
  */
 async function execIsolatedGit(args, { timeoutMs = 20_000, env = {}, runner = run } = {}) {
   const probeDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-git-probe-'));
   try {
-    const ceiling = path.dirname(probeDir);
-    return await runner('git', args, {
-      cwd: probeDir,
+    const realProbeDir = await fsp.realpath(probeDir).catch(() => probeDir);
+    const ceiling = path.dirname(realProbeDir);
+    return await runner(gitBinaryFor(runner), args, {
+      cwd: realProbeDir,
       encoding: 'utf8',
       windowsHide: true,
       shell: false,
       timeout: timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: '0',
-        GCM_INTERACTIVE: 'never',
-        GIT_OPTIONAL_LOCKS: '0',
-        GIT_DISCOVERY_ACROSS_FILESYSTEM: '0',
-        GIT_CEILING_DIRECTORIES: ceiling,
-        ...env
-      }
+      env: buildIsolatedEnv(ceiling, env)
     });
   } finally {
     await fsp.rm(probeDir, { recursive: true, force: true }).catch(() => {});
@@ -133,7 +184,7 @@ function classifyRepoProbeError(error) {
 async function probeVaultGitRoot(vaultDir, { runner = run } = {}) {
   try {
     const { stdout } = await execGit(vaultDir, ['rev-parse', '--show-toplevel'], { timeoutMs: 4_000, runner });
-    const [root, vault] = await Promise.all([fsp.realpath(stdout.trim()), fsp.realpath(vaultDir)]);
+    const [root, vault] = await Promise.all([fsp.realpath(stripTrailingNewline(stdout)), fsp.realpath(vaultDir)]);
     return { isRepo: normalizePathKey(root) === normalizePathKey(vault), repoError: '' };
   } catch (error) {
     return { isRepo: false, repoError: classifyRepoProbeError(error) };
@@ -159,15 +210,16 @@ async function inspectGitRepository(vaultDir, { runner = run } = {}) {
     pushRemote: '',
     pushUrls: [],
     hasCustomPushUrl: false,
+    hasMultipleFetchUrls: false,
     otherRemotes: [],
     multipleWithoutOrigin: false
   };
   if (!vaultDir) return base;
 
   try {
-    await runner('git', ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 3_000 });
+    await runner(gitBinaryFor(runner), ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 3_000 });
   } catch (error) {
-    if (error?.code === 'ENOENT') return { ...base, gitInstalled: false };
+    if (isGitUnavailableError(error)) return { ...base, gitInstalled: false };
     return { ...base, repoError: 'error' };
   }
 
@@ -223,19 +275,43 @@ async function inspectGitRepository(vaultDir, { runner = run } = {}) {
 
   const remoteMap = new Map();
   const remotes = [];
+  const readRemoteUrls = async (name, extraArgs = []) => {
+    try {
+      return (await execGit(vaultDir, ['remote', 'get-url', ...extraArgs, '--', name], { timeoutMs: 3_000, runner }))
+        .stdout.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
   for (const name of remoteNames) {
-    const rawFetch = await readConfig(`remote.${name}.url`);
+    // 区分可编辑原始配置与 Git 实际解析结果（包含 insteadOf / pushInsteadOf / 多 url 展开）：
+    // 原始首条 url 供输入框回显，实际拉取和全部推送地址交由 git remote get-url 解析并脱敏展示。
+    const rawFetchUrls = await readConfigAll(`remote.${name}.url`);
+    const rawFetch = rawFetchUrls[0] || '';
     const rawPushUrls = await readConfigAll(`remote.${name}.pushurl`);
-    const fetchSafe = inspectRemoteUrlSafety(rawFetch);
-    const pushSafeList = (rawPushUrls.length ? rawPushUrls : (rawFetch ? [rawFetch] : []))
-      .map(url => inspectRemoteUrlSafety(url));
+    const resolvedFetchList = await readRemoteUrls(name, ['--all']);
+    const resolvedPushList = await readRemoteUrls(name, ['--push', '--all']);
+    const effectiveFetchRaw = resolvedFetchList[0] || rawFetch;
+    const effectivePushRaw = resolvedPushList.length
+      ? resolvedPushList
+      : (rawPushUrls.length ? rawPushUrls : rawFetchUrls);
+    const editableSafe = inspectRemoteUrlSafety(rawFetch);
+    const fetchSafe = inspectRemoteUrlSafety(effectiveFetchRaw);
+    const pushSafeList = effectivePushRaw.map(url => inspectRemoteUrlSafety(url));
+    const hasRewriteDifference = Boolean(
+      (effectiveFetchRaw && rawFetch && effectiveFetchRaw !== rawFetch)
+      || (effectivePushRaw.length === 1 && effectiveFetchRaw && effectivePushRaw[0] !== effectiveFetchRaw)
+      || (effectivePushRaw.length === 1 && rawFetch && effectivePushRaw[0] !== rawFetch)
+    );
     const entry = {
       name,
-      url: fetchSafe.safeUrl,
-      displayUrl: fetchSafe.displayUrl,
-      redacted: fetchSafe.redacted,
+      url: editableSafe.safeUrl,
+      displayUrl: editableSafe.displayUrl,
+      redacted: editableSafe.redacted,
+      fetchDisplayUrl: fetchSafe.displayUrl,
       pushUrls: pushSafeList.map(item => item.displayUrl).filter(Boolean),
-      hasExplicitPushUrl: rawPushUrls.length > 0
+      hasExplicitPushUrl: rawPushUrls.length > 0 || hasRewriteDifference,
+      hasMultipleFetchUrls: rawFetchUrls.length > 1 || resolvedFetchList.length > 1
     };
     remotes.push(entry);
     remoteMap.set(name, entry);
@@ -272,11 +348,13 @@ async function inspectGitRepository(vaultDir, { runner = run } = {}) {
   const fetchEntry = effectiveFetchRemote ? remoteMap.get(effectiveFetchRemote) : null;
   const pushEntry = effectivePushRemote ? remoteMap.get(effectivePushRemote) : null;
   base.fetchRemote = fetchEntry?.name || '';
-  base.fetchUrl = fetchEntry?.displayUrl || '';
+  base.fetchUrl = fetchEntry?.fetchDisplayUrl || fetchEntry?.displayUrl || '';
   base.pushRemote = pushEntry?.name || '';
   base.pushUrls = pushEntry?.pushUrls || [];
+  base.hasMultipleFetchUrls = Boolean(fetchEntry?.hasMultipleFetchUrls);
   base.hasCustomPushUrl = Boolean(
     (pushEntry && pushEntry.hasExplicitPushUrl)
+    || (fetchEntry && fetchEntry.hasMultipleFetchUrls)
     || (base.pushRemote && base.fetchRemote && base.pushRemote !== base.fetchRemote)
     || (base.pushUrls.length > 1)
     || (base.pushUrls.length === 1 && base.fetchUrl && base.pushUrls[0] !== base.fetchUrl)
@@ -334,7 +412,7 @@ async function testGitRemote(_vaultDir, remoteUrl, { runner = run, timeoutMs = 2
       message
     };
   } catch (error) {
-    if (error?.code === 'ENOENT') throw new Error('本机未检测到 Git，请先安装 Git。');
+    if (isGitUnavailableError(error)) throw new Error('本机未检测到 Git，请先安装 Git。');
     if (error?.killed || error?.code === 'ETIMEDOUT') {
       throw new Error('连接远端超时，请检查网络、代理或远端地址。');
     }
@@ -384,20 +462,233 @@ async function configureGitRemote(vaultDir, remoteUrl, { remoteName = '', runner
 
   const targetName = requested || current.remoteName || 'origin';
   const exists = current.remotes.some(item => item.name === targetName);
-  if (exists) {
-    let previousUrl = '';
+  const readEffectiveRemoteUrlsStrict = async extraArgs => {
+    const { stdout } = await execGit(vaultDir, ['remote', 'get-url', ...extraArgs, '--', targetName], { timeoutMs: 3_000, runner });
+    return String(stdout || '').split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+  };
+
+  // 写前检查仓库/全局/系统配置中是否存在会改写目标地址的 insteadOf / pushInsteadOf 规则，
+  // 命中时在修改 .git/config 之前直接拒绝，绝不留下部分修改后的错误推送目标。
+  const detectUrlRewriteBeforeWrite = async candidateUrl => {
     try {
-      previousUrl = (await execGit(vaultDir, ['config', '--local', '--get', `remote.${targetName}.url`], { timeoutMs: 3_000, runner })).stdout.trim();
-    } catch {}
-    await execGit(vaultDir, ['remote', 'set-url', '--', targetName, remote], { timeoutMs: 8_000, runner });
-    // 清掉旧的独立 pushurl，避免界面承诺已改新地址但推送仍发往旧仓库。
-    await execGit(vaultDir, ['config', '--local', '--unset-all', `remote.${targetName}.pushurl`], { timeoutMs: 3_000, runner }).catch(() => {});
-    // 更换到不同地址时解除旧上游与旧跟踪引用，让同步器重新执行首次关联的共同历史校验。
-    if (previousUrl && previousUrl !== remote) {
-      await clearStaleRemoteTracking(vaultDir, targetName, current.branch, { runner });
+      const { stdout } = await execGit(
+        vaultDir,
+        ['config', '--null', '--get-regexp', '^url\\..*\\.(insteadOf|pushInsteadOf)$'],
+        { timeoutMs: 3_000, runner }
+      );
+      let bestFetch = { len: 0, base: '' };
+      let bestPush = { len: 0, base: '' };
+      for (const entry of String(stdout || '').split('\0')) {
+        if (!entry) continue;
+        const newline = entry.indexOf('\n');
+        if (newline <= 0) continue;
+        const key = entry.slice(0, newline);
+        const prefix = entry.slice(newline + 1);
+        if (!prefix || !candidateUrl.startsWith(prefix)) continue;
+        const match = /^url\.(.+)\.(insteadOf|pushInsteadOf)$/i.exec(key);
+        if (!match) continue;
+        const [, base, kind] = match;
+        if (kind.toLowerCase() === 'insteadof') {
+          if (prefix.length > bestFetch.len) bestFetch = { len: prefix.length, base };
+        } else if (prefix.length > bestPush.len) {
+          bestPush = { len: prefix.length, base };
+        }
+      }
+      const rewrittenFetch = bestFetch.len > 0 ? bestFetch.base + candidateUrl.slice(bestFetch.len) : candidateUrl;
+      const rewrittenPush = bestPush.len > 0 ? bestPush.base + candidateUrl.slice(bestPush.len) : rewrittenFetch;
+      if (rewrittenFetch !== candidateUrl || rewrittenPush !== candidateUrl) {
+        throw new Error(`远端 ${targetName} 受 Git URL 重写规则（insteadOf / pushInsteadOf）影响，实际拉取或推送目标将偏离 ${candidateUrl}，未修改远端配置。`);
+      }
+    } catch (error) {
+      if (error?.message?.includes('重写规则')) throw error;
+      if (Number(error?.code) !== 1) throw error;
+    }
+  };
+
+  await detectUrlRewriteBeforeWrite(remote);
+
+  let previousUrls = [];
+  let previousPushUrls = [];
+  const rollbackRemoteConfig = async () => {
+    try {
+      if (!exists) {
+        await execGit(vaultDir, ['remote', 'remove', '--', targetName], { timeoutMs: 5_000, runner });
+        return { ok: true };
+      }
+      if (previousUrls.length > 0) {
+        await execGit(vaultDir, ['config', '--local', '--replace-all', '--', `remote.${targetName}.url`, previousUrls[0]], { timeoutMs: 5_000, runner });
+        for (let i = 1; i < previousUrls.length; i += 1) {
+          await execGit(vaultDir, ['config', '--local', '--add', '--', `remote.${targetName}.url`, previousUrls[i]], { timeoutMs: 5_000, runner });
+        }
+      } else {
+        try {
+          await execGit(vaultDir, ['config', '--local', '--unset-all', '--', `remote.${targetName}.url`], { timeoutMs: 3_000, runner });
+        } catch (unsetError) {
+          if (Number(unsetError?.code) !== 5) throw unsetError;
+        }
+      }
+      try {
+        await execGit(vaultDir, ['config', '--local', '--unset-all', '--', `remote.${targetName}.pushurl`], { timeoutMs: 3_000, runner });
+      } catch (unsetError) {
+        if (Number(unsetError?.code) !== 5) throw unsetError;
+      }
+      for (const pushUrl of previousPushUrls) {
+        await execGit(vaultDir, ['config', '--local', '--add', '--', `remote.${targetName}.pushurl`, pushUrl], { timeoutMs: 3_000, runner });
+      }
+      return { ok: true };
+    } catch (rollbackError) {
+      return { ok: false, error: rollbackError };
+    }
+  };
+  const rollbackSuffix = rollback => (rollback.ok
+    ? '已恢复原配置。'
+    : '且自动恢复原配置失败，请在终端检查 .git/config。');
+
+  if (exists) {
+    // 写前检查是否存在来自 include.path / 全局配置的远程 url/pushurl，这类配置 --local 无法修改。
+    // 使用单结果命令 --git-path config 定位主配置（兼容旧版 Git、linked worktree 及路径内含 LF/末尾反斜杠），
+    // 只剥离末尾单次换行后交由文件系统 realpath 解析。
+    const resolveLocalMainConfigFile = async () => {
+      const rawOut = (await execGit(vaultDir, ['rev-parse', '--git-path', 'config'], { timeoutMs: 3_000, runner })).stdout;
+      const rawPath = stripTrailingNewline(rawOut);
+      if (!rawPath) throw new Error('无法定位本地 Git 主配置文件');
+      const configPath = joinWithoutCollapsing(vaultDir, rawPath);
+      return normalizePathKey(await fsp.realpath(configPath));
+    };
+    const checkExternalConfigEntries = async key => {
+      let rawStdout = '';
+      try {
+        // 使用 --null 输出原始未转义路径与 NUL 分隔的 (scope, origin, value) 三元组，兼容中文路径与特殊字符。
+        rawStdout = String((await execGit(vaultDir, ['config', '--null', '--show-origin', '--show-scope', '--get-all', key], { timeoutMs: 3_000, runner })).stdout || '');
+      } catch (error) {
+        if (Number(error?.code) === 1) return false;
+        throw new Error(`无法检查远端 ${targetName} 的外部 Git 配置（${key}），未修改远端配置：${sanitizeGitText(error?.stderr || error?.message || '读取失败')}`);
+      }
+      if (!rawStdout) return false;
+      const body = rawStdout.endsWith('\0') ? rawStdout.slice(0, -1) : rawStdout;
+      const fields = body.split('\0');
+      if (fields.length % 3 !== 0) {
+        throw new Error(`无法解析远端 ${targetName} 的外部 Git 配置输出（${key}），未修改远端配置。`);
+      }
+      let localMainFile = '';
+      try {
+        localMainFile = await resolveLocalMainConfigFile();
+      } catch (error) {
+        throw new Error(`无法定位本地 Git 主配置文件以核对外部规则（${key}），未修改远端配置：${sanitizeGitText(error?.stderr || error?.message || '定位失败')}`);
+      }
+      if (!localMainFile) {
+        throw new Error(`无法定位本地 Git 主配置文件以核对外部规则（${key}），未修改远端配置。`);
+      }
+      for (let i = 0; i < fields.length; i += 3) {
+        const scope = fields[i];
+        const origin = fields[i + 1];
+        if (scope !== 'local') return true;
+        if (!origin || !origin.startsWith('file:')) return true;
+        const rawOriginPath = origin.slice(5);
+        // 保留原始路径分量（不提前用 path.resolve 折叠符号链接后的 ..），交给文件系统 realpath 真实解析。
+        const originPath = joinWithoutCollapsing(vaultDir, rawOriginPath);
+        let resolvedOrigin = '';
+        try {
+          resolvedOrigin = normalizePathKey(await fsp.realpath(originPath));
+        } catch (error) {
+          throw new Error(`无法解析远端 ${targetName} 配置来源路径（${key}），未修改远端配置：${sanitizeGitText(error?.message || '解析失败')}`);
+        }
+        if (!resolvedOrigin || resolvedOrigin !== localMainFile) return true;
+      }
+      return false;
+    };
+    const [externalUrl, externalPushUrl] = await Promise.all([
+      checkExternalConfigEntries(`remote.${targetName}.url`),
+      checkExternalConfigEntries(`remote.${targetName}.pushurl`)
+    ]);
+    if (externalUrl || externalPushUrl) {
+      throw new Error(`远端 ${targetName} 包含来自 include.path 或外部 Git 配置文件的规则，无法安全统一修改；请先在终端或对应配置文件中清理后再操作。`);
+    }
+
+    const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    const readLocalConfigSnapshot = async key => {
+      let stdout;
+      try {
+        // 以原始 Buffer 读取 --null 输出并严格校验 UTF-8：若原配置含非 UTF-8 字节导致字符串参数无法无损回滚，写前即中止。
+        ({ stdout } = await execGit(vaultDir, ['config', '--local', '--null', '--get-all', key], {
+          timeoutMs: 3_000,
+          runner,
+          encoding: 'buffer'
+        }));
+      } catch (error) {
+        if (Number(error?.code) === 1) return [];
+        const errText = Buffer.isBuffer(error?.stderr)
+          ? error.stderr.toString('utf8')
+          : (error?.stderr || error?.message || '读取失败');
+        throw new Error(`无法读取现有远端配置（${key}），未修改远端配置：${sanitizeGitText(errText)}`);
+      }
+      const rawBuf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout || ''), 'utf8');
+      if (rawBuf.length === 0) return [];
+      const body = rawBuf[rawBuf.length - 1] === 0 ? rawBuf.subarray(0, rawBuf.length - 1) : rawBuf;
+      const values = [];
+      let start = 0;
+      for (let i = 0; i <= body.length; i += 1) {
+        if (i === body.length || body[i] === 0) {
+          const slice = body.subarray(start, i);
+          let decoded;
+          try {
+            decoded = utf8Strict.decode(slice);
+          } catch {
+            throw new Error(`远端 ${targetName} 原有配置（${key}）包含非 UTF-8 原始字节，无法安全无损回滚，未修改远端配置；请在终端检查 .git/config。`);
+          }
+          if (Buffer.compare(Buffer.from(decoded, 'utf8'), slice) !== 0) {
+            throw new Error(`远端 ${targetName} 原有配置（${key}）包含无法无损表示的字节，未修改远端配置；请在终端检查 .git/config。`);
+          }
+          values.push(decoded);
+          start = i + 1;
+        }
+      }
+      return values;
+    };
+    previousUrls = await readLocalConfigSnapshot(`remote.${targetName}.url`);
+    previousPushUrls = await readLocalConfigSnapshot(`remote.${targetName}.pushurl`);
+    if (previousUrls.length > 1) {
+      // git remote set-url 在 remote.<name>.url 有多个值时会直接拒绝，改用 --replace-all 统一替换。
+      await execGit(vaultDir, ['config', '--local', '--replace-all', '--', `remote.${targetName}.url`, remote], { timeoutMs: 8_000, runner });
+    } else {
+      await execGit(vaultDir, ['remote', 'set-url', '--', targetName, remote], { timeoutMs: 8_000, runner });
+    }
+    // 清掉旧的独立 pushurl；仅忽略 exit code 5（键本就不存在），其他写错立即回滚旧配置。
+    try {
+      await execGit(vaultDir, ['config', '--local', '--unset-all', `remote.${targetName}.pushurl`], { timeoutMs: 3_000, runner });
+    } catch (error) {
+      if (Number(error?.code) !== 5) {
+        const rollback = await rollbackRemoteConfig();
+        throw new Error(`无法清除远端 ${targetName} 原有的独立 pushurl，${rollbackSuffix(rollback)}`);
+      }
     }
   } else {
     await execGit(vaultDir, ['remote', 'add', '--', targetName, remote], { timeoutMs: 8_000, runner });
+  }
+
+  // 写后严格核对 Git 实际解析的拉取与推送目标：读取失败或非完全一致时回滚旧配置并报告真实回滚结果。
+  let effectiveFetch = [];
+  let effectivePush = [];
+  try {
+    [effectiveFetch, effectivePush] = await Promise.all([
+      readEffectiveRemoteUrlsStrict(['--all']),
+      readEffectiveRemoteUrlsStrict(['--push', '--all'])
+    ]);
+  } catch {
+    const rollback = await rollbackRemoteConfig();
+    throw new Error(`无法核对远端 ${targetName} 的生效地址，${rollbackSuffix(rollback)}`);
+  }
+  const fetchMatches = effectiveFetch.length === 1 && effectiveFetch[0] === remote;
+  const pushMatches = effectivePush.length === 1 && effectivePush[0] === remote;
+  if (!fetchMatches || !pushMatches) {
+    const rollback = await rollbackRemoteConfig();
+    throw new Error(`远端 ${targetName} 写入后仍受外部 Git 配置或 URL 重写规则影响（实际拉取/推送目标未完全统一为 ${remote}），${rollbackSuffix(rollback)}`);
+  }
+
+  // 仅在写后核对通过且首个拉取地址发生变化（或原先无 url）时，再解除旧上游与旧跟踪引用，
+  // 保留「拉取地址未变、仅移除额外推送镜像」时仍有效的分支跟踪配置。
+  if (exists && (previousUrls.length === 0 || previousUrls[0] !== remote)) {
+    await clearStaleRemoteTracking(vaultDir, targetName, current.branch, { runner });
   }
   return inspectGitRepository(vaultDir, { runner });
 }

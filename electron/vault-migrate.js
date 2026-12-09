@@ -6,12 +6,15 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 
 const { checkVaultChange, samePhysicalDir, normalizePathKey } = require('./vault-change');
+const { isGitUnavailableError, resolveGitCommand } = require('../src/gitBinary');
+const { renameExclusive, isHelperAvailable } = require('../src/recovery/rename-exclusive');
 const { isVaultTemporary } = require('../src/vault/atomic');
-const { recoverInterruptedSaves } = require('../src/vault/publish-note');
+const { recoverInterruptedSaves, moveExclusive } = require('../src/vault/publish-note');
 
 const run = promisify(execFile);
 
 const SYSTEM_CLUTTER = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '.localized']);
+const APPLE_DOUBLE_MAGIC = Buffer.from([0x00, 0x05, 0x16, 0x07]);
 const EXCLUDED_ROOT_FILES = new Set([
   'workstation.db',
   'workstation.db-wal',
@@ -19,6 +22,7 @@ const EXCLUDED_ROOT_FILES = new Set([
   'workstation.db-journal',
   'workstation.db-corrupt'
 ]);
+const IGNORED_MAC_DIR_XATTRS = new Set(['com.apple.provenance']);
 
 function inside(parent, child, platform = process.platform) {
   const normalizedParent = normalizePathKey(parent, platform);
@@ -41,6 +45,28 @@ function sameIdentity(left, right) {
 }
 
 /**
+ * 识别普通文件形式的系统杂项，以及 exFAT / SMB 上仅对应已知系统杂项的 AppleDouble 伴随文件
+ * （如 `._.DS_Store`，必须具备 AppleDouble 魔数头）。普通附件的 `._*` 绝不视为杂项。
+ */
+async function isSystemClutterFile(filePath, name, stat = null) {
+  const info = stat || await fsp.lstat(filePath).catch(() => null);
+  if (!info || info.isSymbolicLink() || !info.isFile()) return false;
+  if (SYSTEM_CLUTTER.has(name)) return true;
+  if (!name.startsWith('._') || !SYSTEM_CLUTTER.has(name.slice(2))) return false;
+  let handle;
+  try {
+    handle = await fsp.open(filePath, 'r');
+    const header = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(header, 0, 4, 0);
+    return bytesRead === 4 && header.equals(APPLE_DOUBLE_MAGIC);
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/**
  * 只有当目录中除了指定忽略名之外，其余条目全部是普通文件形式的系统杂项时，才视为空目录。
  * 名为 .DS_Store / Thumbs.db 的子目录或符号链接绝不视为空。
  */
@@ -48,9 +74,7 @@ async function isDirectoryEmpty(dir, { ignoreEntryName = '' } = {}) {
   const names = await fsp.readdir(dir);
   for (const name of names) {
     if (ignoreEntryName && name === ignoreEntryName) continue;
-    if (!SYSTEM_CLUTTER.has(name)) return false;
-    const stat = await fsp.lstat(path.join(dir, name)).catch(() => null);
-    if (!stat || stat.isSymbolicLink() || !stat.isFile()) return false;
+    if (!(await isSystemClutterFile(path.join(dir, name), name))) return false;
   }
   return true;
 }
@@ -63,6 +87,24 @@ async function hasLinkedGitFile(dir) {
     if (error?.code === 'ENOENT') return false;
     throw error;
   }
+}
+
+/** 主工作树若关联了附加 worktree（.git/worktrees/*），直接复制会把外部工作树登记带进副本。 */
+async function hasAttachedWorktrees(dir) {
+  const worktreesDir = path.join(dir, '.git', 'worktrees');
+  let stat;
+  try {
+    stat = await fsp.lstat(worktreesDir);
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return true;
+  const entries = await fsp.readdir(worktreesDir);
+  for (const name of entries) {
+    if (!(await isSystemClutterFile(path.join(worktreesDir, name), name))) return true;
+  }
+  return false;
 }
 
 /** 解码 Git alternates 中的 C 转义路径（与 src/recovery/git.js 保持一致）。 */
@@ -127,9 +169,13 @@ async function verifyCopiedGitRepository(candidateDir, { runner = run } = {}) {
   if (!gitStat.isDirectory() || gitStat.isSymbolicLink()) {
     throw new Error('复制出的 .git 不是普通目录，无法验证 Git 仓库完整性。');
   }
+  if (await hasAttachedWorktrees(candidateDir)) {
+    throw new Error('复制出的 Git 仓库关联了外部 worktree，无法完整迁移。');
+  }
   await checkSelfContainedObjectStores(candidateDir, gitDir);
 
-  const execOfflineGit = args => runner('git', ['-C', candidateDir, '-c', 'protocol.ext.allow=never', ...args], {
+  const gitCmd = runner === run ? resolveGitCommand() : 'git';
+  const execOfflineGit = args => runner(gitCmd, ['-C', candidateDir, '-c', 'protocol.ext.allow=never', ...args], {
     encoding: 'utf8',
     windowsHide: true,
     shell: false,
@@ -164,8 +210,8 @@ async function verifyCopiedGitRepository(candidateDir, { runner = run } = {}) {
       throw new Error('原资料库是部分克隆或缺少 Git 对象，无法完整复制迁移。');
     }
   } catch (error) {
-    // 若系统未安装 Git，仅依赖已通过的本地目录与 alternates 检查，不阻断纯文件迁移。
-    if (error?.code === 'ENOENT') return { isRepo: true, gitChecked: false };
+    // 若系统未安装 Git（或 macOS Xcode CLT stub 不可用），仅依赖已通过的本地目录与 alternates 检查，不阻断纯文件迁移。
+    if (isGitUnavailableError(error)) return { isRepo: true, gitChecked: false };
     throw new Error(error.message?.startsWith('复制出') || error.message?.startsWith('原资料库')
       ? error.message
       : '复制出的 Git 仓库完整性校验未通过，未切换资料库。');
@@ -237,7 +283,7 @@ async function inspectVaultChange({
   let gitIncomplete = false;
   if (sourceExists) {
     try {
-      isLinkedWorktree = await hasLinkedGitFile(previous);
+      isLinkedWorktree = (await hasLinkedGitFile(previous)) || (await hasAttachedWorktrees(previous));
       if (!isLinkedWorktree) {
         const gitPath = path.join(previous, '.git');
         const gitStat = await fsp.lstat(gitPath).catch(() => null);
@@ -264,7 +310,7 @@ async function inspectVaultChange({
   };
 }
 
-/** 清理已证明归属本次操作的目录或文件；失败时不吞错，返回错误供上层报告。 */
+/** 清理已证明归属本次操作的独占暂存目录；失败时不吞错。 */
 async function removeOwnedEntry(target, expectedIdentity) {
   let current;
   try {
@@ -299,32 +345,595 @@ async function removeOwnedEntry(target, expectedIdentity) {
   await fsp.rm(target, { recursive: true, force: true });
 }
 
-function isKeySourcePath(relative) {
-  return relative.startsWith('notes/') || relative.startsWith('cards/') || relative.startsWith('reviews/');
+function isGitInternalPath(relative) {
+  return relative === '.git' || relative.startsWith('.git/');
+}
+
+async function listSignificantNames(dir, { atRoot = false } = {}) {
+  const names = await fsp.readdir(dir);
+  const kept = [];
+  for (const name of names) {
+    if (atRoot && name === '.git') continue;
+    const full = path.join(dir, name);
+    const stat = await fsp.lstat(full).catch(() => null);
+    if (!stat) continue;
+    if (stat.isFile()) {
+      if (atRoot && EXCLUDED_ROOT_FILES.has(name)) continue;
+      if (await isSystemClutterFile(full, name, stat)) continue;
+      if (isVaultTemporary(name)) continue;
+    }
+    kept.push(name);
+  }
+  kept.sort();
+  return kept;
+}
+
+async function hashFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', chunk => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function resourceForkSize(filePath) {
+  if (process.platform !== 'darwin') return 0;
+  const stat = await fsp.lstat(`${filePath}/..namedfork/rsrc`).catch(() => null);
+  return stat && stat.isFile() ? stat.size : 0;
+}
+
+/** 仅按 macOS /usr/bin/xattr 实际使用的单个 LF 分隔属性名，原样保留空格、CR 等合法字符；遇到空段或过滤前重复名（说明属性名自身含 LF）时返回 null（失败关闭）。 */
+function parseMacXattrNames(listOut) {
+  const text = String(listOut || '');
+  if (!text) return [];
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+  const names = body.split('\n');
+  if (names.some(name => name.length === 0)) return null;
+  if (new Set(names).size !== names.length) return null;
+  return names.filter(name => !IGNORED_MAC_DIR_XATTRS.has(name));
+}
+
+/** macOS 读取文件或目录的非系统扩展属性摘要（不跟随符号链接，跳过 provenance），用于校验并发修改与保护回滚。 */
+async function macXattrDigest(targetPath, { xattrRunner = run } = {}) {
+  if (process.platform !== 'darwin') return '';
+  try {
+    const listOut = (await xattrRunner('/usr/bin/xattr', ['-s', targetPath], {
+      encoding: 'utf8',
+      windowsHide: true,
+      shell: false,
+      timeout: 15_000,
+      maxBuffer: 2 * 1024 * 1024
+    })).stdout;
+    const parsed = parseMacXattrNames(listOut);
+    if (parsed === null) return null;
+    const attrs = parsed.sort();
+    if (attrs.length === 0) return '';
+    const hash = crypto.createHash('sha256');
+    for (const attr of attrs) {
+      const hex = (await xattrRunner('/usr/bin/xattr', ['-p', '-x', '-s', attr, targetPath], {
+        encoding: 'utf8',
+        windowsHide: true,
+        shell: false,
+        timeout: 15_000,
+        maxBuffer: 8 * 1024 * 1024
+      })).stdout.replace(/\s+/g, '');
+      hash.update(attr).update('\0').update(hex).update('\0');
+    }
+    return hash.digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/** macOS 复制目录上的自定义扩展属性（如访达标签），不跟随符号链接并跳过系统自动维护的 provenance；枚举失败时传播错误防止静默丢属性。 */
+async function copyMacDirectoryXattrs(sourceDir, targetDir, { xattrRunner = run } = {}) {
+  if (process.platform !== 'darwin') return;
+  const listOut = (await xattrRunner('/usr/bin/xattr', ['-s', sourceDir], {
+    encoding: 'utf8',
+    windowsHide: true,
+    shell: false,
+    timeout: 15_000,
+    maxBuffer: 2 * 1024 * 1024
+  })).stdout;
+  const attrs = parseMacXattrNames(listOut);
+  if (attrs === null) {
+    throw new Error('目录包含无法安全按行解析的扩展属性名，已中止迁移。');
+  }
+  for (const attr of attrs) {
+    const hex = (await xattrRunner('/usr/bin/xattr', ['-p', '-x', '-s', attr, sourceDir], {
+      encoding: 'utf8',
+      windowsHide: true,
+      shell: false,
+      timeout: 15_000,
+      maxBuffer: 8 * 1024 * 1024
+    })).stdout.replace(/\s+/g, '');
+    await xattrRunner('/usr/bin/xattr', ['-w', '-x', '-s', attr, hex, targetDir], {
+      encoding: 'utf8',
+      windowsHide: true,
+      shell: false,
+      timeout: 15_000
+    });
+  }
+}
+
+async function copyRegularFile(sourcePath, targetPath, { relative, stat }) {
+  const preserveMacMetadata = process.platform === 'darwin' && !isGitInternalPath(relative);
+  if (!preserveMacMetadata) {
+    await fsp.copyFile(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+    await fsp.utimes(targetPath, stat.atime, stat.mtime).catch(() => {});
+    if (process.platform !== 'win32') {
+      await fsp.chmod(targetPath, stat.mode & 0o777).catch(() => {});
+    }
+    return;
+  }
+
+  // macOS 上使用 /bin/cp -nP 复制用户文件：完整保留数据叉、资源叉与扩展属性，
+  // 不跟随符号链接；同时先显式检查目标路径是否已存在（兼容 macOS 13 及更早版本 cp -n 跳过时退出码为 0 的差异，
+  // 防止从大小写敏感卷迁往大小写不敏感 APFS 卷时静默漏文件）。
+  const existingTarget = await fsp.lstat(targetPath).catch(e => (e?.code === 'ENOENT' ? null : Promise.reject(e)));
+  if (existingTarget) {
+    throw new Error(`目标卷存在大小写或路径冲突，已中止迁移：${relative}`);
+  }
+  const sourceRsrcSize = await resourceForkSize(sourcePath);
+  await run('/bin/cp', ['-nP', '--', sourcePath, targetPath], {
+    encoding: 'utf8',
+    windowsHide: true,
+    shell: false,
+    maxBuffer: 2 * 1024 * 1024
+  });
+  const copiedStat = await fsp.lstat(targetPath);
+  if (copiedStat.isSymbolicLink() || !copiedStat.isFile()) {
+    throw new Error(`复制期间文件类型异常，已中止迁移：${relative}`);
+  }
+  if (sourceRsrcSize > 0) {
+    const copiedRsrcSize = await resourceForkSize(targetPath);
+    if (copiedRsrcSize !== sourceRsrcSize) {
+      throw new Error(`目标卷无法保留 macOS 资源叉元数据，已中止迁移：${relative}`);
+    }
+  }
+  await fsp.utimes(targetPath, stat.atime, stat.mtime).catch(() => {});
+  await fsp.chmod(targetPath, stat.mode & 0o777).catch(() => {});
+}
+
+/** 采集即将发布的顶层条目及其全部子项的身份、时间（含纳秒级 ctimeNs）与内容校验清单，回滚时只删除未被修改的归属项。 */
+async function collectOwnedManifest(rootPath, rootRelative) {
+  const items = [];
+  async function visit(currentPath, relative) {
+    const stat = await fsp.lstat(currentPath);
+    const isDir = stat.isDirectory() && !stat.isSymbolicLink();
+    if (isDir) {
+      const xattrDigest = process.platform === 'darwin' ? await macXattrDigest(currentPath) : '';
+      items.push({ relative, isDir: true, identity: stat, mode: stat.mode & 0o777, xattrDigest });
+      const names = await fsp.readdir(currentPath);
+      for (const name of names) {
+        await visit(path.join(currentPath, name), `${relative}/${name}`);
+      }
+    } else {
+      const bigStat = await fsp.lstat(currentPath, { bigint: true });
+      const sha256 = stat.isFile() ? await hashFileSha256(currentPath) : '';
+      const isTopFile = currentPath === rootPath && stat.isFile();
+      const entry = {
+        relative,
+        isDir: false,
+        identity: stat,
+        mode: stat.mode & 0o7777,
+        uid: stat.uid,
+        gid: stat.gid,
+        size: stat.size,
+        mtimeNs: bigStat.mtimeNs,
+        ctimeNs: bigStat.ctimeNs,
+        sha256
+      };
+      // 顶层普通文件在独占发布/硬链接后会刷新 ctimeNs：额外记录扩展属性摘要与资源叉大小，
+      // 防止发布间隙的外部元数据修改被误登记为迁移自身的 ctimeNs 刷新。
+      if (isTopFile && process.platform === 'darwin') {
+        entry.xattrDigest = await macXattrDigest(currentPath);
+        entry.rsrcSize = await resourceForkSize(currentPath);
+      }
+      items.push(entry);
+    }
+  }
+  await visit(rootPath, rootRelative);
+  return items;
+}
+
+/** 核验目录根路径本身（lstat）与实际指向目录（stat）均与初始身份一致；任一基线缺失即失败关闭。 */
+async function verifyTargetRootUnchanged(targetPath, expectedLstat, expectedRealStat) {
+  if (!expectedLstat || !expectedRealStat) return false;
+  const [curLstat, curRealStat] = await Promise.all([
+    fsp.lstat(targetPath).catch(() => null),
+    fsp.stat(targetPath).catch(() => null)
+  ]);
+  if (!curLstat || !curRealStat || !curRealStat.isDirectory()) return false;
+  if (curLstat.isSymbolicLink() !== expectedLstat.isSymbolicLink() || !sameIdentity(curLstat, expectedLstat)) {
+    return false;
+  }
+  if (!sameIdentity(curRealStat, expectedRealStat)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 逐项回滚已发布的条目：
+ * - 先核对目标根目录及各级祖先目录身份，根目录或任一祖先被替换时停止并保留整棵子树；
+ * - 文件仅在身份、大小、修改时间、ctimeNs（及 macOS 顶层文件扩展属性）与内容哈希均一致时才 unlink；
+ * - 目录仅用 rmdir 删除空目录，绝不 recursive rm，确保其他程序写入的外来文件完好无损。
+ */
+async function rollbackPublishedEntry(targetRoot, entry, {
+  expectedRootLstat = null,
+  expectedRootRealStat = null,
+  platform = process.platform,
+  openFn = fsp.open,
+  unlinkFn = fsp.unlink,
+  rmdirFn = fsp.rmdir
+} = {}) {
+  const preserved = [];
+  const dirIdentities = new Map(entry.manifest.filter(item => item.isDir).map(item => [item.relative, item.identity]));
+  const compromisedDirs = new Set();
+
+  const verifyOwnedAncestors = async relative => {
+    if (!(await verifyTargetRootUnchanged(targetRoot, expectedRootLstat, expectedRootRealStat))) {
+      return { ok: false, reason: '目标根目录身份已变化，已保留' };
+    }
+    const parts = relative.split('/');
+    if (parts.length <= 1) return { ok: true };
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const ancRel = parts.slice(0, depth).join('/');
+      if (compromisedDirs.has(ancRel)) {
+        return { ok: false, reason: `上级目录 ${ancRel} 身份已变化，已保留` };
+      }
+      const expected = dirIdentities.get(ancRel);
+      if (!expected) continue;
+      const ancPath = path.join(targetRoot, ...parts.slice(0, depth));
+      let ancStat;
+      try {
+        ancStat = await fsp.lstat(ancPath);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return { missing: true };
+        compromisedDirs.add(ancRel);
+        return { ok: false, reason: `上级目录 ${ancRel} 无法校验（${error.message}），已保留` };
+      }
+      if (ancStat.isSymbolicLink() || !ancStat.isDirectory() || !sameIdentity(ancStat, expected)) {
+        compromisedDirs.add(ancRel);
+        return { ok: false, reason: `上级目录 ${ancRel} 身份已变化，已保留` };
+      }
+    }
+    return { ok: true };
+  };
+
+  const ensureOwnedParentWritable = async relative => {
+    const slash = relative.lastIndexOf('/');
+    if (slash <= 0) return true;
+    const ancCheck = await verifyOwnedAncestors(relative);
+    if (!ancCheck.ok) return false;
+    if (platform === 'win32') return true;
+    const parentRel = relative.slice(0, slash);
+    const expected = dirIdentities.get(parentRel);
+    if (!expected) return false;
+    const parentPath = path.join(targetRoot, ...parentRel.split('/'));
+    const flags = fs.constants.O_RDONLY
+      | (fs.constants.O_DIRECTORY || 0)
+      | (fs.constants.O_NOFOLLOW || 0);
+    let handle;
+    try {
+      handle = await openFn(parentPath, flags);
+      const fdStat = await handle.stat();
+      if (!fdStat.isDirectory() || !sameIdentity(fdStat, expected)) {
+        compromisedDirs.add(parentRel);
+        return false;
+      }
+      await handle.chmod(0o700);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  };
+
+  const verifyUnchangedDir = async (itemPath, item) => {
+    const ancCheck = await verifyOwnedAncestors(item.relative);
+    if (ancCheck.missing) return { missing: true };
+    if (!ancCheck.ok) return ancCheck;
+    if (compromisedDirs.has(item.relative)) {
+      return { ok: false, reason: '路径身份已变化，已保留' };
+    }
+    let stat;
+    try {
+      stat = await fsp.lstat(itemPath);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { missing: true };
+      return { ok: false, reason: error.message };
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory() || !sameIdentity(stat, item.identity)) {
+      compromisedDirs.add(item.relative);
+      return { ok: false, reason: '路径身份已变化，已保留' };
+    }
+    if (process.platform === 'darwin') {
+      const currentDirXattr = await macXattrDigest(itemPath);
+      if (item.xattrDigest === null || currentDirXattr === null || currentDirXattr !== item.xattrDigest) {
+        return { ok: false, reason: '目录扩展属性已被外部修改，已保留' };
+      }
+    }
+    return { ok: true };
+  };
+
+  const verifyUnchangedFile = async (itemPath, item, { expectedCtimeNs = item.ctimeNs } = {}) => {
+    const ancCheck = await verifyOwnedAncestors(item.relative);
+    if (ancCheck.missing) return { missing: true };
+    if (!ancCheck.ok) return ancCheck;
+    let stat;
+    try {
+      stat = await fsp.lstat(itemPath);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { missing: true };
+      return { ok: false, reason: error.message };
+    }
+    if (stat.isSymbolicLink() || !sameIdentity(stat, item.identity)) {
+      return { ok: false, reason: '路径身份已变化，已保留' };
+    }
+    const statBig = await fsp.lstat(itemPath, { bigint: true }).catch(() => null);
+    if (!stat.isFile() || !statBig || stat.size !== item.size || statBig.mtimeNs !== item.mtimeNs
+      || statBig.ctimeNs !== expectedCtimeNs) {
+      return { ok: false, reason: '内容或扩展属性已被外部修改，已保留' };
+    }
+    if (process.platform === 'darwin' && item.xattrDigest !== undefined) {
+      const currentXattr = await macXattrDigest(itemPath);
+      const currentRsrcSize = await resourceForkSize(itemPath);
+      if (item.xattrDigest === null || currentXattr === null || currentXattr !== item.xattrDigest || currentRsrcSize !== item.rsrcSize) {
+        return { ok: false, reason: '内容或扩展属性已被外部修改，已保留' };
+      }
+    }
+    let currentHash;
+    try {
+      currentHash = await hashFileSha256(itemPath);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { missing: true };
+      return { ok: false, reason: '无法校验内容，已保留' };
+    }
+    if (currentHash !== item.sha256) {
+      return { ok: false, reason: '内容已被外部修改，已保留' };
+    }
+    // 哈希结束后、删除前再次复核祖先、身份与纳秒级时间戳，避免在计算哈希期间被写入扩展属性或替换。
+    const afterAncCheck = await verifyOwnedAncestors(item.relative);
+    if (afterAncCheck.missing) return { missing: true };
+    if (!afterAncCheck.ok) return afterAncCheck;
+    const [afterHash, afterHashBig] = await Promise.all([
+      fsp.lstat(itemPath).catch(() => null),
+      fsp.lstat(itemPath, { bigint: true }).catch(() => null)
+    ]);
+    if (!afterHash || !afterHashBig || afterHash.isSymbolicLink() || !sameIdentity(afterHash, item.identity)
+      || !afterHash.isFile() || afterHash.size !== item.size
+      || afterHashBig.mtimeNs !== item.mtimeNs || afterHashBig.ctimeNs !== expectedCtimeNs) {
+      return { ok: false, reason: '校验期间内容或扩展属性发生变化，已保留' };
+    }
+    return { ok: true };
+  };
+
+  for (let i = entry.manifest.length - 1; i >= 0; i -= 1) {
+    const item = entry.manifest[i];
+    const itemPath = path.join(targetRoot, ...item.relative.split('/'));
+    if (item.isDir) {
+      const check = await verifyUnchangedDir(itemPath, item);
+      if (check.missing) continue;
+      if (!check.ok) {
+        preserved.push(`${item.relative}（${check.reason}）`);
+        continue;
+      }
+      try {
+        await rmdirFn(itemPath);
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue;
+        if (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST') {
+          preserved.push(`${item.relative}（目录中存在外部新增文件，已保留）`);
+          continue;
+        }
+        await ensureOwnedParentWritable(item.relative);
+        // 绝不对目录路径直接调用 path-based chmod（避免对象替换窗口）：POSIX 通过已校验目录句柄解锁父目录，
+        // Windows 若因只读属性仍无法 rmdir，则安全保留并报告残留。
+        const retryCheck = await verifyUnchangedDir(itemPath, item);
+        if (retryCheck.missing) continue;
+        if (!retryCheck.ok) {
+          preserved.push(`${item.relative}（${retryCheck.reason}）`);
+          continue;
+        }
+        try {
+          await rmdirFn(itemPath);
+        } catch (retryError) {
+          if (retryError?.code === 'ENOENT') continue;
+          const detail = retryError?.code === 'ENOTEMPTY' || retryError?.code === 'EEXIST'
+            ? '目录中存在外部新增文件，已保留'
+            : retryError.message;
+          preserved.push(`${item.relative}（${detail}）`);
+        }
+      }
+    } else {
+      const check = await verifyUnchangedFile(itemPath, item, { expectedCtimeNs: item.ctimeNs });
+      if (check.missing) continue;
+      if (!check.ok) {
+        preserved.push(`${item.relative}（${check.reason}）`);
+        continue;
+      }
+      try {
+        await unlinkFn(itemPath);
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue;
+        // Windows 下修改文件属性会刷新 ctimeNs 且无法与外部 ACL/元数据并发修改可靠区分：
+        // 首次 unlink 失败时不修改权限、不放松原始 ctimeNs 基准，安全保留并报告残留。
+        if (platform === 'win32') {
+          preserved.push(`${item.relative}（${error.message}，已保留）`);
+          continue;
+        }
+        await ensureOwnedParentWritable(item.relative);
+        // POSIX 仅通过 O_NOFOLLOW 目录句柄解锁父目录，不改动文件自身 mode/ctimeNs；重试前严格复核全部基线。
+        const retryCheck = await verifyUnchangedFile(itemPath, item, { expectedCtimeNs: item.ctimeNs });
+        if (retryCheck.missing) continue;
+        if (!retryCheck.ok) {
+          preserved.push(`${item.relative}（${retryCheck.reason}）`);
+          continue;
+        }
+        try {
+          await unlinkFn(itemPath);
+        } catch (retryError) {
+          if (retryError?.code === 'ENOENT') continue;
+          preserved.push(`${item.relative}（${retryError.message}）`);
+        }
+      }
+    }
+  }
+  if (preserved.length > 0) {
+    throw new Error(preserved.join('；'));
+  }
+}
+
+const WINDOWS_NO_LINK_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL', 'ENOSYS', 'EMLINK']);
+
+/**
+ * 严格使用内核独占语义将暂存项发布到目标，不存在任何会静默覆盖已有文件或空目录的回退路径。
+ */
+async function publishEntryExclusively(from, to, {
+  name,
+  isDirectory,
+  platform = process.platform,
+  linkFn = fsp.link,
+  unlinkFn = fsp.unlink,
+  moveFileExclusive = moveExclusive,
+  onPublished = null
+} = {}) {
+  const existsError = () => new Error(`目标目录已存在同名项（${name}），已中止迁移，原内容保持不变。`);
+  const unsupportedError = () => new Error(`当前文件系统或环境不支持独占发布（${name}），已中止迁移，原目标内容保持不变。`);
+
+  const linkAndUnlink = async allowFallbackToMove => {
+    let linked = false;
+    try {
+      await linkFn(from, to);
+      linked = true;
+    } catch (error) {
+      if (error?.code === 'EEXIST') throw existsError();
+      if (WINDOWS_NO_LINK_CODES.has(error?.code)) {
+        if (allowFallbackToMove) return false;
+        throw unsupportedError();
+      }
+      throw error;
+    }
+    if (linked) {
+      // 目标路径已对外可见：先登记发布（或清理目标）再删除暂存名，防止 unlink 遇 EBUSY 留下孤立残留。
+      if (typeof onPublished === 'function') await onPublished();
+      try {
+        await unlinkFn(from);
+      } catch (unlinkError) {
+        if (typeof onPublished !== 'function') {
+          await unlinkFn(to).catch(() => {});
+        }
+        throw unlinkError;
+      }
+      return true;
+    }
+    return false;
+  };
+
+  if (platform === 'win32') {
+    if (!isDirectory) {
+      if (await linkAndUnlink(true)) return;
+      // Windows exFAT / FAT32 等不支持硬链接的卷，复用项目已有的 [IO.File]::Move 独占移动。
+      try {
+        await moveFileExclusive(from, to);
+        return;
+      } catch (error) {
+        if (error?.code === 'EEXIST') throw existsError();
+        throw unsupportedError();
+      }
+    }
+    try {
+      await renameExclusive(from, to);
+      return;
+    } catch (error) {
+      if (error?.code === 'destination-exists') throw existsError();
+      throw error;
+    }
+  }
+
+  if (isHelperAvailable()) {
+    try {
+      await renameExclusive(from, to);
+      return;
+    } catch (error) {
+      if (error?.code === 'destination-exists') throw existsError();
+      const existing = await fsp.lstat(to).catch(e => (e?.code === 'ENOENT' ? null : Promise.reject(e)));
+      if (existing) throw existsError();
+      throw error;
+    }
+  }
+
+  if (!isDirectory) {
+    await linkAndUnlink(false);
+    return;
+  }
+  throw unsupportedError();
+}
+
+/** 通过 O_NOFOLLOW | O_DIRECTORY 句柄核验目录身份后再 fchmod，防止修改被外部替换或符号链接指向的目录。 */
+async function restoreDirectoryModeSafely(finalPath, expectedIdentity, mode, relative) {
+  let preStat;
+  try {
+    preStat = await fsp.lstat(finalPath);
+  } catch {
+    throw new Error(`发布期间目录已消失，无法恢复权限：${relative}`);
+  }
+  if (preStat.isSymbolicLink() || !preStat.isDirectory() || !sameIdentity(preStat, expectedIdentity)) {
+    throw new Error(`发布期间目标目录已被外部替换，已中止权限恢复：${relative}`);
+  }
+  const flags = fs.constants.O_RDONLY
+    | (fs.constants.O_DIRECTORY || 0)
+    | (fs.constants.O_NOFOLLOW || 0);
+  let handle;
+  try {
+    handle = await fsp.open(finalPath, flags);
+    const fdStat = await handle.stat();
+    if (!fdStat.isDirectory() || !sameIdentity(fdStat, expectedIdentity)) {
+      throw new Error(`发布期间目标目录已被外部替换，已中止权限恢复：${relative}`);
+    }
+    await handle.chmod(mode).catch(() => {});
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 /**
  * 将原资料库完整复制到空目标目录：
  * 1. 先在目标内创建本次独占暂存目录，完成复制、Git 离线完整性检查与离线保存恢复；
- * 2. 校验源/目标目录身份与关键文件未在复制途中变更，且目标仍为空；
- * 3. 再将暂存目录中的顶层项逐一独占移入目标并移除空暂存目录；
- * 4. 任何阶段失败只清理已确权归属本次操作的暂存目录或已发布项，绝不触碰目标原有或并发新出现的任何文件。
+ * 2. 校验源/目标目录身份与全部复制过的用户目录/文件均未在复制与发布期间增删改，且目标仍为空；
+ * 3. 再用内核独占改名将暂存目录中的顶层项逐一移入目标、移除空暂存目录，并用已校验句柄恢复目录权限；
+ * 4. 任何阶段失败按清单（身份 + 内容哈希）逐项回滚，绝不删除目标原有或外部新写入/修改的任何文件。
  */
-async function migrateVaultContents({ sourceDir, targetDir, logger = console, runner = run, beforePublish } = {}) {
+async function migrateVaultContents({
+  sourceDir,
+  targetDir,
+  logger = console,
+  runner = run,
+  xattrRunner = run,
+  publishEntry = publishEntryExclusively,
+  rollbackUnlinkFn = fsp.unlink,
+  rollbackRmdirFn = fsp.rmdir,
+  beforePublish,
+  beforePublishEntry,
+  beforeRestoreModes
+} = {}) {
   const source = String(sourceDir || '').trim();
   const target = String(targetDir || '').trim();
   if (!source || !target) throw new Error('迁移资料库需要有效的源目录和目标目录。');
 
-  const [sourceStat, targetStat] = await Promise.all([
+  const [sourceStat, targetStat, sourceRealStat, targetRealStat] = await Promise.all([
     fsp.lstat(source).catch(() => null),
-    fsp.lstat(target).catch(() => null)
-  ]);
-  const [sourceRealStat, targetRealStat] = await Promise.all([
+    fsp.lstat(target).catch(() => null),
     fsp.stat(source).catch(() => null),
     fsp.stat(target).catch(() => null)
   ]);
-  if (!sourceRealStat?.isDirectory()) throw new Error(`原资料库目录不存在：${source}`);
-  if (!targetRealStat?.isDirectory()) throw new Error(`目标资料库目录不存在：${target}`);
+  if (!sourceStat || !sourceRealStat?.isDirectory()) throw new Error(`原资料库目录不存在：${source}`);
+  if (!targetStat || !targetRealStat?.isDirectory()) throw new Error(`目标资料库目录不存在：${target}`);
 
   const [sourceReal, targetReal] = await Promise.all([fsp.realpath(source), fsp.realpath(target)]);
   if (inside(sourceReal, targetReal) || inside(targetReal, sourceReal)) {
@@ -336,6 +945,9 @@ async function migrateVaultContents({ sourceDir, targetDir, logger = console, ru
   if (await hasLinkedGitFile(source)) {
     throw new Error('当前资料库是 Git linked worktree，无法直接复制迁移；请手动移动工作树或重新克隆。');
   }
+  if (await hasAttachedWorktrees(source)) {
+    throw new Error('当前资料库关联了其他 Git worktree，无法直接复制迁移；请先移除附加 worktree 或手动迁移。');
+  }
 
   const stagingName = `.workstation-migrate-${crypto.randomUUID()}`;
   const stagingDir = path.join(target, stagingName);
@@ -344,11 +956,14 @@ async function migrateVaultContents({ sourceDir, targetDir, logger = console, ru
 
   let copied = 0;
   const dirModes = [];
-  const keySnapshots = [];
+  const fileSnapshots = [];
+  const dirSnapshots = [];
   const published = [];
 
-  async function walk(from, relative) {
+  async function walk(from, relative, { dirIdentity = null, dirXattrDigest = '' } = {}) {
     const entries = await fsp.readdir(from, { withFileTypes: true });
+    const trackDir = !isGitInternalPath(relative);
+    const trackedEntries = trackDir ? [] : null;
     for (const entry of entries) {
       const nextRelative = relative ? `${relative}/${entry.name}` : entry.name;
       const sourcePath = path.join(from, entry.name);
@@ -359,50 +974,108 @@ async function migrateVaultContents({ sourceDir, targetDir, logger = console, ru
       }
       if (stat.isFile()) {
         if (!relative && EXCLUDED_ROOT_FILES.has(entry.name)) continue;
-        if (SYSTEM_CLUTTER.has(entry.name)) continue;
+        if (await isSystemClutterFile(sourcePath, entry.name, stat)) continue;
         if (isVaultTemporary(entry.name)) continue;
 
+        // 在复制前采集源文件纳秒级基准时间戳，确保复制途中或复制后修改内容/扩展属性都会被后续复核拦截。
+        const preCopyBigStat = !isGitInternalPath(nextRelative)
+          ? await fsp.lstat(sourcePath, { bigint: true })
+          : null;
         const targetPath = path.join(stagingDir, nextRelative);
-        await fsp.copyFile(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
-        await fsp.utimes(targetPath, stat.atime, stat.mtime).catch(() => {});
-        if (process.platform !== 'win32') {
-          await fsp.chmod(targetPath, stat.mode & 0o777).catch(() => {});
-        }
-        if (isKeySourcePath(nextRelative)) {
-          keySnapshots.push({ sourcePath, relative: nextRelative, size: stat.size, mtimeMs: stat.mtimeMs });
+        await copyRegularFile(sourcePath, targetPath, { relative: nextRelative, stat });
+        if (trackedEntries) trackedEntries.push(entry.name);
+        if (preCopyBigStat) {
+          fileSnapshots.push({
+            sourcePath,
+            relative: nextRelative,
+            size: stat.size,
+            mtimeNs: preCopyBigStat.mtimeNs,
+            ctimeNs: preCopyBigStat.ctimeNs,
+            identity: stat
+          });
         }
         copied += 1;
       } else if (stat.isDirectory()) {
+        if (trackedEntries && !(relative === '' && entry.name === '.git')) trackedEntries.push(entry.name);
         const targetPath = path.join(stagingDir, nextRelative);
+        const childDirXattrDigest = process.platform === 'darwin' && !isGitInternalPath(nextRelative)
+          ? await macXattrDigest(sourcePath, { xattrRunner })
+          : '';
+        if (process.platform === 'darwin' && !isGitInternalPath(nextRelative) && childDirXattrDigest === null) {
+          throw new Error(`无法读取原目录扩展属性，已中止迁移：${nextRelative}`);
+        }
         await fsp.mkdir(targetPath, { mode: 0o700 });
-        dirModes.push({ targetPath, mode: stat.mode & 0o777 });
-        await walk(sourcePath, nextRelative);
+        if (process.platform === 'darwin' && !isGitInternalPath(nextRelative)) {
+          await copyMacDirectoryXattrs(sourcePath, targetPath, { xattrRunner });
+          const stagedXattrDigest = await macXattrDigest(targetPath, { xattrRunner });
+          if (stagedXattrDigest === null || stagedXattrDigest !== childDirXattrDigest) {
+            throw new Error(`目标卷无法完整保留目录扩展属性，已中止迁移：${nextRelative}`);
+          }
+        }
+        const stagedDirStat = await fsp.lstat(targetPath);
+        dirModes.push({ relative: nextRelative, mode: stat.mode & 0o777, identity: stagedDirStat });
+        await walk(sourcePath, nextRelative, { dirIdentity: stat, dirXattrDigest: childDirXattrDigest });
       } else {
         throw new Error(`资料库包含无法安全复制的特殊文件类型：${nextRelative}`);
+      }
+    }
+    if (trackedEntries) {
+      trackedEntries.sort();
+      dirSnapshots.push({
+        sourcePath: from,
+        relative,
+        atRoot: relative === '',
+        entries: trackedEntries,
+        identity: dirIdentity,
+        xattrDigest: dirXattrDigest
+      });
+    }
+  }
+
+  async function assertSourceUnchanged() {
+    if (!(await verifyTargetRootUnchanged(source, sourceStat, sourceRealStat))) {
+      throw new Error('复制期间原资料库目录发生变化，已中止迁移。');
+    }
+    if (!(await verifyTargetRootUnchanged(target, targetStat, targetRealStat))) {
+      throw new Error('复制期间目标目录发生变化，已中止迁移。');
+    }
+    for (const dirSnap of dirSnapshots) {
+      if (dirSnap.identity) {
+        const latestDir = await fsp.lstat(dirSnap.sourcePath).catch(() => null);
+        if (!latestDir || latestDir.isSymbolicLink() || !latestDir.isDirectory() || !sameIdentity(latestDir, dirSnap.identity)) {
+          throw new Error(`复制期间原资料库文件已变动（${dirSnap.relative || '根目录'}），已中止迁移，请稍后重试。`);
+        }
+      }
+      if (process.platform === 'darwin' && !dirSnap.atRoot && !isGitInternalPath(dirSnap.relative)) {
+        const currentDirXattr = await macXattrDigest(dirSnap.sourcePath, { xattrRunner });
+        if (dirSnap.xattrDigest === null || currentDirXattr === null || currentDirXattr !== dirSnap.xattrDigest) {
+          throw new Error(`复制期间原资料库目录属性已变动（${dirSnap.relative}），已中止迁移，请稍后重试。`);
+        }
+      }
+      const currentNames = await listSignificantNames(dirSnap.sourcePath, { atRoot: dirSnap.atRoot }).catch(() => null);
+      if (!currentNames
+        || currentNames.length !== dirSnap.entries.length
+        || currentNames.some((name, idx) => name !== dirSnap.entries[idx])) {
+        throw new Error(`复制期间原资料库文件已变动（${dirSnap.relative || '根目录'}），已中止迁移，请稍后重试。`);
+      }
+    }
+    for (const snap of fileSnapshots) {
+      const [latest, latestBig] = await Promise.all([
+        fsp.lstat(snap.sourcePath).catch(() => null),
+        fsp.lstat(snap.sourcePath, { bigint: true }).catch(() => null)
+      ]);
+      if (!latest || !latestBig || !latest.isFile()
+        || latest.size !== snap.size
+        || latestBig.mtimeNs !== snap.mtimeNs
+        || latestBig.ctimeNs !== snap.ctimeNs
+        || !sameIdentity(latest, snap.identity)) {
+        throw new Error(`复制期间原资料库文件已变动（${snap.relative}），已中止迁移，请稍后重试。`);
       }
     }
   }
 
   try {
     await walk(source, '');
-
-    // 校验复制期间原目录身份与关键文档未发生并发修改。
-    const [sourceAfter, targetAfter] = await Promise.all([
-      fsp.lstat(source).catch(() => null),
-      fsp.lstat(target).catch(() => null)
-    ]);
-    if (sourceStat && !sameIdentity(sourceStat, sourceAfter)) {
-      throw new Error('复制期间原资料库目录发生变化，已中止迁移。');
-    }
-    if (targetStat && !sameIdentity(targetStat, targetAfter)) {
-      throw new Error('复制期间目标目录发生变化，已中止迁移。');
-    }
-    for (const snap of keySnapshots) {
-      const latest = await fsp.lstat(snap.sourcePath).catch(() => null);
-      if (!latest || !latest.isFile() || latest.size !== snap.size || latest.mtimeMs !== snap.mtimeMs) {
-        throw new Error(`复制期间原资料库文件已变动（${snap.relative}），已中止迁移，请稍后重试。`);
-      }
-    }
 
     // 校验 Git 仓库完整且不依赖外部对象库。
     await verifyCopiedGitRepository(stagingDir, { runner });
@@ -414,17 +1087,21 @@ async function migrateVaultContents({ sourceDir, targetDir, logger = console, ru
     }
     await recoverInterruptedSaves(stagingDir, logger, { cardsOnly: true, offlineCopy: true });
 
-    // 恢复源子目录权限（逆序，避免父目录先变只读）。
-    if (process.platform !== 'win32') {
-      for (let i = dirModes.length - 1; i >= 0; i -= 1) {
-        await fsp.chmod(dirModes[i].targetPath, dirModes[i].mode).catch(() => {});
+    // 离线保存恢复会合法清理暂存副本中的 .workstation-save-* 目录，发布前同步过滤权限清单。
+    const activeDirModes = [];
+    for (const entry of dirModes) {
+      const stagedPath = path.join(stagingDir, ...entry.relative.split('/'));
+      const current = await fsp.lstat(stagedPath).catch(() => null);
+      if (current && !current.isSymbolicLink() && current.isDirectory() && sameIdentity(current, entry.identity)) {
+        activeDirModes.push(entry);
       }
     }
 
-    // 测试钩子：允许验证发布前目标被并发写入的场景。
-    if (typeof beforePublish === 'function') await beforePublish({ stagingDir, targetDir: target });
+    // 测试钩子：允许验证发布前源库/目标被并发写入的场景。
+    if (typeof beforePublish === 'function') await beforePublish({ stagingDir, targetDir: target, sourceDir: source });
 
-    // 发布前再次确认目标仍然为空（仅含本次暂存目录与普通系统杂项文件）。
+    // 发布前复核源库全部目录与用户文件均无增删改，且目标仍为空（仅含本次暂存目录与系统杂项）。
+    await assertSourceUnchanged();
     if (!(await isDirectoryEmpty(target, { ignoreEntryName: stagingName }))) {
       throw new Error('复制期间目标目录出现了其他文件，已中止迁移，原目标内容保持不变。');
     }
@@ -433,30 +1110,155 @@ async function migrateVaultContents({ sourceDir, targetDir, logger = console, ru
     for (const name of topEntries) {
       const from = path.join(stagingDir, name);
       const to = path.join(target, name);
-      const existing = await fsp.lstat(to).catch(error => (error?.code === 'ENOENT' ? null : Promise.reject(error)));
-      if (existing) {
-        throw new Error(`目标目录已存在同名项（${name}），已中止迁移，原内容保持不变。`);
+      const fromStat = await fsp.lstat(from);
+      const manifest = await collectOwnedManifest(from, name);
+      if (typeof beforePublishEntry === 'function') {
+        await beforePublishEntry({ name, from, to, targetDir: target, stagingDir, sourceDir: source });
       }
-      await fsp.rename(from, to);
-      const identity = await fsp.lstat(to);
-      published.push({ path: to, identity });
+      let publishedEntry = null;
+      const canRefreshTopFileCtime = async (identity, identityBig, item) => {
+        if (identity.isSymbolicLink() || !identity.isFile()) return false;
+        if (!sameIdentity(identity, item.identity)) return false;
+        if (identity.size !== item.size || identityBig.mtimeNs !== item.mtimeNs) return false;
+        if ((identity.mode & 0o7777) !== item.mode || identity.uid !== item.uid || identity.gid !== item.gid) return false;
+        if (process.platform === 'darwin') {
+          if (item.xattrDigest === null) return false;
+          const [currentXattr, currentRsrcSize] = await Promise.all([
+            macXattrDigest(to),
+            resourceForkSize(to)
+          ]);
+          if (currentXattr === null || currentXattr !== item.xattrDigest || currentRsrcSize !== item.rsrcSize) return false;
+        }
+        const currentHash = await hashFileSha256(to).catch(() => '');
+        if (currentHash !== item.sha256) return false;
+        const [afterCheck, afterCheckBig] = await Promise.all([
+          fsp.lstat(to).catch(() => null),
+          fsp.lstat(to, { bigint: true }).catch(() => null)
+        ]);
+        if (!afterCheck || !afterCheckBig || afterCheck.isSymbolicLink() || !afterCheck.isFile()) return false;
+        if (!sameIdentity(afterCheck, item.identity)) return false;
+        if (afterCheck.size !== item.size || afterCheckBig.mtimeNs !== item.mtimeNs || afterCheckBig.ctimeNs !== identityBig.ctimeNs) return false;
+        if ((afterCheck.mode & 0o7777) !== item.mode || afterCheck.uid !== item.uid || afterCheck.gid !== item.gid) return false;
+        return true;
+      };
+      const recordPublished = async () => {
+        // 目标路径一旦对外可见，先用已有暂存身份和清单登记到回滚表，
+        // 避免随后首次 lstat(to) 遇 EACCES 等异常时跳过该项回滚或漏报残留。
+        if (!publishedEntry) {
+          publishedEntry = { name, path: to, identity: fromStat, manifest };
+          published.push(publishedEntry);
+        }
+        let identity;
+        let identityBig;
+        try {
+          [identity, identityBig] = await Promise.all([
+            fsp.lstat(to),
+            fsp.lstat(to, { bigint: true })
+          ]);
+        } catch (statError) {
+          if (statError?.code === 'ENOENT') {
+            throw new Error(`发布期间目标项已消失，已中止迁移：${name}`);
+          }
+          throw statError;
+        }
+        const typeMatches = fromStat.isDirectory() ? identity.isDirectory() : identity.isFile();
+        if (identity.isSymbolicLink() || !typeMatches || !sameIdentity(identity, fromStat)) {
+          throw new Error(`发布期间目标项身份发生变化，已中止迁移：${name}`);
+        }
+        // 顶层普通文件经过独占改名、硬链接或 unlink(from)（nlink 下降）后会刷新 ctimeNs：
+        // 仅在身份、权限、属主、内容哈希及 macOS 扩展属性/资源叉均与发布前完全一致时，才更新 ctimeNs 基准。
+        if (!fromStat.isDirectory() && manifest.length === 1 && !manifest[0].isDir
+          && await canRefreshTopFileCtime(identity, identityBig, manifest[0])) {
+          manifest[0].ctimeNs = identityBig.ctimeNs;
+        }
+      };
+      // 保持暂存目录可写直到移入目标：macOS/POSIX 对只读顶层目录跨父目录 rename 会报 EACCES。
+      await publishEntry(from, to, {
+        name,
+        isDirectory: fromStat.isDirectory(),
+        onPublished: recordPublished
+      });
+      await recordPublished();
     }
 
+    // 逐项发布结束后再复核一次源库与目标根目录，确保发布间隙未发生外部写入；若变化则安全回滚。
+    await assertSourceUnchanged();
+
+    // 清理暂存目录前再次无条件核对目标根目录身份，避免在 assertSourceUnchanged 遍历期间被替换为符号链接。
+    if (!(await verifyTargetRootUnchanged(target, targetStat, targetRealStat))) {
+      throw new Error('复制期间目标目录发生变化，已中止迁移。');
+    }
     await removeOwnedEntry(stagingDir, stagingIdentity);
+
+    if (typeof beforeRestoreModes === 'function') {
+      await beforeRestoreModes({ targetDir: target, sourceDir: source });
+    }
+
+    // 发布成功后，先核对目标根目录与各级祖先目录均未变，再用校验过身份的目录句柄逆序恢复权限（绝不改到外来目录或已移走目录）。
+    if (process.platform !== 'win32') {
+      const dirModeIdentities = new Map(activeDirModes.map(entry => [entry.relative, entry.identity]));
+      for (let i = activeDirModes.length - 1; i >= 0; i -= 1) {
+        if (!(await verifyTargetRootUnchanged(target, targetStat, targetRealStat))) {
+          throw new Error('复制期间目标目录发生变化，已中止迁移。');
+        }
+        const parts = activeDirModes[i].relative.split('/');
+        for (let depth = 1; depth < parts.length; depth += 1) {
+          const ancRel = parts.slice(0, depth).join('/');
+          const expectedAnc = dirModeIdentities.get(ancRel);
+          if (!expectedAnc) continue;
+          const ancPath = path.join(target, ...parts.slice(0, depth));
+          const ancStat = await fsp.lstat(ancPath).catch(() => null);
+          if (!ancStat || ancStat.isSymbolicLink() || !ancStat.isDirectory() || !sameIdentity(ancStat, expectedAnc)) {
+            throw new Error(`发布期间目标目录已被外部替换，已中止权限恢复：${ancRel}`);
+          }
+        }
+        const finalPath = path.join(target, ...parts);
+        await restoreDirectoryModeSafely(finalPath, activeDirModes[i].identity, activeDirModes[i].mode, activeDirModes[i].relative);
+      }
+    }
+
+    // 返回成功前在所有平台（含 Windows 与仅含顶层文件时）无条件核验目标根目录与全部已发布清单项（含子目录内文件）仍在位且身份未变。
+    if (!(await verifyTargetRootUnchanged(target, targetStat, targetRealStat))) {
+      throw new Error('复制期间目标目录发生变化，已中止迁移。');
+    }
+    for (const entry of published) {
+      for (const item of entry.manifest) {
+        const itemPath = path.join(target, ...item.relative.split('/'));
+        const current = await fsp.lstat(itemPath).catch(() => null);
+        const typeMatches = current ? (item.isDir ? current.isDirectory() : current.isFile()) : false;
+        if (!current || current.isSymbolicLink() || !typeMatches || !sameIdentity(current, item.identity)) {
+          throw new Error(`发布期间目标项发生变化，已中止迁移：${item.relative}`);
+        }
+      }
+    }
     return { copied };
   } catch (error) {
     const cleanupErrors = [];
-    for (let i = published.length - 1; i >= 0; i -= 1) {
-      try {
-        await removeOwnedEntry(published[i].path, published[i].identity);
-      } catch (cleanupError) {
-        cleanupErrors.push(`${path.basename(published[i].path)}（${cleanupError.message}）`);
+    const targetRootIntact = await verifyTargetRootUnchanged(target, targetStat, targetRealStat);
+    if (!targetRootIntact) {
+      cleanupErrors.push('目标根目录身份已变化，已停止清理并保留现场');
+    } else {
+      for (let i = published.length - 1; i >= 0; i -= 1) {
+        try {
+          await rollbackPublishedEntry(target, published[i], {
+            expectedRootLstat: targetStat,
+            expectedRootRealStat: targetRealStat,
+            unlinkFn: rollbackUnlinkFn,
+            rmdirFn: rollbackRmdirFn
+          });
+        } catch (cleanupError) {
+          cleanupErrors.push(`${published[i].name}（${cleanupError.message}）`);
+        }
       }
-    }
-    try {
-      await removeOwnedEntry(stagingDir, stagingIdentity);
-    } catch (cleanupError) {
-      cleanupErrors.push(`${stagingName}（${cleanupError.message}）`);
+      if (await verifyTargetRootUnchanged(target, targetStat, targetRealStat)) {
+        try {
+          await removeOwnedEntry(stagingDir, stagingIdentity);
+        } catch (cleanupError) {
+          cleanupErrors.push(`${stagingName}（${cleanupError.message}）`);
+        }
+      } else {
+        cleanupErrors.push(`${stagingName}（目标根目录身份已变化，已保留）`);
+      }
     }
     if (cleanupErrors.length > 0) {
       error.message += `；另有临时迁移残留未能自动清理：${cleanupErrors.join('、')}`;
@@ -468,6 +1270,8 @@ async function migrateVaultContents({ sourceDir, targetDir, logger = console, ru
 module.exports = {
   inspectVaultChange,
   migrateVaultContents,
+  publishEntryExclusively,
+  rollbackPublishedEntry,
   isDirectoryEmpty,
   SYSTEM_CLUTTER,
   EXCLUDED_ROOT_FILES

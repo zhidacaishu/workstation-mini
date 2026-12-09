@@ -265,4 +265,4 @@ async function recoverInterruptedSaves(root, logger = console, { cardsOnly = fal
   }
 }
 
-module.exports = { publishNote, deleteNote, recoverInterruptedSaves };
+module.exports = { publishNote, deleteNote, recoverInterruptedSaves, moveExclusive };

@@ -6,6 +6,7 @@ const { listNotes } = require('./vault/note');
 const { listRecords, listDeckRecords } = require('./vault/history');
 const { readEvents, isValidEvent, isRegularFile } = require('./review');
 const { loadAllCards } = require('./cards');
+const { isGitUnavailableError, resolveGitCommand } = require('./gitBinary');
 
 const run = promisify(execFile);
 const BROKEN_LINK_LIMIT = 200;
@@ -16,7 +17,8 @@ async function exists(target) {
 
 async function gitReport(vaultDir, timeoutMs = 1500) {
   const base = { isRepository: false, branch: '', upstream: '', dirty: false, changedPaths: [], ahead: 0, behind: 0, recoveryRequired: null };
-  const git = async args => (await run('git', ['-C', vaultDir, ...args], { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })).stdout;
+  const gitCmd = resolveGitCommand();
+  const git = async args => (await run(gitCmd, ['-C', vaultDir, ...args], { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })).stdout;
   try {
     // 和同步、上手指南同一个判断：资料库自己得是工作树的根。放在别的仓库子目录里时，
     // Git 会认父仓库，报出来的分支和未提交文件都是别人的。
@@ -55,7 +57,7 @@ async function gitReport(vaultDir, timeoutMs = 1500) {
   } catch (error) {
     // 「这里不是 Git 仓库」和「没装 Git」都是明确的答案，不算探测失败：
     // 没开同步的人看到「状态未知」只会以为哪里坏了。
-    if (error.code === 'ENOENT') base.gitMissing = true;
+    if (isGitUnavailableError(error)) base.gitMissing = true;
     else if (/not a git repository/i.test(String(error.stderr || ''))) base.isRepository = false;
     else base.error = error.code === 'ETIMEDOUT' ? 'git probe timeout' : 'git probe unavailable';
   }

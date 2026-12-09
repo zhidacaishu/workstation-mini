@@ -254,7 +254,7 @@ function renderGitInfo(info) {
     if (untouched) gitRemoteUrlInput.value = nextUrl;
   }
   lastAppliedRemoteUrl = nextUrl;
-  if (gitSaveRemoteButton) gitSaveRemoteButton.textContent = (nextUrl || info.remoteUrlRedacted) ? '更新远端' : '连接远端';
+  if (gitSaveRemoteButton) gitSaveRemoteButton.textContent = (nextUrl || info.remoteUrlRedacted || info.remoteName) ? '更新远端' : '连接远端';
   if (gitRemoveRemoteButton) gitRemoveRemoteButton.hidden = !info.remoteName;
   updateGitRemoteControls();
 }
@@ -658,7 +658,7 @@ async function load() {
 }
 
 async function handleExternalChange() {
-  if (activeOperation) {
+  if (activeOperation || gitBusy) {
     pendingExternalChange = true;
     return;
   }
@@ -901,6 +901,15 @@ gitRemoteUrlInput?.addEventListener('keydown', event => {
   if (!gitSaveRemoteButton?.disabled) gitSaveRemoteButton.click();
 });
 
+function finishGitBusy() {
+  gitBusy = false;
+  updateGitRemoteControls();
+  if (pendingExternalChange && !activeOperation) {
+    pendingExternalChange = false;
+    handleExternalChange();
+  }
+}
+
 gitInitButton?.addEventListener('click', async () => {
   if (activeOperation || gitBusy || hasUnsavedVaultDirChange() || typeof api.initGitRepo !== 'function') return;
   const expectedRevision = revision;
@@ -916,8 +925,7 @@ gitInitButton?.addEventListener('click', async () => {
   } catch (error) {
     setGitFeedback(error.message || String(error), 'error');
   } finally {
-    gitBusy = false;
-    updateGitRemoteControls();
+    finishGitBusy();
   }
 });
 
@@ -934,8 +942,7 @@ gitTestRemoteButton?.addEventListener('click', async () => {
   } catch (error) {
     setGitFeedback(error.message || String(error), 'error');
   } finally {
-    gitBusy = false;
-    updateGitRemoteControls();
+    finishGitBusy();
   }
 });
 
@@ -947,16 +954,44 @@ gitSaveRemoteButton?.addEventListener('click', async () => {
   const expectedVaultDir = savedVaultDir;
   const existingName = gitInfo?.remoteName || '';
   const existingDisplay = gitInfo?.remoteDisplayUrl || gitInfo?.remoteUrl || '';
-  const isUpdating = Boolean(existingName && (existingDisplay || gitInfo?.remoteUrlRedacted));
-  if (isUpdating && existingDisplay !== remoteUrl && typeof window.workstationDialog?.confirm === 'function') {
-    const pushNote = gitInfo?.pushRemote && gitInfo.pushRemote !== existingName
-      ? `\n注意：当前仓库的推送配置仍指向远端 ${gitInfo.pushRemote}，如需调整请同时检查本地 Git 配置。`
-      : '\n同时会清除旧的独立 pushurl，并解除原上游跟踪，下次同步前会重新校验历史一致性。';
-    const confirmed = await window.workstationDialog.confirm(
-      `更新远端 ${existingName} 的地址？`,
-      `原地址：${existingDisplay || '（已隐藏）'}\n新地址：${remoteUrl}${pushNote}`,
-      '更新远端'
-    );
+  const editedRemote = existingName && Array.isArray(gitInfo?.remotes)
+    ? gitInfo.remotes.find(item => item.name === existingName)
+    : null;
+  const editedPushUrls = editedRemote && Array.isArray(editedRemote.pushUrls)
+    ? editedRemote.pushUrls
+    : (Array.isArray(gitInfo?.pushUrls) ? gitInfo.pushUrls : []);
+  const isUpdating = Boolean(existingName);
+  const hasSeparatePushConfig = Boolean(editedRemote
+    ? (editedRemote.hasExplicitPushUrl || editedRemote.hasMultipleFetchUrls || (!existingDisplay && editedPushUrls.length > 0))
+    : (gitInfo?.hasCustomPushUrl || gitInfo?.hasMultipleFetchUrls || (!existingDisplay && editedPushUrls.length > 0)));
+  if (isUpdating && !gitInfo?.remoteUrlRedacted && existingDisplay && existingDisplay === remoteUrl && !hasSeparatePushConfig) {
+    setGitFeedback('远端地址未变化。');
+    return;
+  }
+  if (isUpdating && (existingDisplay !== remoteUrl || hasSeparatePushConfig || gitInfo?.remoteUrlRedacted) && typeof window.workstationDialog?.confirm === 'function') {
+    const editedPushList = editedPushUrls.length ? editedPushUrls.join('、') : '';
+    const isUnifyingOnly = !gitInfo?.remoteUrlRedacted && Boolean(existingDisplay) && existingDisplay === remoteUrl && hasSeparatePushConfig;
+    const title = isUnifyingOnly
+      ? `将远端 ${existingName} 的推送地址统一为当前拉取地址？`
+      : `更新远端 ${existingName} 的地址？`;
+    const notes = [];
+    if (hasSeparatePushConfig && editedPushList) {
+      notes.push(`当前远端 ${existingName} 的推送目标：${editedPushList}\n确认后会清除独立的 pushurl 与多余地址，拉取与推送将统一使用：${remoteUrl}。`);
+    } else if (!isUnifyingOnly) {
+      notes.push('同时会清除旧的独立 pushurl，并解除原上游跟踪，下次同步前会重新校验历史一致性。');
+    }
+    if (gitInfo?.pushRemote && gitInfo.pushRemote !== existingName) {
+      const activePushList = Array.isArray(gitInfo.pushUrls) && gitInfo.pushUrls.length
+        ? `（${gitInfo.pushUrls.join('、')}）`
+        : '';
+      notes.push(`注意：当前仓库的推送配置仍指向远端 ${gitInfo.pushRemote}${activePushList}，如需调整请同时检查本地 Git 配置。`);
+    }
+    const pushNote = notes.length ? `\n${notes.join('\n')}` : '';
+    const existingLabel = existingDisplay || (gitInfo?.remoteUrlRedacted ? '（已隐藏）' : '（未配置拉取地址）');
+    const detail = isUnifyingOnly
+      ? `拉取地址保持不变：${remoteUrl}${pushNote}`
+      : `原地址：${existingLabel}\n新地址：${remoteUrl}${pushNote}`;
+    const confirmed = await window.workstationDialog.confirm(title, detail, isUnifyingOnly ? '确认统一' : '更新远端');
     if (!confirmed) return;
   }
   gitBusy = true;
@@ -981,8 +1016,7 @@ gitSaveRemoteButton?.addEventListener('click', async () => {
   } catch (error) {
     setGitFeedback(error.message || String(error), 'error');
   } finally {
-    gitBusy = false;
-    updateGitRemoteControls();
+    finishGitBusy();
   }
 });
 
@@ -1031,10 +1065,33 @@ gitRemoveRemoteButton?.addEventListener('click', async () => {
       expectedVaultDir
     });
     if (savedVaultDir !== expectedVaultDir) return;
+    if (response?.cancelled) {
+      setGitFeedback(response.reason ? `已取消：${response.reason}` : '已取消移除远端。', 'warn');
+      return;
+    }
     const info = response && typeof response === 'object' && 'info' in response ? response.info : response;
-    if (response?.state) {
-      fill(response.state);
-      setPhase('clean');
+    if (response?.state && response.state.settings) {
+      if (!isDirty()) {
+        fill(response.state);
+        setPhase('clean');
+      } else {
+        // 保留其他未保存字段（如设备名或外观预览），只合并本次关闭的同步状态与 revision。
+        const local = readPlainSettings();
+        const syncWasDirty = local.syncEnabled !== baselineSettings.syncEnabled;
+        revision = Number(response.state.revision || 0);
+        runtimeRunning = Boolean(response.state.runtimeRunning);
+        applyCapabilities(response.state.capabilities);
+        const appliedSync = Boolean(response.state.settings.syncEnabled);
+        baselineSettings = { ...baselineSettings, syncEnabled: appliedSync };
+        if (!syncWasDirty && field('syncEnabled')) {
+          field('syncEnabled').checked = appliedSync;
+        }
+        baseline = JSON.stringify({ settings: baselineSettings });
+        externalData = null;
+        lastServerSignature = serverSignature(response.state);
+        renderSyncStatus(response.state.syncStatus);
+        updateDirtyState();
+      }
     }
     lastAppliedRemoteUrl = '';
     if (gitRemoteUrlInput) gitRemoteUrlInput.value = '';
@@ -1046,8 +1103,7 @@ gitRemoveRemoteButton?.addEventListener('click', async () => {
   } catch (error) {
     setGitFeedback(error.message || String(error), 'error');
   } finally {
-    gitBusy = false;
-    updateGitRemoteControls();
+    finishGitBusy();
   }
 });
 

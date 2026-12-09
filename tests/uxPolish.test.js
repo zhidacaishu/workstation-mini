@@ -94,6 +94,15 @@ test('危险确认默认聚焦取消，关闭后保留用户已切换的输入�
   document.activeElement = body;
   assert.equal(await again, true);
   assert.equal(document.activeElement, original);
+
+  const alertPending = window.workstationDialog.alert('打不开这个附件', '资料库里没有 attachments/missing.pdf。');
+  const alertButtons = appended[2].children[1].children;
+  assert.equal(alertButtons.length, 1);
+  assert.equal(alertButtons[0].textContent, '好');
+  assert.equal(alertButtons[0].autofocus, true);
+  assert.equal(alertButtons[0].classList.contains('is-primary'), true);
+  appended[2].close('0');
+  await alertPending;
 });
 
 test('新建研究项目与恢复已删笔记的取消链接回到合理来源页', async t => {

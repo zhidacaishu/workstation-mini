@@ -199,6 +199,14 @@ test('设置页外观实时预览、保存并关闭、资料库复制迁移与 G
       await settings.locator('#git-save-remote').click();
       const updateDialog = settings.locator('dialog.message-dialog[open]');
       await updateDialog.waitFor({ state: 'visible' });
+      if (process.platform === 'darwin') {
+        const dragRegions = await settings.evaluate(() => ({
+          sidebar: getComputedStyle(document.querySelector('.sidebar')).webkitAppRegion,
+          titlebar: getComputedStyle(document.body, '::before').webkitAppRegion
+        }));
+        assert.deepEqual(dragRegions, { sidebar: 'no-drag', titlebar: 'no-drag' },
+          'macOS 设置页弹窗打开时，宽窗侧栏和顶部拖拽区应禁用拖拽');
+      }
       await updateDialog.getByRole('button', { name: '更新远端' }).click();
       await updateDialog.waitFor({ state: 'detached' });
       await settings.waitForFunction(() => /已更新 Git 远端地址/.test(document.querySelector('#git-remote-feedback').textContent));

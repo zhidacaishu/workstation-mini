@@ -888,7 +888,11 @@ async function canReplaceRuntime() {
   return confirmLeave(mainWindow, 'restart');
 }
 
-async function replaceRuntime(nextSettings, previousSettings, { unloadChecked = false, migrateVault = false } = {}) {
+async function replaceRuntime(nextSettings, previousSettings, {
+  unloadChecked = false,
+  migrateVault = false,
+  clearThemePreview = false
+} = {}) {
   if (!unloadChecked && !await canReplaceRuntime()) {
     return { cancelled: true, reason: '主窗口有未保存的编辑或附件任务。' };
   }
@@ -927,8 +931,12 @@ async function replaceRuntime(nextSettings, previousSettings, { unloadChecked = 
       await migrateVaultContents({ sourceDir: previousSettings.vaultDir, targetDir: nextSettings.vaultDir });
     }
     candidateRuntime = await startConfiguredRuntime(nextSettings, { rebuildIndex: migrateVault && vaultChanged });
-    previewThemeOverride = '';
-    applyThemeSource(nextSettings.theme);
+    if (clearThemePreview) {
+      previewThemeOverride = '';
+      applyThemeSource(nextSettings.theme);
+    } else {
+      applyThemeSource(previewThemeOverride || nextSettings.theme);
+    }
     setRuntime(candidateRuntime);
     candidateRuntime = null;
     await createMainWindow({ hidden: !showMainAfterRestart });
@@ -1240,7 +1248,10 @@ function registerIpc() {
         if (response !== 1) return { cancelled: true };
       }
       const vaultChanged = !(await samePhysicalDir(previous.vaultDir, next.vaultDir));
-      return replaceRuntime(next, previous, { migrateVault: vaultChangeMode === 'copy' && vaultChanged });
+      return replaceRuntime(next, previous, {
+        migrateVault: vaultChangeMode === 'copy' && vaultChanged,
+        clearThemePreview: true
+      });
     });
   });
 
@@ -1302,12 +1313,30 @@ function registerIpc() {
   ipcMain.handle('settings:git-remove-remote', async (event, options) => {
     assertSettingsSender(event);
     const payload = typeof options === 'string' ? { remoteName: options } : (options || {});
+    if (payload.disableSync === true && settings.syncEnabled) {
+      // 安全顺序（故障关闭）：
+      // 1. 先只读预检目标远端存在（避免在离开确认后还做慢盘探测留下编辑窗口）；
+      // 2. 通过 replaceRuntime 做最后离开确认、停旧同步并持久化 syncEnabled: false；
+      // 3. 确认自动同步已落盘关闭后，再移除远端，绝不会出现「远端已删但同步仍开、改向剩余远端推送」。
+      return enqueueRestart(async () => {
+        await assertGitMutationTarget(payload);
+        const vaultDir = settings.vaultDir;
+        const current = await inspectGitRepository(vaultDir);
+        if (!current.gitInstalled) throw new Error('本机未检测到 Git，请先安装 Git。');
+        if (!current.isRepo) throw new Error('当前资料库不是 Git 仓库。');
+        const targetName = String(payload.remoteName || '').trim() || current.remoteName;
+        if (!targetName || !current.remotes.some(item => item.name === targetName)) {
+          throw new Error('没有可移除的 Git 远端。');
+        }
+        const state = await replaceRuntime({ ...settings, syncEnabled: false }, settings);
+        if (state?.cancelled) return { cancelled: true, reason: state.reason };
+        const info = await removeGitRemote(settings.vaultDir, targetName);
+        await runtime?.sync?.probe?.();
+        return { info, state };
+      });
+    }
     const info = await runGitMutation(payload, vaultDir => removeGitRemote(vaultDir, payload.remoteName));
     await runtime?.sync?.probe?.();
-    if (payload.disableSync === true && settings.syncEnabled) {
-      const state = await enqueueRestart(() => replaceRuntime({ ...settings, syncEnabled: false }, settings));
-      return { info, state };
-    }
     return { info };
   });
 

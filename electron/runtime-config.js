@@ -17,7 +17,15 @@ const INDEX_SUFFIXES = ['', ...SQLITE_COMPANIONS, '-corrupt'];
  */
 function indexDatabasePath(indexDir, vaultDir) {
   const normalized = path.resolve(vaultDir);
-  const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  let canonical = normalized;
+  try {
+    // 解析物理规范路径，避免 macOS 上 /var 与 /private/var、APFS 大小写或 NFC/NFD 别名
+    // 为同一个资料库生成多份重复索引；同时保留大小写敏感卷上两个不同目录的区分。
+    canonical = fs.realpathSync.native ? fs.realpathSync.native(normalized) : fs.realpathSync(normalized);
+  } catch {
+    canonical = normalized;
+  }
+  const key = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
   const hash = crypto.createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 16);
   return path.join(indexDir, `${hash}.db`);
 }

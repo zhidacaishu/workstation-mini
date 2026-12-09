@@ -2,6 +2,7 @@ const { execFile } = require('node:child_process');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { resolveGitCommand } = require('../gitBinary');
 
 const exec = promisify(execFile);
 const SAFE_ENV = Object.freeze({
@@ -186,7 +187,8 @@ const CLONE_LOW_SPEED = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTi
 function createGitRecovery({ runner = exec, timeoutMs = 120_000, cloneTimeoutMs = CLONE_TIMEOUT_MS } = {}) {
   async function run(args, options = {}) {
     try {
-      return await runner('git', ['-c', 'protocol.ext.allow=never', ...args], {
+      const gitCmd = runner === exec ? resolveGitCommand() : 'git';
+      return await runner(gitCmd, ['-c', 'protocol.ext.allow=never', ...args], {
         encoding: 'utf8',
         windowsHide: true,
         shell: false,

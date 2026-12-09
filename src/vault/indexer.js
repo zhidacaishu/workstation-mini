@@ -355,7 +355,7 @@ function createIndexer({
       for (let offset = 0; offset < onDisk.length; offset += SCAN_CONCURRENCY) {
         const chunk = onDisk.slice(offset, offset + SCAN_CONCURRENCY);
         const prepared = await Promise.all(chunk.map(relativePath => (
-          prepareIndexOne(relativePath, indexed.get(relativePath), force || forcePaths.has(relativePath.toLowerCase()), dirCache)
+          prepareIndexOne(relativePath, indexed.get(relativePath), force || forcePaths.has(aliasKey(relativePath)), dirCache)
         )));
         const hasWrites = prepared.some(item => item.action);
         if (hasWrites) {
@@ -429,6 +429,13 @@ function createIndexer({
     }
   }
 
+  // macOS 默认 APFS 既不区分大小写，也不区分 Unicode 规范化形式（NFC / NFD）；
+  // 增量扫描收到删除事件时无法再对缺失路径取 realpath，因此别名键必须同时做 NFC 归一化。
+  function aliasKey(value) {
+    const text = String(value || '');
+    return platform === 'darwin' ? text.normalize('NFC').toLowerCase() : text.toLowerCase();
+  }
+
   async function needsCaseReconciliation(candidates) {
     // Windows 和 macOS 的默认磁盘都不区分大小写。少数区分大小写的卷上多做一次对账
     // 只是多扫一遍，结果不变。
@@ -437,13 +444,13 @@ function createIndexer({
     try { root = await fsOps.realpath(vaultDir); } catch { return false; }
 
     // 先检查候选路径在磁盘上的真实拼写；若与传入路径不同，立刻触发对账，无需查库。
-    // 对齐的候选统一用 JS toLowerCase() 做完整 Unicode 大小写归一化（覆盖 K/k、增补平面等），
+    // 对齐的候选统一做完整 Unicode 大小写归一化（macOS 同步做 NFC 归一化），
     // 再仅拉取 path 单列线性核对，避免构造全表 Map 与行对象。
     const lookupKeys = new Map();
     const recordTarget = target => {
-      const lower = target.toLowerCase();
-      if (!lookupKeys.has(lower)) lookupKeys.set(lower, target);
-      else if (lookupKeys.get(lower) !== target) lookupKeys.set(lower, null);
+      const key = aliasKey(target);
+      if (!lookupKeys.has(key)) lookupKeys.set(key, target);
+      else if (lookupKeys.get(key) !== target) lookupKeys.set(key, null);
     };
     for (const candidate of candidates) {
       try {
@@ -453,7 +460,7 @@ function createIndexer({
         recordTarget(actual);
       } catch (error) {
         if (error.code === 'ENOENT') recordTarget(candidate);
-        // 普通删除只清理该路径；其他大小写的索引行才需要按磁盘拼写对账。
+        // 普通删除只清理该路径；其他大小写或 NFC/NFD 变体的索引行才需要按磁盘拼写对账。
         // 权限等读取错误交给原有逐文件检查，不能把失败误当删除。
       }
     }
@@ -461,7 +468,7 @@ function createIndexer({
 
     // 从未成功入库的文件也可能留下失败记录，删除别名时必须一并对账。
     for (const failedPath of failureMap.keys()) {
-      const expected = lookupKeys.get(failedPath.toLowerCase());
+      const expected = lookupKeys.get(aliasKey(failedPath));
       if (expected !== undefined && (expected === null || failedPath !== expected)) return true;
     }
     const knownPaths = typeof db.listNotePaths === 'function'
@@ -469,7 +476,7 @@ function createIndexer({
       : db.listIndexed().map(row => row.path);
     for (let i = 0; i < knownPaths.length; i += 1) {
       const knownPath = knownPaths[i];
-      const expected = lookupKeys.get(knownPath.toLowerCase());
+      const expected = lookupKeys.get(aliasKey(knownPath));
       if (expected !== undefined && (expected === null || knownPath !== expected)) return true;
     }
     return false;
@@ -486,7 +493,7 @@ function createIndexer({
       await dropVanishedFailures(paths, candidates);
       if (await needsCaseReconciliation(candidates)) {
         // 核对目录拼写，但只强制读取本批路径；其他笔记保留 mtime / size 快路径。
-        return await scanOnce({ kind, forcePaths: new Set([...candidates, ...failureMap.keys()].map(value => value.toLowerCase())) });
+        return await scanOnce({ kind, forcePaths: new Set([...candidates, ...failureMap.keys()].map(aliasKey)) });
       }
       beginScan(kind, candidates.length);
       for (const relativePath of candidates) {

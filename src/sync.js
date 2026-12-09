@@ -10,6 +10,7 @@ const { replaceFile } = require('./vault/atomic');
 const { saveConflictCopy } = require('./vault/history');
 
 const { isRegularFile } = require('./review');
+const { resolveGitCommand } = require('./gitBinary');
 
 const run = promisify(execFile);
 
@@ -198,7 +199,7 @@ function createSync({
     const { signal } = cancellation;
     const guards = network ? await sshPromptGuard() : {};
     try {
-      return await run('git', [
+      return await run(resolveGitCommand(), [
         '-C', vaultDir,
         '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=20',
         ...args
@@ -243,7 +244,7 @@ function createSync({
     sshGuard ??= (async () => {
       if (process.env.GIT_SSH_COMMAND || process.env.GIT_SSH) return {};
       try {
-        const { stdout } = await run('git', ['-C', vaultDir, 'config', '--get', 'core.sshCommand'], {
+        const { stdout } = await run(resolveGitCommand(), ['-C', vaultDir, 'config', '--get', 'core.sshCommand'], {
           encoding: 'utf8', windowsHide: true, timeout: timeoutMs
         });
         if (stdout.trim()) return {};

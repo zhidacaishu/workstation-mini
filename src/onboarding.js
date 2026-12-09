@@ -2,6 +2,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { resolveGitCommand } = require('./gitBinary');
 
 const run = promisify(execFile);
 
@@ -49,7 +50,8 @@ async function onboardingProgress({ db, review, recent = [] }) {
  * 同步抢 index.lock。探测失败一律按「没有」处理，页面照常渲染。
  */
 async function gitSetupStatus({ vaultDir, syncEnabled, readOnly, timeoutMs = 1500 }) {
-  const git = async args => (await run('git', ['-C', vaultDir, ...args], {
+  const gitCmd = resolveGitCommand();
+  const git = async args => (await run(gitCmd, ['-C', vaultDir, ...args], {
     encoding: 'utf8',
     timeout: timeoutMs,
     windowsHide: true,

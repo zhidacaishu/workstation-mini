@@ -213,6 +213,35 @@ test('索引库放在应用数据目录，每个资料库一份，资料库里�
   assert.notEqual(createRuntimeConfig(vaultB, { indexDir }).dbPath, configA.dbPath);
   assert.equal(indexDatabasePath(indexDir, path.resolve('vault-a') + path.sep), configA.dbPath, '结尾斜杠不影响');
 
+  const physicalRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'ws-index-physical-'));
+  try {
+    const realVault = path.join(physicalRoot, 'CaféVault');
+    fsSync.mkdirSync(realVault, { recursive: true });
+    const symlinkVault = path.join(physicalRoot, 'vault-link');
+    let symlinkCreated = false;
+    try {
+      fsSync.symlinkSync(realVault, symlinkVault, 'dir');
+      symlinkCreated = true;
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error?.code)) throw error;
+    }
+    if (symlinkCreated) {
+      assert.equal(indexDatabasePath(indexDir, symlinkVault), indexDatabasePath(indexDir, realVault), '指向同一目录的符号链接共享同一份索引');
+    }
+    if (process.platform === 'darwin') {
+      const nfdAlias = path.join(physicalRoot, 'Cafe\u0301Vault');
+      if (fsSync.existsSync(nfdAlias)) {
+        assert.equal(indexDatabasePath(indexDir, nfdAlias), indexDatabasePath(indexDir, realVault), 'macOS NFC/NFD 别名共享同一份索引');
+      }
+      const lowerAlias = path.join(physicalRoot, 'cafévault');
+      if (fsSync.existsSync(lowerAlias)) {
+        assert.equal(indexDatabasePath(indexDir, lowerAlias), indexDatabasePath(indexDir, realVault), 'macOS 大小写不敏感卷上大小写别名共享同一份索引');
+      }
+    }
+  } finally {
+    fsSync.rmSync(physicalRoot, { recursive: true, force: true });
+  }
+
   const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'ws-index-'));
   try {
     const current = indexDatabasePath(dir, '/current');

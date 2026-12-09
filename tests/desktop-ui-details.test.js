@@ -425,6 +425,13 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
       assert.equal(onTitleHover.dateOpacity, '0', '悬停任务标题时不应弹出日期输入框');
       assert.equal(onTitleHover.whenOpacity, '1');
       await taskRow.locator('.plan-task-due').hover();
+      // reduced-motion 下过渡时长为 .01ms（非 0s），Apple Silicon 上需等下一帧过渡落稳再读计算样式。
+      await page.waitForFunction(() => {
+        const form = document.querySelector('[data-plan-task]');
+        if (!form) return false;
+        return getComputedStyle(form.querySelector('input.plan-task-date')).opacity === '1'
+          && getComputedStyle(form.querySelector('.plan-task-when')).opacity === '0';
+      });
       const onDueHover = await taskRow.evaluate(form => ({
         dateOpacity: getComputedStyle(form.querySelector('input.plan-task-date')).opacity,
         whenOpacity: getComputedStyle(form.querySelector('.plan-task-when')).opacity
@@ -492,9 +499,17 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
       assert.equal(app.windows().length, beforeWindows, '确认启用同步应使用页内对话框而非独立直角窗口');
       const radius = await dialog.evaluate(el => parseFloat(getComputedStyle(el).borderRadius));
       assert.ok(radius >= 12, '页内确认框应保持统一圆角：' + radius);
+      if (process.platform === 'darwin') {
+        const regions = await settings.evaluate(() => ({
+          sidebar: getComputedStyle(document.querySelector('.sidebar')).webkitAppRegion,
+          titlebar: getComputedStyle(document.body, '::before').webkitAppRegion
+        }));
+        assert.deepEqual(regions, { sidebar: 'no-drag', titlebar: 'no-drag' },
+          'macOS 宽窗打开页内弹窗时，侧栏与顶部拖拽区必须停用');
+      }
       await dialog.getByRole('button', { name: '取消' }).click();
       await dialog.waitFor({ state: 'detached' });
-      assert.equal(await settings.locator('body').getAttribute('data-settings-state'), 'dirty');
+      await settings.waitForSelector('body[data-settings-state="dirty"]');
       await settings.locator('#discard-changes').click();
       await settings.waitForSelector('body[data-settings-state="clean"]');
     });

@@ -1092,6 +1092,23 @@ test('Windows 删除未入库失败文件的大小写别名会立即清除旧错
   } finally { await ctx.cleanup(); }
 });
 
+test('macOS 增量扫描删除 NFC/NFD Unicode 别名时立即触发对账并清理已删笔记', async () => {
+  const ctx = await setup({ platform: 'darwin' });
+  try {
+    const nfcName = 'Caf\u00e9.md';
+    const nfdName = 'Cafe\u0301.md';
+    await writeNote(ctx.vaultDir, nfcName, { body: '# Cafe\n' });
+    await ctx.indexer.scan();
+    assert.equal(ctx.db.countNotes(), 1);
+
+    await fs.unlink(path.join(ctx.vaultDir, nfcName));
+    const result = await ctx.indexer.scan({ paths: [nfdName] });
+    assert.equal(result.phase, 'ready');
+    assert.equal(result.removed, 1);
+    assert.equal(ctx.db.countNotes(), 0);
+  } finally { await ctx.cleanup(); }
+});
+
 test('链接解析中断后重新打开数据库，启动扫描与强制扫描均可修复反链', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-link-repair-'));
   const notes = path.join(dir, 'notes');

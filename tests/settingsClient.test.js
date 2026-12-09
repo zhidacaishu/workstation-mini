@@ -838,3 +838,131 @@ test('移除远端且另有剩余远端并开启同步时提供「移除并关�
   assert.match(roUi.confirmCalls[1][0], /修改并同步整个资料库/);
   assert.match(roUi.confirmCalls[1][1], /先执行 git add -A/);
 });
+
+test('存在独立 pushurl 时原样点更新远端需明确确认；移除并关闭同步取消不报错且成功时保留其他未保存改动', async () => {
+  const setCalls = [];
+  const ui = await loadSettings(makeData({ syncEnabled: true, readOnly: false, device: 'laptop' }), {
+    getGitInfo: async () => ({
+      gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+      branch: 'main', detachedHead: false, upstream: 'origin/main',
+      remotes: [
+        { name: 'origin', url: 'https://github.com/a/fetch.git', displayUrl: 'https://github.com/a/fetch.git', pushUrls: ['https://github.com/a/push.git'], hasExplicitPushUrl: true },
+        { name: 'team', url: 'https://github.com/a/team.git', displayUrl: 'https://github.com/a/team.git', pushUrls: ['https://github.com/a/team.git'] }
+      ],
+      remoteName: 'origin', remoteUrl: 'https://github.com/a/fetch.git', remoteDisplayUrl: 'https://github.com/a/fetch.git',
+      remoteUrlRedacted: false, fetchRemote: 'origin', fetchUrl: 'https://github.com/a/fetch.git',
+      pushRemote: 'origin', pushUrls: ['https://github.com/a/push.git'], hasCustomPushUrl: true, hasMultipleFetchUrls: false, otherRemotes: ['team']
+    }),
+    setGitRemote: async opts => {
+      setCalls.push(clone(opts));
+      return {
+        gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+        branch: 'main', detachedHead: false, upstream: 'origin/main',
+        remotes: [
+          { name: 'origin', url: opts.remoteUrl, displayUrl: opts.remoteUrl, pushUrls: [opts.remoteUrl] },
+          { name: 'team', url: 'https://github.com/a/team.git', displayUrl: 'https://github.com/a/team.git', pushUrls: ['https://github.com/a/team.git'] }
+        ],
+        remoteName: 'origin', remoteUrl: opts.remoteUrl, remoteDisplayUrl: opts.remoteUrl,
+        remoteUrlRedacted: false, fetchRemote: 'origin', fetchUrl: opts.remoteUrl,
+        pushRemote: 'origin', pushUrls: [opts.remoteUrl], hasCustomPushUrl: false, hasMultipleFetchUrls: false, otherRemotes: ['team']
+      };
+    },
+    removeGitRemote: async opts => {
+      if (ui._cancelRemove) return { cancelled: true, reason: '主窗口有未保存的编辑或附件任务。' };
+      return {
+        info: {
+          gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+          branch: 'main', detachedHead: false, upstream: '',
+          remotes: [{ name: 'team', url: 'https://github.com/a/team.git', displayUrl: 'https://github.com/a/team.git', pushUrls: ['https://github.com/a/team.git'] }],
+          remoteName: 'team', remoteUrl: 'https://github.com/a/team.git', remoteDisplayUrl: 'https://github.com/a/team.git',
+          remoteUrlRedacted: false, fetchRemote: 'team', fetchUrl: 'https://github.com/a/team.git',
+          pushRemote: 'team', pushUrls: ['https://github.com/a/team.git'], hasCustomPushUrl: false, hasMultipleFetchUrls: false, otherRemotes: []
+        },
+        state: makeData({ syncEnabled: false, readOnly: false, device: 'laptop', revision: 2 })
+      };
+    }
+  });
+
+  // 1. 保持拉取地址不变直接点「更新远端」时，因存在独立 pushurl 必须先弹窗确认；取消则不提交。
+  ui.setConfirm(async () => false);
+  await ui.gitSaveRemote.dispatch('click');
+  assert.equal(ui.confirmCalls.length, 1);
+  assert.match(ui.confirmCalls[0][1], /https:\/\/github\.com\/a\/push\.git/);
+  assert.equal(setCalls.length, 0);
+
+  // 2. 确认后统一更新，再次保持不变点击则为无操作，不再调用后端。
+  ui.setConfirm(async () => true);
+  await ui.gitSaveRemote.dispatch('click');
+  assert.equal(setCalls.length, 1);
+  await ui.gitSaveRemote.dispatch('click');
+  assert.equal(setCalls.length, 1);
+  assert.match(ui.gitRemoteFeedback.textContent, /未变化/);
+
+  // 3. 修改其他设置项（device）后执行「移除并关闭自动同步」：取消时优雅提示，不报错也不丢脏状态。
+  ui.fields.get('device').value = 'draft-device';
+  await ui.form.dispatch('input');
+  assert.equal(ui.body.dataset.settingsState, 'dirty');
+  ui.setAsk(async () => 2);
+  ui._cancelRemove = true;
+  await ui.gitRemoveRemote.dispatch('click');
+  assert.match(ui.gitRemoteFeedback.textContent, /已取消/);
+  assert.equal(ui.fields.get('device').value, 'draft-device');
+  assert.equal(ui.fields.get('syncEnabled').checked, true);
+
+  // 4. 成功执行「移除并关闭自动同步」后，合并关闭的 syncEnabled，但保留未保存的 device 改动。
+  ui._cancelRemove = false;
+  await ui.gitRemoveRemote.dispatch('click');
+  assert.equal(ui.fields.get('syncEnabled').checked, false);
+  assert.equal(ui.fields.get('device').value, 'draft-device', '不得清空其他未保存字段');
+  assert.equal(ui.body.dataset.settingsState, 'dirty');
+
+  // 5. 仅配置了 pushurl（无拉取 url）的已有远端：按钮显示「更新远端」，保存前必须弹窗列出旧推送目标。
+  const pushOnlySetCalls = [];
+  const pushOnlyUi = await loadSettings(makeData({ syncEnabled: false }), {
+    getGitInfo: async () => ({
+      gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+      branch: 'main', detachedHead: false, upstream: '',
+      remotes: [
+        { name: 'origin', url: '', displayUrl: '', pushUrls: ['https://github.com/a/push-only.git'], hasExplicitPushUrl: true }
+      ],
+      remoteName: 'origin', remoteUrl: '', remoteDisplayUrl: '',
+      remoteUrlRedacted: false, fetchRemote: 'origin', fetchUrl: '',
+      pushRemote: 'origin', pushUrls: ['https://github.com/a/push-only.git'], hasCustomPushUrl: true, hasMultipleFetchUrls: false, otherRemotes: []
+    }),
+    setGitRemote: async opts => {
+      pushOnlySetCalls.push(clone(opts));
+      return {};
+    }
+  });
+  assert.equal(pushOnlyUi.gitSaveRemote.textContent, '更新远端');
+  pushOnlyUi.gitRemoteUrl.value = 'https://github.com/a/unified.git';
+  await pushOnlyUi.form.dispatch('input');
+  pushOnlyUi.setConfirm(async () => false);
+  await pushOnlyUi.gitSaveRemote.dispatch('click');
+  assert.equal(pushOnlyUi.confirmCalls.length, 1);
+  assert.match(pushOnlyUi.confirmCalls[0][0], /更新远端 origin/);
+  assert.match(pushOnlyUi.confirmCalls[0][1], /未配置拉取地址/);
+  assert.match(pushOnlyUi.confirmCalls[0][1], /https:\/\/github\.com\/a\/push-only\.git/);
+  assert.equal(pushOnlySetCalls.length, 0);
+
+  // 6. 正在编辑带独立 pushurl 的 origin，而分支推送配置指向另一远端 team：确认框必须同时列出 origin 将被清除的 pushurl 和当前有效推送远端 team。
+  const splitPushUi = await loadSettings(makeData({ syncEnabled: false }), {
+    getGitInfo: async () => ({
+      gitInstalled: true, isRepo: true, repoError: '', hasIdentity: true,
+      branch: 'main', detachedHead: false, upstream: 'origin/main',
+      remotes: [
+        { name: 'origin', url: 'https://github.com/a/origin.git', displayUrl: 'https://github.com/a/origin.git', pushUrls: ['https://github.com/a/origin-push.git'], hasExplicitPushUrl: true, hasMultipleFetchUrls: false },
+        { name: 'team', url: 'https://github.com/a/team.git', displayUrl: 'https://github.com/a/team.git', pushUrls: ['https://github.com/a/team.git'], hasExplicitPushUrl: false, hasMultipleFetchUrls: false }
+      ],
+      remoteName: 'origin', remoteUrl: 'https://github.com/a/origin.git', remoteDisplayUrl: 'https://github.com/a/origin.git',
+      remoteUrlRedacted: false, fetchRemote: 'origin', fetchUrl: 'https://github.com/a/origin.git',
+      pushRemote: 'team', pushUrls: ['https://github.com/a/team.git'], hasCustomPushUrl: true, hasMultipleFetchUrls: false, otherRemotes: ['team']
+    }),
+    setGitRemote: async () => ({})
+  });
+  splitPushUi.setConfirm(async () => false);
+  await splitPushUi.gitSaveRemote.dispatch('click');
+  assert.equal(splitPushUi.confirmCalls.length, 1);
+  assert.match(splitPushUi.confirmCalls[0][1], /https:\/\/github\.com\/a\/origin-push\.git/);
+  assert.match(splitPushUi.confirmCalls[0][1], /远端 team（https:\/\/github\.com\/a\/team\.git）/);
+});
