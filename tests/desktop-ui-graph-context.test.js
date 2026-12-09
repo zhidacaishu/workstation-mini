@@ -131,11 +131,33 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
     await page.getByRole('link', { name: '在关系图谱中查看' }).click();
     await graphReady(page);
     assert.equal(await page.getByRole('link', { name: '1 跳' }).getAttribute('aria-current'), 'page');
+    const localBar = await page.evaluate(() => ({
+      mode: document.querySelector('.graph-mode').getBoundingClientRect().height,
+      search: document.querySelector('.graph-search').getBoundingClientRect().height,
+      toggle: document.querySelector('.graph-toggle').getBoundingClientRect().height
+    }));
+    assert.ok(Math.abs(localBar.mode - localBar.search) <= 1 && Math.abs(localBar.mode - localBar.toggle) <= 1,
+      '局部图谱顶栏标题框、搜索框与设置按钮高度一致：' + JSON.stringify(localBar));
     const oneHop = await page.locator('.graph-count').textContent();
     await snap('context-local-' + scheme);
     await page.getByRole('link', { name: '2 跳' }).click(); await graphReady(page);
     assert.notEqual(await page.locator('.graph-count').textContent(), oneHop);
     await page.getByRole('link', { name: '返回全局图谱' }).click(); await graphReady(page);
+    const globalBar = await page.evaluate(() => ({
+      mode: document.querySelector('.graph-mode').getBoundingClientRect().height,
+      search: document.querySelector('.graph-search').getBoundingClientRect().height,
+      toggle: document.querySelector('.graph-toggle').getBoundingClientRect().height
+    }));
+    assert.ok(Math.abs(globalBar.mode - globalBar.search) <= 1 && Math.abs(globalBar.mode - globalBar.toggle) <= 1,
+      '全局图谱顶栏标题框、搜索框与设置按钮高度一致：' + JSON.stringify(globalBar));
+    const legendState = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('.graph-legend li')].map(li => li.textContent.trim());
+      const ringDots = document.querySelectorAll('.graph-legend .is-cards, .graph-legend .is-due').length;
+      return { items, ringDots };
+    });
+    assert.equal(legendState.ringDots, 0, '图例不再包含卡片外圈圆环');
+    assert.ok(!legendState.items.includes('有关联卡片') && !legendState.items.includes('有到期卡片'),
+      '图例不包含有关联卡片或有到期卡片：' + JSON.stringify(legendState));
     const toggle = page.locator('[aria-controls="graph-drawer"]');
     if (await toggle.getAttribute('aria-expanded') !== 'false') await toggle.click();
     await snap('context-global-' + scheme);
@@ -171,18 +193,39 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
       await page.getByRole('searchbox', { name: '搜索节点', exact: true }).fill('');
       await page.locator('.graph-selection button').click();
     }
+    const nodeSizeSlider = page.getByRole('slider', { name: '节点大小' });
+    assert.equal(await nodeSizeSlider.getAttribute('step'), '0.01');
+    await nodeSizeSlider.focus(); await nodeSizeSlider.press('ArrowRight');
+    assert.equal(await nodeSizeSlider.inputValue(), '1.01');
+    assert.equal(await nodeSizeSlider.evaluate(el => el.nextElementSibling.value), '1.01');
+    const labelThresholdSlider = page.getByRole('slider', { name: '标题阈值' });
+    assert.equal(await labelThresholdSlider.getAttribute('data-option'), 'labelThreshold');
     const slider = page.getByRole('slider', { name: '连线距离' });
     await slider.focus(); await slider.press('ArrowRight');
     const distance = await slider.inputValue(); assert.notEqual(distance, '88');
     await snap('context-physics-' + scheme);
     await page.reload(); await graphReady(page);
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    assert.equal(await nodeSizeSlider.inputValue(), '1.01');
     assert.equal(await slider.inputValue(), distance);
     await page.getByRole('button', { name: '重置默认' }).click();
+    assert.equal(await nodeSizeSlider.inputValue(), '1');
     await toggle.click();
     await selectNode(page, '注意力机制');
     if (scheme === 'light') {
       const node = await researchPoint(page);
+      // 确认画布上不再为有到期卡片的节点绘制琥珀色外圈圆环。
+      const hasWarnRing = await page.locator('canvas').evaluate(canvas => {
+        const ctx = canvas.getContext('2d');
+        const hex = getComputedStyle(canvas).getPropertyValue('--warn').trim().slice(1);
+        const [r, g, b] = hex.match(/../g).map(s => parseInt(s, 16));
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        for (let i = 0; i < data.length; i += 4) {
+          if (Math.abs(data[i] - r) <= 4 && Math.abs(data[i + 1] - g) <= 4 && Math.abs(data[i + 2] - b) <= 4) return true;
+        }
+        return false;
+      });
+      assert.equal(hasWarnRing, false, '节点周围不应再绘制到期卡片外圈圆环');
       await page.mouse.move(node.x, node.y);
       assert.match(await page.getByRole('tooltip').innerText(), /注意力机制[\s\S]*到期 1 张/);
       // Zoom anchored at the pointer keeps this node in place, and a drag never opens a note.
@@ -220,6 +263,22 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
     await page.evaluate(() => document.documentElement.classList.add('chrome-inset'));
     await assertRail(page, true);
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    const narrowBar = await page.evaluate(() => {
+      const titleEl = document.querySelector('.graph-focus-title');
+      const original = titleEl.textContent;
+      titleEl.textContent = '超长研究笔记标题用于验证窄窗单行截断且顶栏严格等高';
+      const sizes = {
+        mode: document.querySelector('.graph-mode').getBoundingClientRect().height,
+        search: document.querySelector('.graph-search').getBoundingClientRect().height,
+        toggle: document.querySelector('.graph-toggle').getBoundingClientRect().height
+      };
+      titleEl.textContent = original;
+      return sizes;
+    });
+    assert.ok(Math.abs(narrowBar.mode - 44) <= 1
+      && Math.abs(narrowBar.search - 44) <= 1
+      && Math.abs(narrowBar.toggle - 44) <= 1,
+      '360px 窄窗局部图谱长标题下三块顶栏控件仍保持 44px 等高：' + JSON.stringify(narrowBar));
     await snap('context-narrow-' + scheme);
     await toggle.click();
     const box = await page.locator('#graph-drawer').boundingBox();

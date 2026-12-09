@@ -76,6 +76,9 @@ test('只读图谱 HTML 校验局部范围，API 不缓存、不发送笔记正�
   assert.match(local, /class="page page-canvas"/);
   assert.match(local, /data-focus="inbox\/a\.md"/);
   assert.match(local, /data-depth="3"/);
+  assert.match(local, /data-option="nodeSize"[^>]*step="0\.01"/);
+  assert.match(local, /aria-label="标题阈值"[^>]*data-option="labelThreshold"/);
+  assert.doesNotMatch(local, /有关联卡片|有到期卡片/);
   assert.doesNotMatch(local, /A < B & C|<script(?![^>]*\bsrc=)[^>]*>/i);
   for (const focus of ['../a.md', 'missing.md', ['inbox/a.md', 'missing.md']]) assert.match(await page({ focus }), /data-focus=""/);
   for (const depth of ['0', '4', '1x', ['1', '2']]) assert.match(await page({ focus: 'inbox/a.md', depth }), /data-depth="1"/);

@@ -174,7 +174,6 @@
     }
     if (flags.tags) addLegend('tag', '标签', 'is-tag');
     if (flags.missing) addLegend('missing', '待建双链', 'is-missing');
-    addLegend('inbox', '有关联卡片', 'is-cards'); addLegend('learning', '有到期卡片', 'is-due');
   }
   let loading = false;
   async function load() {
@@ -194,7 +193,7 @@
   }
 
   // World coordinates stay with the simulation. The camera and hit testing use CSS pixels,
-  // not backing-store pixels, so dragging, labels and 1.5px rings agree on Retina screens.
+  // not backing-store pixels, so dragging and labels agree on Retina screens.
   function viewport() {
     const reserve = !drawer.hidden && wide.matches ? drawer.offsetWidth + 38 : 0;
     const top = $('.graph-top').offsetHeight + 36, bottom = 65;
@@ -234,7 +233,7 @@
   function colors() {
     const style = getComputedStyle(root), token = name => style.getPropertyValue('--' + name).trim();
     theme = Object.fromEntries(['grid','edge','label','tag','missing',...sectionKeys].map(k => [k, token('graph-' + k)]));
-    for (const k of ['bg','accent','warn','font-sans']) theme[k] = token(k);
+    for (const k of ['bg','accent','font-sans']) theme[k] = token(k);
     const tile = create('canvas'); tile.width = tile.height = 48;
     const pen = tile.getContext('2d'); pen.fillStyle = theme.grid; pen.beginPath(); pen.arc(24,24,1.4,0,Math.PI*2); pen.fill();
     dots = ctx.createPattern(tile, 'repeat'); requestDraw();
@@ -270,7 +269,6 @@
       circle(x,y,r+6); ctx.fillStyle = ink; ctx.globalAlpha *= 0.18; ctx.fill(); ctx.globalAlpha = n.opacity;
       ctx.strokeStyle = ink; ctx.lineWidth = 1.2; if (emphasized) ctx.stroke();
     }
-    if (n.cardCount) { circle(x,y,r+3); ctx.strokeStyle = n.dueCardCount ? theme.warn : theme.missing; ctx.lineWidth = n.dueCardCount ? 1.5 : 0.8; ctx.stroke(); }
     // 一圈底色把节点和穿过它的连线隔开，节点边缘更干净。
     if (n.type !== 'missing') { circle(x,y,r+1.5); ctx.fillStyle = theme.bg; ctx.fill(); }
     ctx.fillStyle = ink;
@@ -331,7 +329,7 @@
     ctx.font = `12px ${theme['font-sans']}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
     ctx.strokeStyle = theme.bg; ctx.lineWidth = 3.5; ctx.fillStyle = theme.label;
     for (const n of nodes.values()) {
-      const r = visualRadius(n) + (n.cardCount ? 4 : 1);
+      const r = visualRadius(n) + 1;
       if (n.sx + r >= 0 && n.sx - r < width && n.sy + r >= 0 && n.sy - r < height) {
         reserveBox(n.sx - r, n.sx + r, n.sy - r, n.sy + r);
       }
@@ -344,7 +342,7 @@
       if (alpha < 0.05 || n.sx < 0 || n.sx > width || n.sy < 0 || n.sy > height) return;
       const text = n.shortTitle ??= n.title.length > 22 ? [...n.title].slice(0,21).join('') + '…' : n.title;
       const half = (n.labelWidth ??= ctx.measureText(text).width) / 2 + 2;
-      const gap = visualRadius(n) + (n.id === focus || priority ? 9 : n.cardCount ? 7 : 5);
+      const gap = visualRadius(n) + (n.id === focus || priority ? 9 : 5);
       const { sx, sy } = n;
       candX[0] = sx; candY[0] = sy + gap;
       candX[1] = sx; candY[1] = sy - gap - 15;
@@ -366,7 +364,6 @@
     place(active,true); place(nodes.get(focus),true);
     for (const n of matches) place(n,true);
     if (adjacent) for (const id of adjacent) place(nodes.get(id),true);
-    for (const n of ranked) if (n.dueCardCount) place(n,false);
     for (const n of ranked) place(n,false);
   }
   function draw(now) {

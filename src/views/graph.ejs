@@ -45,8 +45,11 @@
         <div class="graph-sections" aria-label="分区筛选"></div>
       </fieldset>
       <fieldset><legend>显示</legend>
-        <% for (const [key, label, min, max, step, val] of [['nodeSize','节点大小',0.65,1.8,0.05,1],['labelThreshold','标签阈值',0,2,0.05,0.7]]) { %>
-        <label class="graph-slider"><span><%= label %></span><input aria-label="<%= label %>" type="range" data-option="<%= key %>" min="<%= min %>" max="<%= max %>" step="<%= step %>" value="<%= val %>"><output><%= val %></output></label>
+        <% for (const [key, label, min, max, step, val, hint] of [
+          ['nodeSize','节点大小',0.65,1.8,0.01,1,'调整节点显示的缩放比例，步进 0.01'],
+          ['labelThreshold','标题阈值',0,2,0.05,0.7,'控制缩放或连线达到多少时显示节点标题文字；越小显示越多，越大需放得更近才显示']
+        ]) { %>
+        <label class="graph-slider" title="<%= hint %>"><span><%= label %></span><input aria-label="<%= label %>" type="range" data-option="<%= key %>" min="<%= min %>" max="<%= max %>" step="<%= step %>" value="<%= val %>"><output><%= val %></output></label>
         <% } %>
         <label class="graph-check"><input type="checkbox" data-filter="arrows">连线箭头</label>
       </fieldset>
