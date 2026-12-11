@@ -28,7 +28,13 @@ const { createRuntimeConfig, clearIndexDatabase, pruneStaleIndexes, removeLegacy
 const { validateSettingsUpdate, validateConflictChoices } = require('./settings-validation');
 const { resolveVaultDir } = require('./vault-resolution');
 const { checkVaultChange, samePhysicalDir } = require('./vault-change');
-const { inspectVaultChange, migrateVaultContents } = require('./vault-migrate');
+const {
+  inspectVaultChange,
+  migrateVaultContents,
+  discardMigratedCopy,
+  discardInterruptedMigration
+} = require('./vault-migrate');
+const { createMigrationJournal } = require('./vault-migrate-journal');
 const {
   inspectGitRepository,
   initGitRepository,
@@ -37,6 +43,7 @@ const {
   removeGitRemote
 } = require('../src/gitRemote');
 const { createQuitCoordinator, windowVetoesUnload, waitForWindowResponse } = require('./quit-coordinator');
+const { createGitMutationRunner } = require('./git-mutation');
 const { createLeaveGuard } = require('./leave-guard');
 const { showAppMessage, focusMessage } = require('./message-window');
 const { createPlatformPolicy, INSET_CHROME_ARGUMENT } = require('./platform-policy');
@@ -109,6 +116,7 @@ function onlyThemeChanged(previous, next) {
 }
 
 let configStore;
+let migrationJournal;
 // 指引进度（导览看到哪一步、上手清单是否隐藏）只存本机，不进资料库。
 let guideStore;
 let settings;
@@ -147,6 +155,8 @@ const isTestRun = Boolean(
   isSmokeTest
   || (testUserDataDir && !app.isPackaged)
 );
+// 自动化测试专用：让这个目录的新运行时启动失败，验证「复制并切换」在复制完成之后失败时的处理。
+const testFailRuntimeDir = isTestRun ? String(process.env.WORKSTATION_TEST_FAIL_RUNTIME_DIR || '').trim() : '';
 // 「有未保存的更改，仍要离开吗」。自动化测试里不弹框（见 leave-guard.js）。
 const confirmLeave = createLeaveGuard({ showMessage: showAppMessage, isTestRun });
 if (testUserDataDir && (!app.isPackaged || isSmokeTest)) {
@@ -285,6 +295,9 @@ function chooseInitialVault() {
 }
 
 async function startConfiguredRuntime(nextSettings = settings, { rebuildIndex = false } = {}) {
+  if (testFailRuntimeDir && nextSettings.vaultDir && path.resolve(nextSettings.vaultDir) === path.resolve(testFailRuntimeDir)) {
+    throw new Error('测试注入：新资料库的运行时启动失败。');
+  }
   const indexDir = path.join(app.getPath('userData'), 'workstation-data', 'index');
   const config = createRuntimeConfig(nextSettings, {
     isProduction: app.isPackaged,
@@ -888,6 +901,66 @@ async function canReplaceRuntime() {
   return confirmLeave(mainWindow, 'restart');
 }
 
+/**
+ * 收拾此前被强行中断的「复制并切换」（日志见 vault-migrate-journal.js）：删掉目标目录里的隐藏暂存目录，清掉对应记录。
+ * 返回要告诉用户的记录：副本已经全部或部分进了目标目录、切换却没完成的，每条只提醒一次。
+ * 目标目录暂时不在（外接盘、网络盘没接上）或暂存目录暂时删不掉时，记录留着下次再试。
+ * 只在重启队列里调用，不会和新的迁移交错。
+ */
+async function settleInterruptedMigrations() {
+  let records;
+  try {
+    records = (await migrationJournal?.list()) || [];
+  } catch (error) {
+    console.error(error);
+    return [];
+  }
+  const notices = [];
+  for (const record of records) {
+    let outcome;
+    try {
+      outcome = await discardInterruptedMigration(record);
+    } catch (error) {
+      // 拒绝清理（路径不是普通目录）或暂时删不掉（文件被占用）：记录留着，下次再试。
+      console.error(error);
+      outcome = { settled: false };
+    }
+    if (outcome.targetMissing) continue;
+    // 设置已经指向这份完整副本：切换其实完成了，只是没来得及清记录。
+    const switched = record.phase === 'published' && await samePhysicalDir(settings.vaultDir, record.targetDir);
+    const notify = record.phase !== 'copying' && !switched && !record.notified;
+    if (outcome.settled) {
+      await migrationJournal.remove(record.stagingName).catch(error => console.error(error));
+    } else if (notify) {
+      await migrationJournal.markNotified(record.stagingName).catch(error => console.error(error));
+    }
+    if (notify) notices.push(record);
+  }
+  return notices;
+}
+
+function showInterruptedMigrationNotices(records) {
+  if (!records?.length || isTestRun) return;
+  const describe = record => (record.phase === 'published'
+    ? `${record.targetDir}\n里面是一份完整的资料库副本。它不会自动更新；需要重新复制时，请先清空这个目录（包括隐藏的 .git 文件夹）。`
+    : `${record.targetDir}\n里面可能只有一部分文件。请不要直接打开或同步这个目录，先清空它（包括隐藏的 .git 文件夹）再重新复制。`);
+  showAppMessage(dialogParent(), {
+    buttons: ['好'],
+    defaultId: 0,
+    cancelId: 0,
+    message: '上次「复制并切换」没有完成',
+    detail: `${records.map(describe).join('\n\n')}\n\n正在使用的资料库没有受影响。`
+  }).catch(error => console.error(error));
+}
+
+function describeMigratedCopyOutcome(outcome, targetDir) {
+  if (outcome.removed) return '；已撤销这次复制，新目录恢复为复制前的样子。';
+  if (outcome.partial) {
+    return `；撤销复制时有部分文件未能删除，仍留在新目录：${targetDir}（${outcome.reason}）。请不要直接打开或同步这个目录，先清空它（包括隐藏的 .git 文件夹）再重新复制。`;
+  }
+  return `；复制到新目录的资料库副本已整份保留：${targetDir}（${outcome.reason}）。需要重新复制时请先清空该目录（包括隐藏的 .git 文件夹）；也可以「仅切换」到该目录直接使用它，但它不包含之后在原资料库里的修改。`;
+}
+
 async function replaceRuntime(nextSettings, previousSettings, {
   unloadChecked = false,
   migrateVault = false,
@@ -914,6 +987,7 @@ async function replaceRuntime(nextSettings, previousSettings, {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   let candidateRuntime;
   let settingsWritten = false;
+  let migration = null;
   setRuntime(null);
 
   try {
@@ -927,8 +1001,14 @@ async function replaceRuntime(nextSettings, previousSettings, {
       }
     }
     destroyMainWindow();
+    // 收拾此前被强行中断的迁移。正常启动时已经做过；启动时走了恢复窗口、没有起运行时的，在这里补上。
+    showInterruptedMigrationNotices(await settleInterruptedMigrations());
     if (migrateVault && vaultChanged) {
-      await migrateVaultContents({ sourceDir: previousSettings.vaultDir, targetDir: nextSettings.vaultDir });
+      migration = await migrateVaultContents({
+        sourceDir: previousSettings.vaultDir,
+        targetDir: nextSettings.vaultDir,
+        journal: migrationJournal
+      });
     }
     candidateRuntime = await startConfiguredRuntime(nextSettings, { rebuildIndex: migrateVault && vaultChanged });
     if (clearThemePreview) {
@@ -943,6 +1023,8 @@ async function replaceRuntime(nextSettings, previousSettings, {
     // 等新运行时与主窗口都成功就绪后再落盘设置，避免失败时污染 settings.previous.json。
     writeSettings(nextSettings);
     settingsWritten = true;
+    // 设置已经指向新目录，这次迁移的记录完成使命。
+    if (migration) await migrationJournal.finish().catch(error => console.error(error));
     applyLoginItemSetting();
     refreshMenus();
     notifySettingsChanged();
@@ -955,11 +1037,13 @@ async function replaceRuntime(nextSettings, previousSettings, {
 
     const rollbackErrors = [];
     previewThemeOverride = previousPreview;
+    let settingsRestored = true;
     if (settingsWritten) {
       try {
         writeSettings(previousSettings);
       } catch (rollbackError) {
         settings = previousSettings;
+        settingsRestored = false;
         rollbackErrors.push(rollbackError);
       }
     } else {
@@ -967,6 +1051,19 @@ async function replaceRuntime(nextSettings, previousSettings, {
       applyThemeSetting();
     }
     settingsRevision = revisionBefore;
+
+    if (migration) {
+      // 复制已经完成，后面的步骤失败了。设置先回到原资料库（上面），再处理新目录里的副本：
+      // 原样就整份撤销，否则说清楚它还在。两个运行时都已停下，不会再有东西写进副本。
+      // 旧设置没能写回时，下次启动打开的仍是这份副本，不能删。
+      // 撤销里出了意外也不能打断下面的回滚（重新起原资料库的运行时），按整份保留处理。
+      const outcome = settingsRestored
+        ? await discardMigratedCopy(migration.receipt, { journal: migrationJournal })
+          .catch(discardError => ({ removed: false, reason: `撤销时出错：${discardError.message}` }))
+        : { removed: false, reason: '原设置未能写回，下次启动仍会打开它' };
+      error.message += describeMigratedCopyOutcome(outcome, nextSettings.vaultDir);
+      await migrationJournal.finish().catch(finishError => console.error(finishError));
+    }
     try {
       applyLoginItemSetting();
     } catch (rollbackError) {
@@ -1277,11 +1374,12 @@ function registerIpc() {
       throw new Error('当前资料库已切换，原 Git 操作确认已失效。');
     }
   };
-  const runGitMutation = async (options, task) => enqueueRestart(async () => {
-    await assertGitMutationTarget(options);
-    const execute = async () => task(settings.vaultDir);
-    if (runtime?.sync?.runSerialized) return runtime.sync.runSerialized(execute);
-    return execute();
+  // 重启队列只用来做前置校验，等后台同步让出 Git 队列时不再占着它：否则退出、切换资料库
+  // 都要等一次可能很慢的推送跑完，runtime.stop() 里 20 秒的取消永远轮不到。详见 git-mutation.js。
+  const runGitMutation = createGitMutationRunner({
+    enqueueRestart,
+    assertTarget: assertGitMutationTarget,
+    snapshot: () => ({ runtime, vaultDir: settings.vaultDir, revision: settingsRevision, quitting })
   });
 
   ipcMain.handle('settings:git-info', async event => {
@@ -1591,6 +1689,7 @@ if (!gotLock) {
     platformPolicy.initializeApp(app);
 
     configStore = createConfigStore({ userDataPath: app.getPath('userData') });
+    migrationJournal = createMigrationJournal({ journalPath: path.join(configStore.directory, 'vault-migration.json') });
     settings = configStore.load();
     applyThemeSetting();
     const loadIssue = configStore.lastLoadIssue?.();
@@ -1653,14 +1752,18 @@ if (!gotLock) {
       return;
     }
 
+    let interruptedMigrations = [];
     try {
       // 排进重启队列：启动途中（建索引、大资料库）用户点了退出，finishQuit 会等运行时
       // 起来再把它停掉，不会留一个没人停的运行时和半截的 Git 子进程。
       await enqueueRestart(async () => {
+        // 此前「复制并切换」被强行中断时留下的暂存目录，在任何新操作之前收拾掉。
+        interruptedMigrations = await settleInterruptedMigrations();
         setRuntime(await startConfiguredRuntime(settings));
         await createMainWindow({ hidden: platformPolicy.isHiddenStartup(process.argv) && !revealOnReady });
       });
       refreshMenus();
+      showInterruptedMigrationNotices(interruptedMigrations);
     } catch (error) {
       // 启动途中退出：运行时由 finishQuit 停，这里不再弹错误、不再开设置窗口。
       if (quitting) return;
@@ -1674,6 +1777,7 @@ if (!gotLock) {
       refreshMenus();
       await showFatalError(error);
       showSettingsWindow();
+      showInterruptedMigrationNotices(interruptedMigrations);
     }
   }).catch(async error => {
     // 启动到这一步还失败（设置文件损坏、托盘图标加载不了……），已经没有

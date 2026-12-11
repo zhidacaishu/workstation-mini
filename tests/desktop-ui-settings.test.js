@@ -11,6 +11,8 @@ test('设置页外观实时预览、保存并关闭、资料库复制迁移与 G
   const vault = path.join(root, 'vault-source');
   const emptyTarget = path.join(root, 'vault-migrated');
   const existingTarget = path.join(root, 'vault-existing');
+  // 新运行时在这个目录上启动失败（测试钩子），用来验证复制完成之后失败时的撤销。
+  const failTarget = path.join(root, 'vault-fail-target');
   const userData = path.join(root, 'user');
   let app;
   let failed = false;
@@ -46,6 +48,7 @@ test('设置页外观实时预览、保存并关闭、资料库复制迁移与 G
     await fs.writeFile(path.join(vault, 'workstation.db'), 'stale-derived-index');
 
     await fs.mkdir(emptyTarget, { recursive: true });
+    await fs.mkdir(failTarget, { recursive: true });
     await fs.mkdir(path.join(existingTarget, 'notes'), { recursive: true });
     await fs.writeFile(path.join(existingTarget, 'notes', 'other.md'), '# 另一个资料库\n');
 
@@ -65,7 +68,7 @@ test('设置页外观实时预览、保存并关闭、资料库复制迁移与 G
     }));
 
     app = await electron.launch(desktopLaunchOptions(userData, {
-      env: { WORKSTATION_TEST_LEAVE_ANSWER: 'leave' }
+      env: { WORKSTATION_TEST_LEAVE_ANSWER: 'leave', WORKSTATION_TEST_FAIL_RUNTIME_DIR: failTarget }
     }));
     const mainPage = await app.firstWindow();
     mainPage.setDefaultTimeout(8000);
@@ -220,6 +223,31 @@ test('设置页外观实时预览、保存并关闭、资料库复制迁移与 G
       await settings.waitForFunction(() => /未配置远端/.test(document.querySelector('#git-repo-title').textContent));
     });
 
+    await check('复制并切换在复制完成后失败：撤销副本、设置不变、回到原资料库', async () => {
+      await app.evaluate(({ dialog }, target) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
+      }, failTarget);
+      await settings.locator('[data-choose-dir="vaultDir"]').click();
+      await settings.waitForFunction(expected => document.querySelector('input[name="vaultDir"]').value === expected, failTarget);
+      const restoredMainPromise = app.waitForEvent('window', win => win.url().startsWith('http'));
+      await settings.locator('#save').click();
+      const copyDialog = settings.locator('dialog.message-dialog[open]');
+      await copyDialog.waitFor({ state: 'visible' });
+      await copyDialog.getByRole('button', { name: '复制并切换' }).click();
+      await copyDialog.waitFor({ state: 'detached' });
+
+      await settings.waitForFunction(() => /已撤销这次复制/.test(document.querySelector('#message').textContent), null, { timeout: 30000 });
+      assert.match(await settings.locator('#message').textContent(), /测试注入/);
+      // 新目录恢复为复制前（空），设置仍指向原资料库，这次迁移的记录已清掉。
+      assert.deepEqual(await fs.readdir(failTarget), []);
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).vaultDir, vault);
+      await assert.rejects(() => fs.stat(path.join(userData, 'workstation-data', 'vault-migration.json')), { code: 'ENOENT' });
+      // 原资料库的运行时和主窗口重新起来。
+      const restoredMain = await restoredMainPromise;
+      await restoredMain.waitForSelector('.workspace-sidebar');
+      await waitForApi(restoredMain, '/api/index-status', status => status.phase === 'ready');
+    });
+
     await check('更换为空目录时提供复制并切换，非空目录提示仅切换', async () => {
       // 非空目录只提供仅切换。
       await app.evaluate(({ dialog }, target) => {
@@ -263,6 +291,9 @@ test('设置页外观实时预览、保存并关闭、资料库复制迁移与 G
       await assert.rejects(() => fs.stat(path.join(emptyTarget, 'workstation.db')), { code: 'ENOENT' });
       assert.equal(await fs.readFile(path.join(vault, 'notes', 'hello.md'), 'utf8'), '# 原始笔记\n\n迁移前的内容。\n');
       assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).vaultDir, emptyTarget);
+      // 切换完成后迁移日志已清掉，新目录里也没有残留的暂存目录。
+      await assert.rejects(() => fs.stat(path.join(userData, 'workstation-data', 'vault-migration.json')), { code: 'ENOENT' });
+      assert.equal((await fs.readdir(emptyTarget)).some(name => name.startsWith('.workstation-migrate-')), false);
       // 迁移后 Git 仓库状态刷新为新目录的仓库。
       await settings.waitForFunction(() => /Git 仓库/.test(document.querySelector('#git-repo-title').textContent));
     });

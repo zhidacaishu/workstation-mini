@@ -1,13 +1,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { promisify } = require('node:util');
 
-const { inspectVaultChange, migrateVaultContents, publishEntryExclusively, rollbackPublishedEntry, isDirectoryEmpty } = require('../electron/vault-migrate');
+const {
+  inspectVaultChange,
+  migrateVaultContents,
+  discardMigratedCopy,
+  discardInterruptedMigration,
+  publishEntryExclusively,
+  rollbackPublishedEntry,
+  isDirectoryEmpty
+} = require('../electron/vault-migrate');
+const { createMigrationJournal, MIGRATION_STAGING_PATTERN } = require('../electron/vault-migrate-journal');
 const { isGitUnavailableError, resolveGitCommand } = require('../src/gitBinary');
 const {
   validateSyncRemote,
@@ -17,6 +27,8 @@ const {
   configureGitRemote,
   removeGitRemote
 } = require('../src/gitRemote');
+
+const runReal = promisify(execFile);
 
 test('资料库迁移：空目标目录可复制并保留原目录，跳过派生数据库与临时文件', async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-vault-migrate-'));
@@ -1491,6 +1503,356 @@ test('资料库迁移：拦截含附加 worktree 的主工作树、复制期间�
     assert.equal(noBaseUnlinkCalls, 0);
     assert.equal(noBaseRmdirCalls, 0);
   } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+function deferredSignal() {
+  let resolve;
+  const promise = new Promise(res => { resolve = res; });
+  return { promise, resolve };
+}
+
+async function createSourceVault(source) {
+  await fsp.mkdir(path.join(source, 'notes'), { recursive: true });
+  await fsp.mkdir(path.join(source, 'cards'), { recursive: true });
+  await fsp.writeFile(path.join(source, 'notes', 'a.md'), '# A\n');
+  await fsp.writeFile(path.join(source, 'cards', 'deck.md'), '## Q\nA\n');
+  execFileSync('git', ['init', '-q', '-b', 'main', source]);
+  execFileSync('git', ['-C', source, 'config', 'user.name', 'Test']);
+  execFileSync('git', ['-C', source, 'config', 'user.email', 'test@example.invalid']);
+  execFileSync('git', ['-C', source, 'add', '-A']);
+  execFileSync('git', ['-C', source, 'commit', '-q', '-m', 'init']);
+}
+
+test('移除远端与新增远端的回滚兼容新旧 Git：名字正常时不带 --，以 - 开头的名字在新版 Git 上改用 --', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-git-remove-compat-'));
+  try {
+    const vault = path.join(root, 'vault');
+    await fsp.mkdir(vault, { recursive: true });
+    await initGitRepository(vault);
+    const calls = [];
+    let spoofPushUrl = false;
+    const runner = async (cmd, args, opts) => {
+      calls.push(args);
+      // 模拟全局 pushInsteadOf 一类的外部配置：写入后核对推送地址不一致，触发回滚。
+      if (spoofPushUrl && args.includes('get-url') && args.includes('--push')) {
+        return { stdout: 'https://mirror.example.com/vault.git\n', stderr: '' };
+      }
+      return runReal(cmd, args, opts);
+    };
+    const removeCalls = () => calls.filter(args => {
+      const at = args.indexOf('remote');
+      return at >= 0 && args[at + 1] === 'remove';
+    });
+    const listRemotes = () => execFileSync('git', ['-C', vault, 'remote'], { encoding: 'utf8' }).trim();
+
+    // 新加远端写后核对失败：回滚要能真正删掉刚加的远端（Git 2.38 之前带 -- 会删不掉）。
+    spoofPushUrl = true;
+    await assert.rejects(
+      () => configureGitRemote(vault, 'https://git.example.com/vault.git', { runner }),
+      /已恢复原配置/
+    );
+    spoofPushUrl = false;
+    assert.equal(listRemotes(), '', '新加的远端必须被回滚掉');
+
+    await configureGitRemote(vault, 'https://git.example.com/vault.git', { runner });
+    const removed = await removeGitRemote(vault, 'origin', { runner });
+    assert.equal(removed.remotes.length, 0);
+    assert.equal(removeCalls().length, 2);
+    for (const args of removeCalls()) {
+      assert.equal(args.includes('--'), false, `名字正常时 git remote remove 不能带 --：${args.join(' ')}`);
+    }
+
+    // 以 - 开头的远端名（只可能在命令行里建）在本机 Git 上照样能删。
+    execFileSync('git', ['-C', vault, 'remote', 'add', '--', '-x', 'https://git.example.com/x.git']);
+    await removeGitRemote(vault, '-x', { runner });
+    assert.equal(listRemotes(), '');
+
+    // 模拟 Git 2.38 起的行为：不带 -- 时把 -y 当成选项报用法错误（退出码 129），用 -- 隔开才删。
+    execFileSync('git', ['-C', vault, 'remote', 'add', '--', '-y', 'https://git.example.com/y.git']);
+    const modernCalls = [];
+    const modernGit = async (cmd, args, opts) => {
+      const at = args.indexOf('remote');
+      if (at >= 0 && args[at + 1] === 'remove') {
+        modernCalls.push(args.slice(at));
+        const rest = args.slice(at + 2);
+        if (rest[0] === '--') return runReal(cmd, [...args.slice(0, at + 2), ...rest.slice(1)], opts);
+        if (rest[0].startsWith('-')) throw Object.assign(new Error(`error: unknown switch '${rest[0].slice(1)}'`), { code: 129 });
+      }
+      return runReal(cmd, args, opts);
+    };
+    await removeGitRemote(vault, '-y', { runner: modernGit });
+    assert.deepEqual(modernCalls, [['remote', 'remove', '-y'], ['remote', 'remove', '--', '-y']]);
+    assert.equal(listRemotes(), '');
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('迁移日志按次记录：只接受合法记录，不覆盖旧记录，阶段推进、提醒标记、损坏与清除都按预期处理', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-migrate-journal-unit-'));
+  try {
+    const journalPath = path.join(root, 'app', 'vault-migration.json');
+    const journal = createMigrationJournal({ journalPath, now: () => '2026-12-10T00:00:00.000Z' });
+    const sourceDir = path.join(root, 'src');
+    const targetDir = path.join(root, 'dst');
+    const stagingNameFor = () => `.workstation-migrate-${crypto.randomUUID()}`;
+    const names = async () => (await journal.list()).map(record => record.stagingName);
+    assert.deepEqual(await journal.list(), []);
+    await assert.rejects(() => journal.setPhase('publishing'), /尚未开始/);
+    await assert.rejects(() => journal.begin({ sourceDir, targetDir, stagingName: '.workstation-migrate-../x' }), /不合法/);
+    await assert.rejects(() => journal.begin({ sourceDir: 'relative', targetDir, stagingName: stagingNameFor() }), /不合法/);
+    assert.equal(fs.existsSync(journalPath), false);
+
+    // 上一次迁移的记录还在（残留暂时收拾不掉）时，新的迁移另起一条，不覆盖。
+    const older = stagingNameFor();
+    await createMigrationJournal({ journalPath }).begin({ sourceDir, targetDir: path.join(root, 'old'), stagingName: older });
+    const stagingName = stagingNameFor();
+    await journal.begin({ sourceDir, targetDir, stagingName });
+    assert.deepEqual(await names(), [older, stagingName]);
+    assert.deepEqual((await journal.list())[1], {
+      phase: 'copying',
+      sourceDir,
+      targetDir,
+      stagingName,
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      notified: false
+    });
+    await journal.setPhase('publishing');
+    await assert.rejects(() => journal.setPhase('bogus'), /不合法/);
+    assert.equal((await journal.list())[1].phase, 'publishing', '非法阶段不能写进日志');
+    assert.equal((await journal.list())[0].phase, 'copying', '只改当前这次迁移的记录');
+
+    await journal.markNotified(older);
+    assert.equal((await journal.list())[0].notified, true);
+    await journal.finish();
+    assert.deepEqual(await names(), [older], 'finish 只清掉当前这次迁移的记录');
+    await journal.remove(older);
+    assert.equal(fs.existsSync(journalPath), false, '没有记录时删掉日志文件');
+
+    // 损坏或不合法的日志按没有处理。
+    await fsp.mkdir(path.dirname(journalPath), { recursive: true });
+    await fsp.writeFile(journalPath, '{broken');
+    assert.deepEqual(await journal.list(), []);
+    await fsp.writeFile(journalPath, JSON.stringify({ version: 1, records: [{ phase: 'copying', sourceDir, targetDir, stagingName: '../x' }] }));
+    assert.deepEqual(await journal.list(), []);
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('迁移日志：复制期间记下暂存目录，成功后停在 published，失败且清理干净后删除这次的记录', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-migrate-journal-'));
+  try {
+    const source = path.join(root, 'src');
+    const target = path.join(root, 'dst');
+    await createSourceVault(source);
+    await fsp.mkdir(target);
+    const journal = createMigrationJournal({ journalPath: path.join(root, 'app', 'vault-migration.json') });
+    const phases = [];
+    const tracked = {
+      begin: record => { phases.push('copying'); return journal.begin(record); },
+      setPhase: phase => { phases.push(phase); return journal.setPhase(phase); },
+      finish: () => { phases.push('finish'); return journal.finish(); }
+    };
+
+    let duringCopy = null;
+    const outcome = await migrateVaultContents({
+      sourceDir: source,
+      targetDir: target,
+      journal: tracked,
+      beforePublish: async ({ stagingDir }) => {
+        const [record] = await journal.list();
+        duringCopy = { record, stagingName: path.basename(stagingDir), stagingExists: fs.existsSync(stagingDir) };
+      }
+    });
+    assert.equal(duringCopy.record.phase, 'copying');
+    assert.equal(duringCopy.record.stagingName, duringCopy.stagingName);
+    assert.match(duringCopy.record.stagingName, MIGRATION_STAGING_PATTERN);
+    assert.equal(duringCopy.record.targetDir, path.resolve(target));
+    assert.equal(duringCopy.stagingExists, true);
+    assert.deepEqual(phases, ['copying', 'publishing', 'published']);
+    assert.equal((await journal.list())[0].phase, 'published', '切换完成前记录停在 published，由调用方写入设置后清掉');
+    assert.ok(outcome.receipt);
+    assert.equal(fs.existsSync(path.join(target, duringCopy.stagingName)), false);
+
+    // 复制期间原资料库被改动：迁移中止、目标恢复为空，清理干净后这次的记录一并删除，上一条不受影响。
+    const target2 = path.join(root, 'dst2');
+    await fsp.mkdir(target2);
+    phases.length = 0;
+    await assert.rejects(() => migrateVaultContents({
+      sourceDir: source,
+      targetDir: target2,
+      journal: tracked,
+      beforePublish: async ({ sourceDir }) => {
+        await fsp.writeFile(path.join(sourceDir, 'notes', 'late.md'), '# late\n');
+      }
+    }), /原资料库文件已变动/);
+    assert.deepEqual(phases, ['copying', 'finish']);
+    assert.deepEqual((await journal.list()).map(record => record.targetDir), [path.resolve(target)]);
+    assert.deepEqual(await fsp.readdir(target2), []);
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('进程在复制或发布途中被杀：凭迁移日志删掉暂存目录，已移进目标目录的内容不动，目标盘没接上时留到下次', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-migrate-killed-'));
+  try {
+    const source = path.join(root, 'src');
+    await createSourceVault(source);
+    const journal = createMigrationJournal({ journalPath: path.join(root, 'app', 'vault-migration.json') });
+    const recordFor = async target => (await journal.list()).find(record => record.targetDir === path.resolve(target));
+
+    // 1. 复制完、发布前被杀：钩子永不返回，进程就停在这里，迁移自己的清理不会运行。
+    const target = path.join(root, 'dst-copying');
+    await fsp.mkdir(target);
+    const reachedPublish = deferredSignal();
+    migrateVaultContents({
+      sourceDir: source,
+      targetDir: target,
+      journal,
+      beforePublish: () => { reachedPublish.resolve(); return new Promise(() => {}); }
+    });
+    await reachedPublish.promise;
+    const copying = await recordFor(target);
+    assert.equal(copying.phase, 'copying');
+    assert.equal(fs.existsSync(path.join(target, copying.stagingName)), true);
+    assert.equal(await isDirectoryEmpty(target), false, '残留的暂存目录让目标目录不再算空');
+    assert.deepEqual(await discardInterruptedMigration(copying), { settled: true, removed: true });
+    assert.deepEqual(await fsp.readdir(target), []);
+
+    // 2. 发布到一半被杀：只删暂存目录，已移进目标目录的项不自动删除（交给用户处理）。
+    const target2 = path.join(root, 'dst-publishing');
+    await fsp.mkdir(target2);
+    const reachedSecond = deferredSignal();
+    let entries = 0;
+    migrateVaultContents({
+      sourceDir: source,
+      targetDir: target2,
+      journal,
+      beforePublishEntry: () => {
+        entries += 1;
+        if (entries < 2) return undefined;
+        reachedSecond.resolve();
+        return new Promise(() => {});
+      }
+    });
+    await reachedSecond.promise;
+    const publishing = await recordFor(target2);
+    assert.equal(publishing.phase, 'publishing');
+    const publishedBefore = (await fsp.readdir(target2)).filter(name => name !== publishing.stagingName).sort();
+    assert.equal(publishedBefore.length, 1);
+    assert.deepEqual(await discardInterruptedMigration(publishing), { settled: true, removed: true });
+    assert.deepEqual((await fsp.readdir(target2)).sort(), publishedBefore);
+
+    // 3. 暂存目录已经不在：没有要收拾的。
+    assert.deepEqual(await discardInterruptedMigration(publishing), { settled: true, removed: false });
+
+    // 4. 目标在外接盘上、下次启动时没接上：记录留着；接回来以后照常收拾。
+    const volume = path.join(root, 'usb');
+    const usbTarget = path.join(volume, 'vault-copy');
+    const usbStaging = `.workstation-migrate-${crypto.randomUUID()}`;
+    await fsp.mkdir(path.join(usbTarget, usbStaging, '.git'), { recursive: true });
+    await fsp.rename(volume, `${volume}.unplugged`);
+    const unplugged = { targetDir: usbTarget, stagingName: usbStaging };
+    assert.deepEqual(await discardInterruptedMigration(unplugged), { settled: false, targetMissing: true });
+    await fsp.rename(`${volume}.unplugged`, volume);
+    assert.deepEqual(await discardInterruptedMigration(unplugged), { settled: true, removed: true });
+    assert.deepEqual(await fsp.readdir(usbTarget), []);
+
+    // 5. 记录不合法，或暂存路径不是普通目录：拒绝清理，不跟随符号链接。
+    await assert.rejects(() => discardInterruptedMigration({ targetDir: target2, stagingName: '../escape' }), /不合法/);
+    if (process.platform !== 'win32') {
+      const linkParent = path.join(root, 'dst-link');
+      const outside = path.join(root, 'outside');
+      await fsp.mkdir(linkParent);
+      await fsp.mkdir(outside);
+      await fsp.writeFile(path.join(outside, 'keep.txt'), 'keep');
+      const name = `.workstation-migrate-${crypto.randomUUID()}`;
+      await fsp.symlink(outside, path.join(linkParent, name));
+      await assert.rejects(() => discardInterruptedMigration({ targetDir: linkParent, stagingName: name }), /不是普通目录/);
+      assert.equal(await fsp.readFile(path.join(outside, 'keep.txt'), 'utf8'), 'keep');
+    }
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('复制完成后切换失败：副本原样时先记下撤销、先删 .git 再整份撤销，被改动过就整份保留', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-migrate-discard-'));
+  const realUnlink = fsp.unlink;
+  try {
+    const source = path.join(root, 'src');
+    await createSourceVault(source);
+    const journal = createMigrationJournal({ journalPath: path.join(root, 'app', 'vault-migration.json') });
+
+    // 原样：先把记录改成 discarding，再从 .git 删起，目标目录回到复制前（空），原资料库不受影响。
+    const clean = path.join(root, 'dst-clean');
+    await fsp.mkdir(clean);
+    const first = await migrateVaultContents({ sourceDir: source, targetDir: clean, journal });
+    const deleted = [];
+    let phaseAtFirstDelete = '';
+    fsp.unlink = async file => {
+      if (file.startsWith(clean + path.sep)) {
+        if (!phaseAtFirstDelete) phaseAtFirstDelete = (await journal.list())[0].phase;
+        deleted.push(path.relative(clean, file).split(path.sep).join('/'));
+      }
+      return realUnlink(file);
+    };
+    assert.deepEqual(await discardMigratedCopy(first.receipt, { journal }), { removed: true });
+    fsp.unlink = realUnlink;
+    assert.equal(phaseAtFirstDelete, 'discarding');
+    const lastGit = deleted.findLastIndex(file => file.startsWith('.git/'));
+    const firstOther = deleted.findIndex(file => !file.startsWith('.git/'));
+    assert.ok(lastGit >= 0 && firstOther > lastGit, `.git 要最先删：${deleted.join(', ')}`);
+    assert.deepEqual(await fsp.readdir(clean), []);
+    assert.equal(await fsp.readFile(path.join(source, 'notes', 'a.md'), 'utf8'), '# A\n');
+    await journal.finish();
+
+    // 撤销到一半被杀：留下的是没有 .git 的零散文件，记录停在 discarding（下次启动提醒「不完整」）。
+    const halfway = path.join(root, 'dst-halfway');
+    await fsp.mkdir(halfway);
+    const second = await migrateVaultContents({ sourceDir: source, targetDir: halfway, journal });
+    const reachedNotes = deferredSignal();
+    fsp.unlink = async file => {
+      if (file.startsWith(halfway + path.sep) && !file.includes(`${path.sep}.git${path.sep}`)) {
+        reachedNotes.resolve();
+        return new Promise(() => {});
+      }
+      return realUnlink(file);
+    };
+    discardMigratedCopy(second.receipt, { journal });
+    await reachedNotes.promise;
+    fsp.unlink = realUnlink;
+    assert.equal(fs.existsSync(path.join(halfway, '.git')), false, '删到一半时 .git 已经不在');
+    assert.equal(fs.existsSync(path.join(halfway, 'cards', 'deck.md')) || fs.existsSync(path.join(halfway, 'notes', 'a.md')), true);
+    assert.equal((await journal.list()).find(record => record.targetDir === path.resolve(halfway)).phase, 'discarding');
+
+    // 新运行时在副本里建了目录、改写或新增了文件：一个都不删，记录阶段也不动，整份保留并说明原因。
+    const touches = [
+      dir => fsp.mkdir(path.join(dir, '.workstation-local')),
+      dir => fsp.appendFile(path.join(dir, 'notes', 'a.md'), 'edited\n'),
+      dir => fsp.writeFile(path.join(dir, 'notes', 'new.md'), '# new\n')
+    ];
+    for (const touch of touches) {
+      const dir = await fsp.mkdtemp(path.join(root, 'dst-touched-'));
+      const outcome = await migrateVaultContents({ sourceDir: source, targetDir: dir, journal });
+      await touch(dir);
+      const result = await discardMigratedCopy(outcome.receipt, { journal });
+      assert.equal(result.removed, false);
+      assert.match(result.reason, /整份保留/);
+      assert.equal((await journal.list()).find(record => record.targetDir === path.resolve(dir)).phase, 'published');
+      assert.equal(fs.existsSync(path.join(dir, 'cards', 'deck.md')), true);
+      assert.match(execFileSync('git', ['-C', dir, 'log', '--oneline', '-1'], { encoding: 'utf8' }), /init/);
+      await journal.finish();
+    }
+
+    assert.deepEqual(await discardMigratedCopy(null), { removed: false, reason: '缺少这次复制的记录' });
+  } finally {
+    fsp.unlink = realUnlink;
     await fsp.rm(root, { recursive: true, force: true });
   }
 });

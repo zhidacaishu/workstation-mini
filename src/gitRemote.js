@@ -512,7 +512,7 @@ async function configureGitRemote(vaultDir, remoteUrl, { remoteName = '', runner
   const rollbackRemoteConfig = async () => {
     try {
       if (!exists) {
-        await execGit(vaultDir, ['remote', 'remove', '--', targetName], { timeoutMs: 5_000, runner });
+        await removeRemoteCompat(vaultDir, targetName, { timeoutMs: 5_000, runner });
         return { ok: true };
       }
       if (previousUrls.length > 0) {
@@ -693,6 +693,20 @@ async function configureGitRemote(vaultDir, remoteUrl, { remoteName = '', runner
   return inspectGitRepository(vaultDir, { runner });
 }
 
+/**
+ * `git remote remove` 在 Git 2.38 之前不经过选项解析：带 `--` 反而报用法错误（退出码 129），
+ * 所以先不带 `--`。2.38 起它改用通用选项解析，以 - 开头的名字（只可能是在命令行里建的）
+ * 会被当成选项、同样报 129，这时再用 `--` 隔开重试。名字正常时只走第一种。
+ */
+async function removeRemoteCompat(vaultDir, name, { timeoutMs, runner }) {
+  try {
+    await execGit(vaultDir, ['remote', 'remove', name], { timeoutMs, runner });
+  } catch (error) {
+    if (!String(name).startsWith('-') || Number(error?.code) !== 129) throw error;
+    await execGit(vaultDir, ['remote', 'remove', '--', name], { timeoutMs, runner });
+  }
+}
+
 async function removeGitRemote(vaultDir, remoteName = '', { runner = run } = {}) {
   const current = await inspectGitRepository(vaultDir, { runner });
   if (!current.gitInstalled) throw new Error('本机未检测到 Git，请先安装 Git。');
@@ -702,7 +716,7 @@ async function removeGitRemote(vaultDir, remoteName = '', { runner = run } = {})
   if (!targetName || !current.remotes.some(item => item.name === targetName)) {
     throw new Error('没有可移除的 Git 远端。');
   }
-  await execGit(vaultDir, ['remote', 'remove', '--', targetName], { timeoutMs: 8_000, runner });
+  await removeRemoteCompat(vaultDir, targetName, { timeoutMs: 8_000, runner });
   // 清理仓库本地指向已删远端的 pushRemote / pushDefault，避免悬空配置。
   if (current.branch) {
     const pushRemote = await execGit(vaultDir, ['config', '--local', '--get', `branch.${current.branch}.pushRemote`], { timeoutMs: 3_000, runner })

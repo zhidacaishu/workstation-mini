@@ -363,8 +363,33 @@ test('启动时的运行时也排进重启队列：启动途中退出会等它�
   const path = require('node:path');
   const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
   const startup = main.slice(main.indexOf('const choice = await chooseInitialVault();'));
-  assert.match(startup, /await enqueueRestart\(async \(\) => \{\s*setRuntime\(await startConfiguredRuntime\(settings\)\);/);
+  assert.match(startup, /await enqueueRestart\(async \(\) => \{[^}]*setRuntime\(await startConfiguredRuntime\(settings\)\);/);
+  // 此前被强行中断的「复制并切换」留下的暂存目录，在同一个重启队列回调里、启动运行时之前收拾。
+  assert.match(startup, /await enqueueRestart\(async \(\) => \{[^}]*interruptedMigrations = await settleInterruptedMigrations\(\);[^}]*setRuntime\(await startConfiguredRuntime\(settings\)\);/);
   assert.match(startup, /\} catch \(error\) \{\s*\/\/[^\n]*\n\s*if \(quitting\) return;/);
   const finish = main.slice(main.indexOf('async function finishQuit()'), main.indexOf('function endSession()'));
   assert.ok(finish.indexOf('await restartQueue;') < finish.indexOf('await runtime?.stop();'));
+});
+
+test('设置里的 Git 操作经 git-mutation.js 进 Git 队列，等待时不占重启队列，执行前复核是否在退出', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+  assert.match(main, /const runGitMutation = createGitMutationRunner\(\{\s*enqueueRestart,\s*assertTarget: assertGitMutationTarget,\s*snapshot: \(\) => \(\{[^}]*\bquitting\b[^}]*\}\)/);
+  assert.match(main, /snapshot: \(\) => \(\{ runtime, vaultDir: settings\.vaultDir, revision: settingsRevision, quitting \}\)/);
+  assert.doesNotMatch(main, /runSerialized/, 'Git 队列只经 git-mutation.js 进入，main.js 里不再直接排队');
+});
+
+test('替换运行时先收拾中断的迁移；复制完成后失败时先写回旧设置，再记下撤销、撤销副本', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+  const replace = main.slice(main.indexOf('async function replaceRuntime('), main.indexOf('function enqueueRestart('));
+  const settle = replace.indexOf('await settleInterruptedMigrations()');
+  assert.ok(settle > -1 && settle < replace.indexOf('migrateVaultContents('), '每次替换运行时都先收拾中断的迁移');
+  assert.ok(replace.indexOf('await migrationJournal.finish()') > replace.indexOf('writeSettings(nextSettings);'), '写入新设置后才清掉这次迁移的记录');
+  const rollback = replace.slice(replace.indexOf('} catch (error) {'));
+  assert.ok(rollback.indexOf('writeSettings(previousSettings)') > -1);
+  assert.ok(rollback.indexOf('writeSettings(previousSettings)') < rollback.indexOf('discardMigratedCopy('), '旧设置写回之后才动副本');
+  assert.match(rollback, /settingsRestored\s*\?\s*await discardMigratedCopy\(migration\.receipt, \{ journal: migrationJournal \}\)/);
 });

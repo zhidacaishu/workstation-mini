@@ -10,6 +10,7 @@ const { isGitUnavailableError, resolveGitCommand } = require('../src/gitBinary')
 const { renameExclusive, isHelperAvailable } = require('../src/recovery/rename-exclusive');
 const { isVaultTemporary } = require('../src/vault/atomic');
 const { recoverInterruptedSaves, moveExclusive } = require('../src/vault/publish-note');
+const { MIGRATION_STAGING_PATTERN } = require('./vault-migrate-journal');
 
 const run = promisify(execFile);
 
@@ -918,6 +919,7 @@ async function migrateVaultContents({
   publishEntry = publishEntryExclusively,
   rollbackUnlinkFn = fsp.unlink,
   rollbackRmdirFn = fsp.rmdir,
+  journal = null,
   beforePublish,
   beforePublishEntry,
   beforeRestoreModes
@@ -951,8 +953,16 @@ async function migrateVaultContents({
 
   const stagingName = `.workstation-migrate-${crypto.randomUUID()}`;
   const stagingDir = path.join(target, stagingName);
-  await fsp.mkdir(stagingDir, { mode: 0o700 });
+  // 先记日志再建暂存目录：进程在复制途中被杀时，下次启动凭日志删掉它（见 vault-migrate-journal.js）。
+  await journal?.begin({ sourceDir: source, targetDir: target, stagingName });
+  try {
+    await fsp.mkdir(stagingDir, { mode: 0o700 });
+  } catch (error) {
+    await journal?.finish().catch(() => {});
+    throw error;
+  }
   const stagingIdentity = await fsp.lstat(stagingDir);
+  let result;
 
   let copied = 0;
   const dirModes = [];
@@ -1100,18 +1110,25 @@ async function migrateVaultContents({
     // 测试钩子：允许验证发布前源库/目标被并发写入的场景。
     if (typeof beforePublish === 'function') await beforePublish({ stagingDir, targetDir: target, sourceDir: source });
 
+    // 先为全部顶层项采集回滚清单（要给每个文件算哈希，耗时和把资料库再读一遍相当），再集中发布。
+    // 以前是算完一项就发布一项，发布阶段和复制一样长：进程在这期间被杀，目标目录里会留下
+    // 「有 .git 却缺笔记」的半份副本，之后若被当成资料库打开同步，会把「笔记被删光」提交上去。
+    // 现在发布阶段只剩几次改名。
+    const plans = [];
+    for (const name of await fsp.readdir(stagingDir)) {
+      const from = path.join(stagingDir, name);
+      const fromStat = await fsp.lstat(from);
+      plans.push({ name, from, to: path.join(target, name), fromStat, manifest: await collectOwnedManifest(from, name) });
+    }
+
     // 发布前复核源库全部目录与用户文件均无增删改，且目标仍为空（仅含本次暂存目录与系统杂项）。
     await assertSourceUnchanged();
     if (!(await isDirectoryEmpty(target, { ignoreEntryName: stagingName }))) {
       throw new Error('复制期间目标目录出现了其他文件，已中止迁移，原目标内容保持不变。');
     }
 
-    const topEntries = await fsp.readdir(stagingDir);
-    for (const name of topEntries) {
-      const from = path.join(stagingDir, name);
-      const to = path.join(target, name);
-      const fromStat = await fsp.lstat(from);
-      const manifest = await collectOwnedManifest(from, name);
+    await journal?.setPhase('publishing');
+    for (const { name, from, to, fromStat, manifest } of plans) {
       if (typeof beforePublishEntry === 'function') {
         await beforePublishEntry({ name, from, to, targetDir: target, stagingDir, sourceDir: source });
       }
@@ -1231,7 +1248,8 @@ async function migrateVaultContents({
         }
       }
     }
-    return { copied };
+    // receipt 留给调用方：切换在复制之后失败时，用它把这份副本原样撤销（discardMigratedCopy）。
+    result = { copied, receipt: { target, targetStat, targetRealStat, published } };
   } catch (error) {
     const cleanupErrors = [];
     const targetRootIntact = await verifyTargetRootUnchanged(target, targetStat, targetRealStat);
@@ -1262,14 +1280,149 @@ async function migrateVaultContents({
     }
     if (cleanupErrors.length > 0) {
       error.message += `；另有临时迁移残留未能自动清理：${cleanupErrors.join('、')}`;
+    } else {
+      // 已全部清理干净；有残留时保留日志，下次启动再删暂存目录并提醒。
+      await journal?.finish().catch(() => {});
     }
     throw error;
   }
+  // 副本已完整发布。切换是否完成由调用方决定：写入新设置后清掉日志，失败时撤销副本后清掉。
+  await journal?.setPhase('published').catch(error => {
+    logger.warn?.(`[migrate] 无法更新迁移日志：${error.message}`);
+  });
+  return result;
+}
+
+/**
+ * 列出发布后副本里第一处「不是这次复制原样留下的」地方：清单外的新文件或目录、身份或大小与时间戳变了的文件。
+ * 返回相对路径；完全原样时返回空字符串。只看元数据，内容哈希和 macOS 扩展属性由逐项回滚再核对一遍。
+ */
+async function findChangedPublishedItem(target, published) {
+  const expected = new Map();
+  for (const entry of published) {
+    for (const item of entry.manifest) expected.set(item.relative, item);
+  }
+  const topNames = new Set(published.map(entry => entry.name));
+  for (const name of await fsp.readdir(target)) {
+    if (topNames.has(name)) continue;
+    if (await isSystemClutterFile(path.join(target, name), name)) continue;
+    return name;
+  }
+  for (const [relative, item] of expected) {
+    const itemPath = path.join(target, ...relative.split('/'));
+    let stat;
+    try {
+      stat = await fsp.lstat(itemPath);
+    } catch (error) {
+      // 已经不在了：逐项回滚本来就会跳过它，不影响整份撤销。
+      if (error?.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (stat.isSymbolicLink() || !sameIdentity(stat, item.identity)) return relative;
+    if (item.isDir) {
+      if (!stat.isDirectory()) return relative;
+      for (const name of await fsp.readdir(itemPath)) {
+        if (!expected.has(`${relative}/${name}`)) return `${relative}/${name}`;
+      }
+      continue;
+    }
+    const statBig = await fsp.lstat(itemPath, { bigint: true }).catch(() => null);
+    if (!stat.isFile() || !statBig || stat.size !== item.size
+      || statBig.mtimeNs !== item.mtimeNs || statBig.ctimeNs !== item.ctimeNs) {
+      return relative;
+    }
+  }
+  return '';
+}
+
+/**
+ * 「复制并切换」在复制完成之后失败（新运行时起不来、主窗口打不开、设置写不进去）时撤销这份副本。
+ *
+ * 只在副本原封未动时整份删除。新运行时可能已经在副本里建过目录、补过 .gitignore、刷新过 Git 索引；
+ * 这时再逐个删「没改过的文件」，只会留下半个 .git 或缺笔记的工作树，之后若被当成资料库打开同步，
+ * 还可能把「笔记被删光」提交上去。所以先完整核对一遍：有任何改动或外来文件就整份保留，交给用户决定。
+ */
+async function discardMigratedCopy(receipt, { journal = null } = {}) {
+  const { target, targetStat, targetRealStat, published } = receipt || {};
+  if (!target || !Array.isArray(published)) return { removed: false, reason: '缺少这次复制的记录' };
+  try {
+    if (!(await verifyTargetRootUnchanged(target, targetStat, targetRealStat))) {
+      return { removed: false, reason: '新目录本身已经变化' };
+    }
+    const changed = await findChangedPublishedItem(target, published);
+    if (changed) {
+      return { removed: false, reason: `副本在切换过程中已被改动（${changed}），为避免只删掉一半而整份保留` };
+    }
+  } catch (error) {
+    return { removed: false, reason: `无法核对副本：${error.message}` };
+  }
+  // 删之前先记下「正在撤销」：进程在删到一半时被杀，下次启动提醒的是「副本不完整，不要直接使用」，
+  // 而不是「有一份完整副本」。记不下来就不删。
+  try {
+    await journal?.setPhase('discarding');
+  } catch (error) {
+    return { removed: false, reason: `无法记录撤销进度（${error.message}）` };
+  }
+  // .git 最先删：删到一半时留下的是没有 .git 的零散文件，而不是「.git 还在、笔记已删」——
+  // 后者一旦被当成资料库打开同步，会把「笔记被删光」提交上去。其余按发布的逆序删。
+  const order = [
+    ...published.filter(entry => entry.name === '.git'),
+    ...published.filter(entry => entry.name !== '.git').reverse()
+  ];
+  const errors = [];
+  for (const entry of order) {
+    try {
+      await rollbackPublishedEntry(target, entry, {
+        expectedRootLstat: targetStat,
+        expectedRootRealStat: targetRealStat
+      });
+    } catch (error) {
+      errors.push(`${entry.name}（${error.message}）`);
+    }
+  }
+  if (errors.length > 0) return { removed: false, partial: true, reason: errors.join('、') };
+  return { removed: true };
+}
+
+/**
+ * 收拾上次被强行中断的迁移留下的暂存目录（日志见 vault-migrate-journal.js）。
+ * 只删日志里记下的那个随机名字的目录，而且必须是目标目录下的普通目录（不跟随符号链接）。
+ * 返回 settled: true 表示这条记录可以清掉了；目标目录暂时不在（外接盘、网络盘没接上）时
+ * 返回 targetMissing，记录留着下次再试；拒绝清理时抛错，记录同样留着。
+ */
+async function discardInterruptedMigration({ targetDir, stagingName } = {}) {
+  if (typeof stagingName !== 'string' || !MIGRATION_STAGING_PATTERN.test(stagingName)
+    || typeof targetDir !== 'string' || !path.isAbsolute(targetDir)) {
+    throw new Error('迁移日志记录不合法，拒绝自动清理。');
+  }
+  try {
+    const targetStat = await fsp.stat(targetDir);
+    if (!targetStat.isDirectory()) return { settled: false, targetMissing: true };
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return { settled: false, targetMissing: true };
+    throw error;
+  }
+  const stagingDir = path.join(targetDir, stagingName);
+  let stat;
+  try {
+    stat = await fsp.lstat(stagingDir);
+  } catch (error) {
+    // 目标目录在、暂存目录不在（迁移自己清理过）：没有要收拾的了。
+    if (error?.code === 'ENOENT') return { settled: true, removed: false };
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`迁移暂存路径不是普通目录，拒绝自动清理：${stagingDir}`);
+  }
+  await removeOwnedEntry(stagingDir, stat);
+  return { settled: true, removed: true };
 }
 
 module.exports = {
   inspectVaultChange,
   migrateVaultContents,
+  discardMigratedCopy,
+  discardInterruptedMigration,
   publishEntryExclusively,
   rollbackPublishedEntry,
   isDirectoryEmpty,
