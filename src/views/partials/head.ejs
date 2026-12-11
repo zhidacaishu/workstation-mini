@@ -58,6 +58,7 @@
   <% if (typeof queue !== 'undefined') { %><script src="/static/review.js" defer></script><% } %>
   <script src="/static/navigation.js" defer></script>
   <script src="/static/review-counts.js" defer></script>
+  <% if (typeof snapshot !== 'undefined' && snapshot && snapshot.overview && snapshot.overview.hasHistory) { %><script src="/static/review-heatmap.js" defer></script><% } %>
   <% if (!readOnly) { %><script src="/static/editor.js" defer></script><% } %>
   <% if (!readOnly) { %><script src="/static/selection-card.js" defer></script><% } %>
 </head>

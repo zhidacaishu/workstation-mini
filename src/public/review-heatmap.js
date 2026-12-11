@@ -1,0 +1,72 @@
+// 今日页「复习记录」热力图：悬停或键盘聚焦某一天时显示张数和日期（数字在前），
+// 整张表只占一个 Tab 位，方向键逐日移动，Home / End 到这一行的头尾。
+// 每格的完整说明也写在格子里给读屏软件，提示框只是给眼睛看的。
+(() => {
+  const grid = document.querySelector('[data-review-heatmap]');
+  const tip = document.querySelector('[data-review-heatmap-tip]');
+  const panel = document.querySelector('[data-review-activity]');
+  if (!grid || !tip || !panel) return;
+
+  // 窄窗口放不下半年时横向滚动，默认停在最近几周；放得下就不动，免得把左边的星期标签挤出去。
+  const scroller = grid.closest('[data-heatmap-scroll]');
+  if (scroller && grid.offsetWidth > scroller.clientWidth) scroller.scrollLeft = scroller.scrollWidth;
+
+  const dayCell = target => (target instanceof Element ? target.closest('td[data-row]') : null);
+
+  function show(cell) {
+    const count = Number(cell.dataset.count) || 0;
+    const value = document.createElement('strong');
+    value.textContent = count ? `${count} 张` : '没有复习';
+    const day = document.createElement('span');
+    day.textContent = cell.dataset.day || '';
+    tip.replaceChildren(value, day);
+    tip.hidden = false;
+    const box = panel.getBoundingClientRect();
+    const rect = cell.getBoundingClientRect();
+    const left = rect.left + rect.width / 2 - box.left - tip.offsetWidth / 2;
+    tip.style.left = `${Math.max(8, Math.min(left, box.width - tip.offsetWidth - 8))}px`;
+    tip.style.top = `${rect.top - box.top - tip.offsetHeight - 6}px`;
+  }
+
+  function hide() {
+    tip.hidden = true;
+  }
+
+  // 格子之间有几像素空隙：指针经过空隙时不收起提示，离开整张表才收起，免得一闪一闪。
+  grid.addEventListener('pointerover', event => {
+    const cell = dayCell(event.target);
+    if (cell) show(cell);
+  });
+  grid.addEventListener('pointerleave', hide);
+  grid.addEventListener('focusin', event => {
+    const cell = dayCell(event.target);
+    if (cell) show(cell);
+  });
+  grid.addEventListener('focusout', event => {
+    if (!grid.contains(event.relatedTarget)) hide();
+  });
+  scroller?.addEventListener('scroll', hide, { passive: true });
+
+  const STEPS = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+  grid.addEventListener('keydown', event => {
+    const cell = dayCell(event.target);
+    if (!cell || event.altKey || event.ctrlKey || event.metaKey) return;
+    const row = Number(cell.dataset.row);
+    const col = Number(cell.dataset.col);
+    let target;
+    if (STEPS[event.key]) {
+      const [down, right] = STEPS[event.key];
+      target = grid.querySelector(`td[data-row="${row + down}"][data-col="${col + right}"]`);
+    } else if (event.key === 'Home' || event.key === 'End') {
+      const inRow = grid.querySelectorAll(`td[data-row="${row}"]`);
+      target = event.key === 'Home' ? inRow[0] : inRow[inRow.length - 1];
+    } else {
+      return;
+    }
+    event.preventDefault();
+    if (!target || target === cell) return;
+    cell.tabIndex = -1;
+    target.tabIndex = 0;
+    target.focus();
+  });
+})();

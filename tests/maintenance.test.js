@@ -33,21 +33,42 @@ async function setup(t, { readOnly = false } = {}) {
 
 test('今日页「今天需要处理」只列逾期和今天到期的待办，没有时给出接下来几条', async t => {
   const { app, config, indexer } = await setup(t);
+  // 只看「今天需要处理」这一栏；下面「接下来 7 天」是另一栏。
+  const sidePanel = html => {
+    const from = html.indexOf('今天需要处理');
+    return html.slice(from, html.indexOf('</section>', from));
+  };
+  const forecastPanel = html => {
+    const from = html.indexOf('desk-forecast');
+    return from === -1 ? '' : html.slice(from, html.indexOf('</section>', from));
+  };
+  // 7 天以外的待办：「接下来 7 天」不出现，这一栏照旧给出接下来几条。
+  await writeNote(config.notesDir, 'plan.md', { body: '- [ ] 没有日期的事\n- [ ] 下下周 @2026-11-11\n' });
+  await indexer.scan();
+  let page = (await request(app).get('/').expect(200)).text;
+  let panel = sidePanel(page);
+  assert.match(panel, /今天没有到期的待办/);
+  assert.match(panel, /接下来/);
+  assert.match(panel, /下下周/);
+  assert.doesNotMatch(panel, /没有日期的事/, '未排期的待办不冒充今天的事');
+  assert.equal(forecastPanel(page), '');
+
+  // 7 天内有截止的待办：列在「接下来 7 天」对应的那天，这一栏不再重复列「接下来」。
   await writeNote(config.notesDir, 'plan.md', {
     body: '- [ ] 下周的事 @2026-11-04\n- [ ] 没有日期的事\n- [ ] 下下周 @2026-11-11\n'
   });
   await indexer.scan();
-  let page = (await request(app).get('/').expect(200)).text;
-  let panel = page.slice(page.indexOf('今天需要处理'));
+  page = (await request(app).get('/').expect(200)).text;
+  panel = sidePanel(page);
   assert.match(panel, /今天没有到期的待办/);
-  assert.match(panel, /接下来/);
-  assert.match(panel, /下周的事/);
-  assert.doesNotMatch(panel, /没有日期的事/, '未排期的待办不冒充今天的事');
+  assert.doesNotMatch(panel, /接下来|下周的事/);
+  assert.match(forecastPanel(page), /<time datetime="2026-11-04">[\s\S]*截止：下周的事/);
+  assert.doesNotMatch(page, /没有日期的事/);
 
   await writeNote(config.notesDir, 'today.md', { body: '- [ ] 逾期的事 @2026-10-20\n- [ ] 今天的事 @2026-10-28\n' });
   await indexer.scan();
   page = (await request(app).get('/').expect(200)).text;
-  panel = page.slice(page.indexOf('今天需要处理'));
+  panel = sidePanel(page);
   assert.match(panel, /逾期的事/);
   assert.match(panel, /今天的事/);
   assert.doesNotMatch(panel, /下周的事|接下来/);

@@ -5,6 +5,7 @@ const { loadAllCards, listCardFiles } = require('./cards');
 const { createReviewStore, replay, newCardStateFromIso, State } = require('./review');
 const { buildIndexResolver } = require('./vault/wikilink');
 const { cardNotePaths } = require('./noteContext');
+const { buildReviewOverview } = require('./reviewOverview');
 
 // 一次学习会话里最多引入多少张新卡。没有上限的话，新建一批卡片的当天
 // 会被几百张新卡淹没，接下来几天的复习量也跟着爆掉。
@@ -75,18 +76,36 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
   }
 
   // 重放结果只取决于日志和卡片集合：两者都没变就直接复用，翻页不再重放几万条事件。
-  let replayed = { generation: -1, cards: null, states: null };
+  let replayed = { generation: -1, cards: null, states: null, events: [] };
 
   async function replayedStates() {
     const [cards, log] = await Promise.all([allCards(), store.snapshot()]);
     if (replayed.generation !== log.generation || replayed.cards !== cards) {
+      const events = migrateEvents(log.events, cards);
       replayed = {
         generation: log.generation,
         cards,
-        states: replay(migrateEvents(log.events, cards), cards.map(card => card.id), { alreadyActive: true })
+        events,
+        states: replay(events, cards.map(card => card.id), { alreadyActive: true })
       };
     }
     return replayed;
+  }
+
+  // 今日页每次打开都要；日志、卡片和日期都没变时直接复用上一次的结果。
+  let overviewCache = { replayed: null, today: '', value: null };
+
+  /** 今日页的复习记录（近半年每天复习了几张、近 30 天概况）和接下来 7 天每天到期多少张。 */
+  async function overview(today) {
+    const current = await replayedStates();
+    if (overviewCache.replayed !== current || overviewCache.today !== today) {
+      overviewCache = {
+        replayed: current,
+        today,
+        value: buildReviewOverview({ events: current.events, cards: current.cards, states: current.states, today })
+      };
+    }
+    return overviewCache.value;
   }
 
   /** 卡片本体 + 重放算出的状态。没复习过的卡是「新卡」，立刻可学。 */
@@ -231,7 +250,7 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
     });
   }
 
-  return { allCards, withStates, counts, queue, stats, answer, undo: eventId => store.undo(eventId), store };
+  return { allCards, withStates, counts, queue, stats, overview, answer, undo: eventId => store.undo(eventId), store };
 }
 
 module.exports = { createReviewService, DEFAULT_NEW_LIMIT };

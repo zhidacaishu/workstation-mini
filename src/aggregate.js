@@ -39,6 +39,20 @@ function createAggregator({ config, db, now = () => new Date(), review: shared }
     };
   }
 
+  /**
+   * 「接下来 7 天」每天挂上当天截止的待办和研究项目。复习服务缓存着概况，这里不改它，只做浅拷贝。
+   */
+  function withDeadlines(overview, today, tasks) {
+    const last = overview.forecast[overview.forecast.length - 1]?.date || today;
+    const byDate = new Map();
+    for (const entry of datedEntries(today, { tasks })) {
+      if (entry.date <= today || entry.date > last) continue;
+      if (!byDate.has(entry.date)) byDate.set(entry.date, []);
+      byDate.get(entry.date).push(entry);
+    }
+    return { ...overview, forecast: overview.forecast.map(day => ({ ...day, deadlines: byDate.get(day.date) || [] })) };
+  }
+
   async function today() {
     const date = toLocalDate(now());
     const reviewSummary = typeof review.counts === 'function'
@@ -46,6 +60,7 @@ function createAggregator({ config, db, now = () => new Date(), review: shared }
       : await review.queue({}).then(q => ({ due: q.due.length, fresh: q.fresh.length, total: q.cards.length }));
     const everything = db.listTasks({ includeDone: true });
     const allTasks = sortTasks(everything.filter(task => !task.done), date);
+    const overview = typeof review.overview === 'function' ? await review.overview(date) : null;
     return {
       date,
       weekday: new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(now()),
@@ -57,7 +72,8 @@ function createAggregator({ config, db, now = () => new Date(), review: shared }
         dueNow: allTasks.filter(task => task.due && task.due <= date),
         upcoming: allTasks.filter(task => task.due && task.due > date).slice(0, 3)
       },
-      attention: attention()
+      attention: attention(),
+      overview: overview && withDeadlines(overview, date, everything)
     };
   }
 

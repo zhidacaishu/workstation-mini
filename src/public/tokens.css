@@ -27,6 +27,15 @@
   --graph-calendar: #a8b0bb;
   --graph-tag: #8b8074;
   --graph-missing: #8a94a1;
+  /* 今日页复习热力图：强调蓝一个色相，四档按 OKLCH 明度 0.78→0.44 由浅到深，
+     最浅一档对白色卡片 2:1；没复习的日子用中性灰，和最浅一档蓝分得开。
+     深色下由暗到亮（明度 0.42→0.80），最暗一档对卡片底 2.1:1。两套都按单色相、明度单调、
+     相邻档明度差 ≥ 0.06 校验过。 */
+  --heat-0: #e2e5ea;
+  --heat-1: #98b7f5;
+  --heat-2: #6792eb;
+  --heat-3: #3c6dd9;
+  --heat-4: #1f49ac;
   --rail: #eff1f3;
   --rail-line: #dde0e5;
   --surface: #ffffff;
@@ -171,6 +180,11 @@
     --graph-calendar: #5f6873;
     --graph-tag: #a39889;
     --graph-missing: #8a94a3;
+    --heat-0: #23272d;
+    --heat-1: #344c7b;
+    --heat-2: #476aae;
+    --heat-3: #6790e2;
+    --heat-4: #9abeff;
     --rail: #08090b;
     --rail-line: #1c2026;
     --surface: #13161a;
