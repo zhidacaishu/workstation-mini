@@ -1570,6 +1570,8 @@ test('移除远端与新增远端的回滚兼容新旧 Git：名字正常时不�
     assert.equal(listRemotes(), '');
 
     // 模拟 Git 2.38 起的行为：不带 -- 时把 -y 当成选项报用法错误（退出码 129），用 -- 隔开才删。
+    // 带 -- 的那次交给本机真实的 Git 执行：新版直接认 --；旧版不认（同样报 129），再去掉 -- 执行，
+    // 这样不论本机是哪个版本，模拟出来的都是新版 Git 的行为。
     execFileSync('git', ['-C', vault, 'remote', 'add', '--', '-y', 'https://git.example.com/y.git']);
     const modernCalls = [];
     const modernGit = async (cmd, args, opts) => {
@@ -1577,7 +1579,12 @@ test('移除远端与新增远端的回滚兼容新旧 Git：名字正常时不�
       if (at >= 0 && args[at + 1] === 'remove') {
         modernCalls.push(args.slice(at));
         const rest = args.slice(at + 2);
-        if (rest[0] === '--') return runReal(cmd, [...args.slice(0, at + 2), ...rest.slice(1)], opts);
+        if (rest[0] === '--') {
+          return runReal(cmd, args, opts).catch(error => {
+            if (Number(error?.code) !== 129) throw error;
+            return runReal(cmd, [...args.slice(0, at + 2), ...rest.slice(1)], opts);
+          });
+        }
         if (rest[0].startsWith('-')) throw Object.assign(new Error(`error: unknown switch '${rest[0].slice(1)}'`), { code: 129 });
       }
       return runReal(cmd, args, opts);
