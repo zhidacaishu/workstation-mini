@@ -206,14 +206,11 @@
       : Boolean(event.ctrlKey) && !event.metaKey;
   }
 
-  function hasUnsavedWork() {
+  function hasUnsavedWork({ ignoreQuickAdd = false } = {}) {
     if (document.querySelector?.('[data-editor-form], [data-card-editor], #reviewer:not([hidden])')) return true;
     if (window.workstationCalendar?.hasUnsavedChanges?.()) return true;
     if (window.workstationPlan?.hasUnsavedChanges?.() || window.workstationPlan?.hasPendingUpdate?.()) return true;
-    for (const input of document.querySelectorAll?.('[data-quick-add] input[name="text"]') || []) {
-      if (String(input.value || '').trim()) return true;
-    }
-    return false;
+    return !ignoreQuickAdd && Boolean(window.workstationTasks?.hasQuickDraft?.());
   }
 
   window.workstationUI = {

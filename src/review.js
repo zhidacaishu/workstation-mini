@@ -4,7 +4,8 @@ const path = require('node:path');
 const { fsrs, createEmptyCard, generatorParameters, Rating, State } = require('ts-fsrs');
 
 const { appendLinesSync } = require('./vault/atomic');
-const { randomUUID } = require('node:crypto');
+const { fileStamp, mayShareTimestamp } = require('./vault/file-stamp');
+const { randomUUID, createHash } = require('node:crypto');
 const { enqueueFile } = require('./vault/note-queue');
 
 const REVIEWS_DIR = 'reviews';
@@ -143,7 +144,7 @@ async function readEvents(vaultDir) {
 }
 
 /**
- * 复习日志的缓存：按文件记住大小、修改时间和 inode，只重读变了的文件。
+ * 复习日志的缓存：文件签名稳定后只重读变了的文件。
  *
  * 日志按「年月 + 设备」分文件、只追加，几年下来会有几万条。以前今日、复习、卡组页
  * 每打开一次就把全部文件读一遍、整体重放一遍，评一张卡还要再读一遍来去重。
@@ -172,7 +173,7 @@ function createEventCache(vaultDir) {
         const name = names[index];
         let stats;
         try {
-          stats = await fsp.stat(path.join(directory, name));
+          stats = await fsp.stat(path.join(directory, name), { bigint: true });
         } catch (error) {
           if (error.code === 'ENOENT') {
             entries[index] = { name, missing: true };
@@ -180,14 +181,19 @@ function createEventCache(vaultDir) {
           }
           throw error;
         }
-        const key = `${stats.size}:${stats.mtimeMs}:${stats.ino}`;
+        const key = fileStamp(stats);
         const cached = files.get(name);
-        if (cached && cached.key === key) {
+        if (cached?.key === key && !cached.hash) {
           entries[index] = { name, entry: cached, changed: false };
           continue;
         }
+        // 上次读取可能和改写在同一时间刻度时，复核内容；签名稳定后恢复快路径。
+        const recent = mayShareTimestamp(stats, Date.now());
         const raw = await fsp.readFile(path.join(directory, name), 'utf8');
-        entries[index] = { name, entry: { key, events: parseEventLines(name, raw) }, changed: true };
+        const hash = recent || cached?.hash ? createHash('sha256').update(raw).digest('hex') : null;
+        const changed = !hash || hash !== cached?.hash;
+        const events = changed ? parseEventLines(name, raw) : cached.events;
+        entries[index] = { name, entry: { key, events, hash: recent ? hash : null }, changed };
       }
     }
     if (names.length) {
@@ -230,7 +236,14 @@ function createEventCache(vaultDir) {
  * 兜底比较键，任何机器上的排序结果都一样。
  */
 function compareEvents(left, right) {
-  if (left.ts !== right.ts) return left.ts < right.ts ? -1 : 1;
+  const delta = Date.parse(left.ts) - Date.parse(right.ts);
+  if (delta) return delta;
+  // Date.parse 截止到毫秒，外部导入的时间戳还可能含微秒或纳秒。
+  const a = left.ts.match(/:\d\d\.\d{3}(\d+)/)?.[1] || '';
+  const b = right.ts.match(/:\d\d\.\d{3}(\d+)/)?.[1] || '';
+  const digits = Math.max(a.length, b.length);
+  const fractionA = a.padEnd(digits, '0'), fractionB = b.padEnd(digits, '0');
+  if (fractionA !== fractionB) return fractionA < fractionB ? -1 : 1;
   if (left.source !== right.source) return left.source < right.source ? -1 : 1;
   return left.line - right.line;
 }

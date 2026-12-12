@@ -197,6 +197,31 @@ test('内容没变时走快路径，不重建 FTS', async () => {
   }
 });
 
+test('离线等长修改并恢复 mtime 后，启动扫描刷新持久化索引和待办', async t => {
+  const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-idx-reopen-'));
+  const file = path.join(vaultDir, 'sample.md');
+  const database = path.join(vaultDir, 'index.db');
+  const stamp = new Date('2026-12-11T01:00:00Z');
+  // 模拟两次写入恰好落在低精度卷的同一秒内。
+  const sameSecond = BigInt(Math.floor(Date.now() / 1000)) * 1000000000n;
+  const fsOps = { async lstat(name, options) {
+    const stats = await fs.lstat(name, options);
+    if (options?.bigint && name === file) stats.ctimeNs = sameSecond;
+    return stats;
+  } };
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  for (const title of ['记录甲', '记录乙']) {
+    await fs.writeFile(file, '- [ ] ' + title + '\n');
+    await fs.utimes(file, stamp, stamp);
+    const db = openDatabase(database);
+    try {
+      const indexer = createIndexer({ db, vaultDir, fsOps });
+      await indexer.scan({ kind: 'initial' });
+      assert.equal(db.listTasks()[0].title, title);
+    } finally { db.close(); }
+  }
+});
+
 test('周期对账时没变的笔记只 lstat，不逐个打开', async () => {
   let opens = 0;
   const fsp = require('node:fs/promises');

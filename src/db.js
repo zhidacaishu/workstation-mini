@@ -30,7 +30,8 @@ const Database = require('better-sqlite3');
 // v15：从旧项目的属性原文恢复带前导零的数字标题。
 // v16：按阅读页规则重算转义双链与带点笔记名的反向链接。
 // v17：支持转义井号（\#）双链，并保留未加引号的无效项目期限原文以便提示修正。
-const SCHEMA_VERSION = 17;
+// v18：保存文件标识与纳秒级时间，识别外部保留 mtime 的等长改写。
+const SCHEMA_VERSION = 18;
 
 const SCHEMA = `
   -- 每篇笔记一行。body_raw / title_raw 是原文缓存，供 LIKE 兜底和渲染使用；
@@ -46,6 +47,7 @@ const SCHEMA = `
     hash        TEXT NOT NULL,
     size        INTEGER NOT NULL DEFAULT 0,
     mtime_ms    INTEGER NOT NULL DEFAULT 0,
+    file_stamp  TEXT NOT NULL DEFAULT '',
     indexed_at  TEXT NOT NULL
   );
 
@@ -164,8 +166,8 @@ function openDatabase(dbPath, { logger = console } = {}) {
 
   const statements = {
     upsertNote: db.prepare(`
-      INSERT INTO notes (path, section, title_raw, body_raw, data_json, hash, size, mtime_ms, indexed_at)
-      VALUES (@path, @section, @titleRaw, @bodyRaw, @dataJson, @hash, @size, @mtimeMs, @indexedAt)
+      INSERT INTO notes (path, section, title_raw, body_raw, data_json, hash, size, mtime_ms, file_stamp, indexed_at)
+      VALUES (@path, @section, @titleRaw, @bodyRaw, @dataJson, @hash, @size, @mtimeMs, @fileStamp, @indexedAt)
       ON CONFLICT(path) DO UPDATE SET
         section    = excluded.section,
         title_raw  = excluded.title_raw,
@@ -174,9 +176,10 @@ function openDatabase(dbPath, { logger = console } = {}) {
         hash       = excluded.hash,
         size       = excluded.size,
         mtime_ms   = excluded.mtime_ms,
+        file_stamp = excluded.file_stamp,
         indexed_at = excluded.indexed_at
     `),
-    touchNote: db.prepare(`UPDATE notes SET mtime_ms = ?, size = ?, indexed_at = ? WHERE path = ?`),
+    touchNote: db.prepare(`UPDATE notes SET mtime_ms = ?, size = ?, indexed_at = ?, file_stamp = ? WHERE path = ?`),
     deleteNote: db.prepare(`DELETE FROM notes WHERE path = ?`),
     noteId: db.prepare(`SELECT id FROM notes WHERE path = ?`).pluck(),
     deleteFts: db.prepare(`DELETE FROM notes_fts WHERE rowid = ?`),
@@ -187,8 +190,8 @@ function openDatabase(dbPath, { logger = console } = {}) {
     deleteTasks: db.prepare(`DELETE FROM tasks WHERE path = ?`),
     insertTask: db.prepare(`INSERT OR REPLACE INTO tasks (path, line, done, title, due) VALUES (?, ?, ?, ?, ?)`),
     insertLink: db.prepare(`INSERT OR IGNORE INTO links (from_path, to_target, to_path) VALUES (?, ?, ?)`),
-    allIndexed: db.prepare(`SELECT path, hash, size, mtime_ms AS mtimeMs FROM notes`),
-    oneIndexed: db.prepare(`SELECT path, hash, size, mtime_ms AS mtimeMs FROM notes WHERE path = ?`),
+    allIndexed: db.prepare(`SELECT path, hash, size, mtime_ms AS mtimeMs, file_stamp AS fileStamp, indexed_at AS indexedAt FROM notes`),
+    oneIndexed: db.prepare(`SELECT path, hash, size, mtime_ms AS mtimeMs, file_stamp AS fileStamp FROM notes WHERE path = ?`),
     allPaths: db.prepare(`SELECT path FROM notes ORDER BY path`),
     allPathsPluck: db.prepare(`SELECT path FROM notes ORDER BY path`).pluck(),
     getNote: db.prepare(`SELECT * FROM notes WHERE path = ?`),
@@ -263,6 +266,7 @@ function openDatabase(dbPath, { logger = console } = {}) {
       hash: record.hash,
       size: record.size,
       mtimeMs: record.mtimeMs,
+      fileStamp: record.fileStamp || '',
       indexedAt: record.indexedAt
     });
 
@@ -313,8 +317,8 @@ function openDatabase(dbPath, { logger = console } = {}) {
     replaceNote,
     removeNote,
 
-    touchNote(notePath, mtimeMs, size, indexedAt) {
-      statements.touchNote.run(mtimeMs, size, indexedAt, notePath);
+    touchNote(notePath, mtimeMs, size, indexedAt, fileStamp = '') {
+      statements.touchNote.run(mtimeMs, size, indexedAt, fileStamp, notePath);
     },
 
     listIndexed() {

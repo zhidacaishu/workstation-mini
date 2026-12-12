@@ -130,6 +130,34 @@ test('研究项目的标题写进 frontmatter 的 title 字段；文件名去掉
   assert.equal(ui.api.fileNameFrom('[[双链]] | 别名'), '双链 别名');
 });
 
+test('单行 YAML 标题和自动路径排除注释，保留引号内的井号与编辑备注', async () => {
+  const ui = await loadNewNote();
+  for (const value of ['项目简报', 'C#', '声学\u3000#2', '声学\u00a0#2', '\u3000#2', '"声学 #2"', "'it''s #2'", '"a \\"#\\" b"', '']) {
+    ui.body.value = '---\ntitle: ' + value + ' # 只给编辑看\nstatus: running\n---\n';
+    ui.body.fire('input');
+    const title = (parseFrontmatter(ui.body.value).data.title || '').trim();
+    assert.equal(ui.title.value, title);
+    assert.equal(ui.pathInput.value, title ? 'inbox/' + ui.api.fileNameFrom(title) + '.md' : '');
+    ui.title.value = '改名';
+    ui.title.fire('input');
+    assert.match(ui.body.value, /title: "改名" +# 只给编辑看\nstatus: running/);
+  }
+});
+
+test('标题改名保留 YAML 字符串标签、锚点与相邻注释', async () => {
+  const { api } = await loadNewNote();
+  for (const prefix of ['', '!!str ', '&key ', '!!str &key ']) {
+    const suffix = ' # 编辑说明\n  # 额外说明\n' + (prefix.includes('&key') ? 'alias: *key\n' : '') + '---\n正文';
+    const input = '---\ntitle: ' + prefix + '"声学 #2"' + suffix;
+    assert.equal(api.readTitle(input), parseFrontmatter(input).data.title);
+    const output = api.writeTitle(input, '改名');
+    assert.equal(output, '---\ntitle: ' + prefix + '"改名"' + suffix);
+    assert.equal(api.writeTitle(api.writeTitle(input, ''), '改名'), output);
+    if (!prefix) assert.equal(api.writeTitle('---\ntitle:' + suffix, '改名'), output);
+    if (prefix.includes('&key')) assert.equal(parseFrontmatter(output).data.alias, '改名');
+  }
+});
+
 test('研究项目标题中的替换符按字面写入，其他字段与正文不变', async () => {
   const initial = '---\ntitle: 旧标题\nstatus: planned\n---\n\n原正文\n';
   for (const title of ['00123', 'true', 'null', '0xFF', '公式 $$ E=mc^2 $$', '匹配 $& 与 $1', "前缀 $` 后缀 $'", '引用: $$ 与 $&']) {

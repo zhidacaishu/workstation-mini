@@ -720,7 +720,7 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: .6; cursor: poi
 .activity-stats dt { color: var(--muted); font-size: var(--fs-xs); }
 .activity-stats dd { margin: 0; color: var(--text); font-size: var(--fs-xl); font-weight: 600; line-height: 1.25; }
 .activity-stats dd small { margin-left: 3px; color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
-.activity-stats dd.is-pending small { margin-left: 6px; }
+.activity-stats dd.is-pending small { margin-left: 0; }
 .activity-stats dd small.is-tight { margin-left: 1px; }
 
 /* 接下来 7 天：每天一行，条形是那天到期的复习卡片数（同一个起点，数字在末端），截止的事列在下面。 */

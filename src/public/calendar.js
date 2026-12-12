@@ -184,7 +184,14 @@
     form.elements.text.focus();
   });
   document.addEventListener('keydown', event => {
-    if (!window.workstationUI?.isExactPrimaryShortcut?.(event, 's') || window.workstationUI?.hasOpenDialog?.()) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || window.workstationUI?.hasOpenDialog?.()) return;
+    if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+      && event.target === noteForm()?.elements.text && !saving && noteDirty()) {
+      event.preventDefault();
+      noteForm().querySelector('[data-calendar-revert]').click();
+      return;
+    }
+    if (!window.workstationUI?.isExactPrimaryShortcut?.(event, 's')) return;
     const form = noteForm();
     if (!form || (!noteDirty() && document.activeElement !== form.elements.text)) return;
     event.preventDefault();

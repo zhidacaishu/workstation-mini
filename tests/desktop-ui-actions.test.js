@@ -175,7 +175,48 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.waitForLoadState('load');
       assert.doesNotMatch(await card.innerText(), /逾期/);
     });
-    await check('勾选其他待办时保留快速添加的文字和日期', async () => {
+    await check('快速添加的未提交文字或日期会阻止误导航，清空后正常离开', async () => {
+      for (const route of ['/', '/plan?view=list']) {
+        await visit(route);
+        const text = page.locator('[data-quick-add] [name="text"]');
+        const due = page.locator('[data-quick-add] input[type="date"]');
+        const link = page.getByRole('link', { name: route === '/' ? '笔记' : '已完成', exact: true });
+        await text.fill('未提交的草稿');
+        page.once('dialog', dialog => dialog.dismiss().catch(() => {}));
+        await link.click();
+        assert.equal(await text.inputValue(), '未提交的草稿');
+        await text.fill('');
+        if (await due.count()) {
+          const initial = await due.inputValue();
+          await due.fill('');
+          assert.equal(await page.evaluate(() => window.workstationUI.hasUnsavedWork()), true);
+          assert.equal(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), false);
+          await due.fill(initial);
+        }
+        assert.equal(await page.evaluate(() => window.workstationUI.hasUnsavedWork()), false);
+        await link.click();
+        await page.waitForURL(route === '/' ? '**/search**' : '**/plan?**filter=done');
+      }
+    });
+    await check('快速添加的日期只填写一部分时也保护草稿', async () => {
+      await visit('/plan?view=list&filter=undated');
+      const due = page.locator('[data-quick-add] input[type="date"]');
+      await due.press('ArrowUp');
+      try {
+        assert.equal(await due.evaluate(input => input.validity.badInput), true);
+        assert.equal(await page.evaluate(() => window.workstationUI.hasUnsavedWork()), true);
+        assert.equal(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), false);
+      } finally { await due.fill(''); }
+      await visit('/plan?view=list');
+      await due.press('Backspace');
+      const toggle = page.locator('[data-task-toggle]').first();
+      await toggle.click();
+      assert.equal(await toggle.isChecked(), false);
+      assert.equal(await due.evaluate(input => input.validity.badInput), true);
+      assert.match(await page.locator('#toast-region').innerText(), /补全或清空/);
+      await due.fill(await due.getAttribute('value'));
+    });
+    await check('勾选其他待办和撤销时都保留快速添加的文字和日期', async () => {
       for (const route of ['/', '/plan?view=list']) {
         await visit(route);
         const text = page.locator('[data-quick-add] [name="text"]');
@@ -185,9 +226,27 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
         // 写入草稿的 replaceState 也会触发导航通知；等新文档的 defer 脚本恢复字段。
         await Promise.all([page.waitForEvent('domcontentloaded'), page.locator('[data-task-toggle]').first().check()]);
         assert.equal(await text.inputValue(), '待继续输入');
-        if (await due.count()) assert.equal(await due.inputValue(), '2032-04-03');
+        if (await due.count()) {
+          assert.equal(await due.inputValue(), '2032-04-03');
+          await due.press('Backspace');
+          await page.locator('#toast-region').getByText('撤销', { exact: true }).click();
+          assert.equal(await due.evaluate(input => input.validity.badInput), true);
+          await due.fill('2032-04-03');
+        }
+        await text.evaluate(input => {
+          window.addEventListener('beforeunload', () => {
+            sessionStorage.setItem('undoDraftLocked', String(input.disabled));
+          }, { once: true });
+        });
+        await Promise.all([page.waitForEvent('domcontentloaded'), page.locator('#toast-region').getByText('撤销', { exact: true }).click()]);
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('undoDraftLocked')), 'true');
+        assert.equal(await text.isEnabled(), true);
+        assert.equal(await text.inputValue(), '待继续输入');
         await text.fill('');
-        await Promise.all([page.waitForNavigation(), page.locator('#toast-region').getByText('撤销', { exact: true }).click()]);
+        if (await due.count()) {
+          assert.equal(await due.inputValue(), '2032-04-03');
+          await due.fill(await due.getAttribute('value'));
+        }
       }
     });
     await check('计划改期、完成和重新打开写回 Markdown', async () => {
@@ -279,6 +338,13 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.evaluate(() => history.forward());
       await checkDate(11);
       const note = page.locator('#calendar-note');
+      await note.fill('检查撤回');
+      await note.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+      assert.equal(await note.inputValue(), '检查撤回');
+      await note.press('Escape');
+      assert.equal(await note.inputValue(), '');
+      assert.equal(await page.locator('[data-calendar-revert]').isVisible(), false);
+      assert.equal(await page.locator('[data-calendar-form] button[type="submit"]').isDisabled(), true);
       await note.fill('保留输入');
       await page.evaluate(() => history.back());
       await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();

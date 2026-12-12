@@ -395,6 +395,42 @@ test('两台设备交叉复习，重放结果与单设备顺序执行完全一�
   }
 });
 
+test('复习日志等长原地改写后恢复 mtime，运行中的服务仍能刷新评分', async t => {
+  const vault = await makeVault();
+  t.after(() => fs.rm(vault, { recursive: true, force: true }));
+  const file = '2026-12-pc.jsonl';
+  const stamp = new Date('2026-12-11T01:00:00Z');
+  const store = review.createReviewStore({ vaultDir: vault, device: 'pc' });
+  const stat = fs.stat;
+  const sameSecond = BigInt(Math.floor(Date.now() / 1000)) * 1000000000n;
+  t.mock.method(fs, 'stat', async (name, options) => {
+    const stats = await stat(name, options);
+    if (options?.bigint && name === path.join(vault, 'reviews', file)) stats.ctimeNs = sameSecond;
+    return stats;
+  });
+  for (const rating of [Rating.Again, Rating.Easy]) {
+    writeLog(vault, file, [{ card_id: 'x', ts: stamp.toISOString(), rating }]);
+    await fs.utimes(path.join(vault, 'reviews', file), stamp, stamp);
+    assert.equal((await store.readEvents())[0].rating, rating);
+  }
+});
+
+test('事件按实际时刻重放，不同时区表示的同一时刻仍按来源和行号排序', () => {
+  const events = [
+    { cardId: 'x', ts: '2026-12-11T23:30:00+08:00', rating: Rating.Again, source: 'a', line: 0 },
+    { cardId: 'x', ts: '2026-12-11T18:30:00Z', rating: Rating.Easy, source: 'b', line: 0 }
+  ];
+  const utc = events.map(event => ({ ...event, ts: new Date(event.ts).toISOString() }));
+  assert.deepEqual(review.replay(events), review.replay(utc));
+  assert.equal(review.compareEvents(events[0], utc[0]), 0);
+  assert.ok(review.compareEvents(events[0], { ...utc[0], source: 'b' }) < 0);
+  assert.ok(review.compareEvents(events[0], { ...utc[0], line: 1 }) < 0);
+  const later = { ...events[0], ts: '2026-12-11T23:30:00.123900+08:00' };
+  const earlier = { ...events[1], ts: '2026-12-11T15:30:00.1231Z' };
+  assert.ok(review.compareEvents(earlier, later) < 0);
+  assert.equal(review.compareEvents(later, { ...later, ts: '2026-12-11T15:30:00.1239Z' }), 0);
+});
+
 test('时间戳相同的事件排序确定，不依赖文件读取顺序', async () => {
   const vault = await makeVault();
   try {

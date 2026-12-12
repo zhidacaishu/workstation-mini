@@ -78,7 +78,7 @@ test('今日页：复习过就显示复习记录热力图和近 30 天概况，�
     assert.match(html, /<span class="visually-hidden">12月10日 周四：复习 1 张<\/span>/, '每格的日期和张数写给读屏软件');
     assert.match(html, /近 30 天复习<\/dt><dd>3<small>天<\/small>/);
     assert.match(html, /今天复习<\/dt><dd>1<small>张<\/small>/);
-    assert.match(html, /复习满 20 次后显示/, '样本不够时不给记住率');
+    assert.match(html, /有效复习 1 \/ 20，首次学习不计/, '只统计符合条件的复习样本');
     assert.equal((html.match(/\/static\/review-heatmap\.js/g) || []).length, 1);
 
     assert.match(html, /class="panel desk-forecast"/);
@@ -94,6 +94,21 @@ test('今日页：复习过就显示复习记录热力图和近 30 天概况，�
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('更多截止事项直达对应日期的月历，显示当天全部项目及待办', async t => {
+  const notes = { 'todo.md': '- [ ] 复核数据 @2026-12-13\n' };
+  for (const name of ['样本分析', '频谱对照', '材料测量']) {
+    notes['experiments/' + name + '.md'] = '---\ntitle: ' + name + '\nstatus: running\ndeadline: 2026-12-13\n---\n';
+  }
+  const ctx = await setup({ notes });
+  t.after(ctx.cleanup);
+  const html = (await request(ctx.app).get('/').expect(200)).text;
+  const href = html.match(/href="([^"]+)">还有 2 项截止/)[1].replaceAll('&amp;', '&');
+  const calendar = (await request(ctx.app).get(href).expect(200)).text;
+  assert.match(calendar, /data-calendar-day="2026-12-13"[^>]*aria-current="date"/);
+  const detail = calendar.slice(calendar.indexOf('class="plan-day-detail'));
+  for (const name of ['样本分析', '频谱对照', '材料测量', '复核数据']) assert.ok(detail.includes(name), name);
 });
 
 test('今日页：有卡片但还没复习过只显示接下来 7 天；什么都没有时两块都不出现', async () => {

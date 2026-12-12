@@ -100,6 +100,36 @@ test('只读模式可浏览备注，无法保存修改', async t => {
   await save(app, '2026-10-24', '更改').expect(403);
 });
 
+test('清空月历时一并清理空属性区和仅带引号默认标题的文件', async t => {
+  const { app, config, db } = await setup(t);
+  const date = '2026-10-24';
+  const file = 'calendar/' + date + '.md';
+  for (const fields of ['', 'title: "2026-10-24 月历备注"\n', "title: '2026-10-24 月历备注'\n"]) {
+    const before = await writeNote(config.notesDir, file, { raw: '---\n' + fields + '---\n旧内容' });
+    await save(app, date, '', before.hash).expect(200);
+    await assert.rejects(fs.readFile(path.join(config.notesDir, file)), { code: 'ENOENT' });
+    assert.equal(db.getNote(file), undefined);
+  }
+});
+
+test('清空月历只移除正文，保留自定义标题、字段和注释，仍可按新版本继续保存', async t => {
+  const { app, config, db } = await setup(t);
+  const date = '2026-10-24';
+  const file = 'calendar/' + date + '.md';
+  for (const fields of ['title: 设备交接', 'title: 2026-10-24 月历备注\r\nowner: 设备组', '# 请保留\r\ntitle: 2026-10-24 月历备注']) {
+    const prefix = '---\r\n' + fields + '\r\n---\r\n';
+    const before = await writeNote(config.notesDir, file, { raw: prefix + '- [ ] 临时提醒' });
+    const cleared = await save(app, date, '', before.hash).expect(200);
+    const note = await readNote(config.notesDir, file);
+    assert.equal(note.raw, prefix);
+    assert.equal(cleared.body.hash, note.hash);
+    assert.equal(db.getNote(file).hash, note.hash);
+    await save(app, date, '冲突', before.hash).expect(409);
+    await save(app, date, '下一条', note.hash).expect(200);
+    assert.equal((await readNote(config.notesDir, file)).raw, prefix + '下一条');
+  }
+});
+
 test('frontmatter 结尾无换行时保存月历备注不破坏 YAML 分隔符', async t => {
   const { app, config } = await setup(t);
   const notePath = 'calendar/2026-10-25.md';

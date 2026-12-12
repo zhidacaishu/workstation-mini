@@ -19,6 +19,10 @@
     _: '\u00a0', L: '\u2028', P: '\u2029', '\n': ''
   };
   const HEADING = /^#[ \t]+(.*)$/;
+  // YAML 的分隔空白不包含中文全角空格和不换行空格。
+  const PLAIN_COMMENT = /(?:^|(?<=[ \t\n]))#.*/s;
+  const TITLE_PROPERTIES = /^(?:(?:!!str|&[^\s,[\]{}]+)[ \t]+)+/;
+  const QUOTED_TITLE = /^("((?:[^"\\]|\\.)*)"|'(?:[^']|'')*')([ \t\n]+#.*)?$/s;
 
   function titleField(block) {
     let field;
@@ -40,14 +44,33 @@
           if (indent < blockIndent) break;
         }
       }
-      const part = value.trim();
+      let part = value.replace(/^[ \t]+|[ \t\r]+$/g, '');
+      if (blockIndent === undefined && field.valueAt >= 0 && part.startsWith('#')) {
+        // 引号未闭合时 # 可能是多行标题的正文，否则是字段间的独立注释。
+        const scalar = field.lines.slice(field.valueAt).join('\n');
+        if (!/^['"]/.test(scalar) || QUOTED_TITLE.test(scalar)) break;
+      }
       if (field.valueAt < 0 && part && !part.startsWith('#')) {
+        field.properties = part.match(TITLE_PROPERTIES)?.[0] || '';
+        part = part.slice(field.properties.length);
         field.valueAt = field.lines.length;
         const marker = part.match(BLOCK_SCALAR);
         if (marker) blockIndent = Number(marker[1].match(/[1-9]/)?.[0] || 0);
       }
       field.lines.push(part);
       field.end = line.index + line[0].length;
+    }
+    // 空标题后若只有缩进注释，替换范围止于 title: 所在行。
+    if (field?.valueAt < 0) {
+      field.end = block.indexOf('\n', field.start) + 1;
+      field.lines.length = 1;
+    }
+    // 单行标题改名时也保留行尾注释。引号内的 # 和 C# 中的 # 属于标题。
+    if (field?.lines.length === 1) {
+      const line = field.lines[0];
+      field.comment = /^['"]/.test(line)
+        ? line.match(QUOTED_TITLE)?.[3]
+        : line.match(PLAIN_COMMENT)?.[0];
     }
     return field;
   }
@@ -60,17 +83,15 @@
   }
 
   function scalarTitle({ lines, valueAt }) {
-    if (lines.length === 1) return BLOCK_SCALAR.test(lines[0]) ? '' : unquote(lines[0]);
     if (valueAt < 0) return '';
     const first = lines[valueAt];
     if (BLOCK_SCALAR.test(first)) return lines.slice(valueAt + 1).join(' ');
     // 单行标题框把 YAML 的换行折成空格。双引号内用反斜杠续行时，两行直接相连。
     const value = lines.slice(valueAt).join('\n');
     if (!/^['"]/.test(first)) {
-      const comment = value.search(/(?<=\s)#/);
-      return (comment < 0 ? value : value.slice(0, comment)).replace(/\n/g, ' ').trimEnd();
+      return value.replace(PLAIN_COMMENT, '').replace(/\n/g, ' ').trim();
     }
-    const quoted = value.match(/^("((?:[^"\\]|\\.)*)"|'(?:[^']|'')*')(?:\s+#.*)?$/s);
+    const quoted = value.match(QUOTED_TITLE);
     if (quoted?.[2] === undefined) return unquote((quoted?.[1] ?? value).replace(/\n/g, ' '));
     return quoted[2].replace(/\\(x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)|\n/gs, (match, escape) => {
       if (escape === undefined) return ' ';
@@ -99,7 +120,12 @@
       const [, newline, block] = frontmatter;
       const field = titleField(block);
       const start = '---'.length + newline.length;
-      const replacement = title ? `title: ${JSON.stringify(title)}${newline}` : '';
+      const comment = field?.comment ? ' ' + field.comment.trimStart() : '';
+      const properties = field?.properties || '';
+      const value = title || properties ? ' ' + properties + JSON.stringify(title) : '';
+      const replacement = value || comment
+        ? 'title:' + value + comment + newline
+        : '';
       return text.slice(0, start + (field?.start ?? 0)) + replacement + text.slice(start + (field?.end ?? 0));
     }
     const lines = text.split('\n');

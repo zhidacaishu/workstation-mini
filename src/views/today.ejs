@@ -113,7 +113,7 @@
             <div title="近 <%= stats.days %> 天里，每张卡每天第一次复习时没有选「忘了」的比例；新卡第一次学习不算。">
               <dt>近 <%= stats.days %> 天记得<span class="visually-hidden">（每张卡每天第一次复习时没有选「忘了」的比例，新卡第一次学习不算）</span></dt>
               <% if (retention.rate === null) { %>
-                <dd class="is-pending">—<small>复习满 <%= stats.minSample %> 次后显示</small></dd>
+                <dd class="is-pending"><small>有效复习 <%= retention.sample %> / <%= stats.minSample %>，首次学习不计</small></dd>
               <% } else { %>
                 <dd><%= Math.round(retention.rate * 100) %><small class="is-tight">%</small></dd>
               <% } %>
@@ -206,7 +206,7 @@
                 <% day.deadlines.slice(0, 2).forEach(entry => { %>
                   <li><a href="/note/<%= encodePath(entry.path) %>" title="<%= entry.source %>截止：<%= entry.label %>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h12l-2 4 2 4H5"/></svg><span><span class="visually-hidden"><%= entry.source %>，</span>截止：<%- ui.inlineTitle(entry.label) %></span></a></li>
                 <% }) %>
-                <% if (day.deadlines.length > 2) { %><li class="forecast-more"><a href="/plan?view=list">还有 <%= day.deadlines.length - 2 %> 项截止 →</a></li><% } %>
+                <% if (day.deadlines.length > 2) { %><li class="forecast-more"><a href="/plan?view=calendar&amp;date=<%= day.date %>">还有 <%= day.deadlines.length - 2 %> 项截止 →</a></li><% } %>
               </ul>
             <% } %>
           </li>

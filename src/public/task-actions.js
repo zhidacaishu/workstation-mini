@@ -112,13 +112,61 @@
     window.history.replaceState(rest, '');
   }
 
+  function hasQuickDraft() {
+    if (!quickAdd) return false;
+    const { text, due } = quickAdd.elements;
+    return Boolean(text.value || due.validity.badInput || due.value !== due.defaultValue);
+  }
+
+  // 日期只填了一部分时，原生控件的 value 仍为空，无法通过 history.state 恢复。
+  function hasIncompleteDate() {
+    if (!quickAdd?.elements.due.validity.badInput) return false;
+    window.workstationUI.notify('请先补全或清空快速添加的日期。', { type: 'info' });
+    quickAdd.elements.due.focus();
+    return true;
+  }
+
+  // 只为表单自己的提交和已携带草稿的刷新放行一次。设置切换、退出时主进程
+  // 会派发合成事件查询脏状态，不能消费本次导航的放行标记。
+  let leavingWithDraft = false;
+  if (quickAdd) {
+    window.addEventListener('submit', event => {
+      if (event.target === quickAdd && !event.defaultPrevented) leavingWithDraft = true;
+    });
+    window.addEventListener('beforeunload', event => {
+      if (event.isTrusted && leavingWithDraft) {
+        leavingWithDraft = false;
+        return;
+      }
+      if (!hasQuickDraft() || window.workstationDialog?.mayLeave(event)) return;
+      event.preventDefault();
+      event.returnValue = '';
+    });
+  }
+
+  function reloadWithQuickDraft() {
+    if (hasQuickDraft()) {
+      const { text, due } = quickAdd.elements;
+      window.history.replaceState({ ...window.history.state, quickTaskDraft: {
+        text: text.value, due: due.value
+      } }, '');
+      leavingWithDraft = true;
+    }
+    window.location.reload();
+  }
+
   let lastTaskToastClose = null;
   let taskOpSeq = 0;
+
+  function taskFields() {
+    return [...document.querySelectorAll('[data-task-form] input, [data-task-form] button, [data-quick-add] input, [data-quick-add] button')];
+  }
 
   // 普通提交和撤销共用同一套并发互斥与局部刷新保护，避免撤销期间输入备注或切日被旧响应覆盖。
   async function runTaskUndo({ undoToken, expectedHash, seq } = {}) {
     if (!undoToken) return true;
     if (seq !== undefined && seq !== taskOpSeq) return true;
+    if (hasIncompleteDate()) return false;
     const plan = window.workstationPlan;
     if (window.workstationCalendar?.hasUnsavedChanges?.()) {
       window.workstationUI.notify('请先保存或还原备注，再撤销待办。', { type: 'info' });
@@ -133,9 +181,10 @@
     const calendar = window.workstationCalendar;
     const startDate = calendar?.currentDate?.() || '';
     const startVersion = calendar?.currentEditVersion?.();
-    const fields = [...document.querySelectorAll('[data-task-form] input, [data-task-form] button')];
+    const fields = taskFields();
     const disabledBefore = fields.map(field => field.disabled);
     let updateEnded = false;
+    let reloading = false;
     const finishUpdate = () => {
       if (updateEnded) return;
       updateEnded = true;
@@ -173,7 +222,7 @@
       }
       // 撤销写入已完成：先结束本次 pendingUpdate 计数，避免 hasUnsavedWork() 和 beforeunload 误拦截刷新。
       finishUpdate();
-      if (window.workstationUI?.hasUnsavedWork?.()) {
+      if (window.workstationUI?.hasUnsavedWork?.({ ignoreQuickAdd: true })) {
         window.workstationUI.notify('已撤销待办，当前输入已保留。', {
           type: 'info',
           action: { label: '刷新页面', onClick: () => window.location.reload() }
@@ -181,7 +230,8 @@
         return true;
       }
       window.workstationUI.flash?.({ message: '已撤销更改' });
-      window.location.reload();
+      reloadWithQuickDraft();
+      reloading = true;
       return true;
     } catch (error) {
       window.workstationUI.notify(error.status === 409
@@ -190,13 +240,14 @@
       return true;
     } finally {
       finishUpdate();
-      fields.forEach((field, index) => {
+      // 发起导航后旧页面仍可能停留一段时间，不能再接受快照之外的输入。
+      if (!reloading) fields.forEach((field, index) => {
         if (field.isConnected) field.disabled = disabledBefore[index];
       });
     }
   }
 
-  window.workstationTasks = { undo: runTaskUndo };
+  window.workstationTasks = { undo: runTaskUndo, hasQuickDraft };
 
   // 今日页的待办只有一个勾选框：勾上即提交，改期留给计划页。
   document.addEventListener('change', event => {
@@ -211,6 +262,10 @@
     if (!form.matches('[data-task-form]')) return;
     event.preventDefault();
     if (form.dataset.busy === '1') return;
+    if (hasIncompleteDate()) {
+      form.elements.done.checked = form.elements.done.defaultChecked;
+      return;
+    }
     if (window.workstationCalendar?.hasUnsavedChanges()) {
       const done = form.querySelector('[name="done"]');
       done.checked = done.defaultChecked;
@@ -227,9 +282,8 @@
       return;
     }
     // 更新派生的计数、行号和版本之前，锁定会被替换的控件。
-    const fields = plan
-      ? [...document.querySelectorAll('[data-task-form] input, [data-task-form] button, [data-calendar-form] textarea, [data-calendar-form] button')]
-      : [...document.querySelectorAll('[data-task-form] input, [data-task-form] button')];
+    const fields = taskFields();
+    if (plan) fields.push(...document.querySelectorAll('[data-calendar-form] textarea, [data-calendar-form] button'));
     const disabledBefore = fields.map(field => field.disabled);
     const doneInput = form.querySelector('[name="done"]');
     const dueInput = form.querySelector('[name="due"]');
@@ -282,12 +336,7 @@
         window.workstationUI.flash?.({ kind: 'task-undo', message: undoMessage, ...undoData });
       }
       plan?.saved(form);
-      if (quickAdd && (quickAdd.elements.text.value || quickAdd.elements.due.value !== quickAdd.elements.due.defaultValue)) {
-        window.history.replaceState({ ...window.history.state, quickTaskDraft: {
-          text: quickAdd.elements.text.value, due: quickAdd.elements.due.value
-        } }, '');
-      }
-      window.location.reload();
+      reloadWithQuickDraft();
     } catch (error) {
       const toggle = form.querySelector('[data-task-toggle]');
       if (toggle) toggle.checked = toggle.defaultChecked;

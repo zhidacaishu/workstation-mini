@@ -4,6 +4,7 @@ const path = require('node:path');
 const { tokenizeToText } = require('../segment');
 const { toAbsolute, isSafeRelativePath, toPosix } = require('./paths');
 const { listNotes, parseNote, NOTE_EXTENSION } = require('./note');
+const { fileStamp, mayShareTimestamp } = require('./file-stamp');
 const { parseWikilinks, buildResolver } = require('./wikilink');
 const { extractTasks } = require('../tasks');
 const { stripMachineDirectives } = require('../machineDirectives');
@@ -214,6 +215,7 @@ function createIndexer({
   }
 
   async function readRecord(relativePath, opened) {
+    const indexedAt = now();
     let raw;
     try {
       raw = await readOpenedFile(opened.handle, relativePath);
@@ -228,11 +230,12 @@ function createIndexer({
       const links = parseWikilinks(visibleBody);
       return {
         ...note,
+        fileStamp: fileStamp(opened.entries.at(-1)),
         titleTokens: tokenizeToText(note.title),
         bodyTokens: tokenizeToText([note.title, note.tags.join(' '), visibleBody].join('\n')),
         links: dedupeLinks(links),
         tasks: extractTasks(visibleBody),
-        indexedAt: now()
+        indexedAt
       };
     } catch (error) {
       error.indexStage = 'parse';
@@ -248,7 +251,7 @@ function createIndexer({
     return [...seen.values()];
   }
 
-  async function prepareIndexOne(relativePath, previous, force, dirCache = null) {
+  async function prepareIndexOne(relativePath, previous, force, dirCache = null, initial = false) {
     if (!isSafeRelativePath(relativePath)) {
       return { kind: 'failed', failure: classifyFileError(relativePath, null, 'name') };
     }
@@ -260,17 +263,13 @@ function createIndexer({
       if (!force && previous) {
         const entries = await inspectRelativePath(fsOps, vaultDir, relativePath, dirCache);
         if (!entries) return { kind: 'missing' };
-        const current = entries[entries.length - 1];
-        if (Math.floor(Number(current.mtimeMs)) === previous.mtimeMs && Number(current.size) === previous.size) {
-          return { kind: 'unchanged' };
-        }
+        const stats = entries.at(-1);
+        // 离线期间没有文件监听。启动时补读上次索引和写入落在同一刻度的笔记。
+        if (fileStamp(stats) === previous.fileStamp
+          && !(initial && mayShareTimestamp(stats, Date.parse(previous.indexedAt)))) return { kind: 'unchanged' };
       }
       opened = await openVerifiedFile(fsOps, vaultDir, relativePath);
       if (!opened) return { kind: 'missing' };
-      const mtimeMs = Math.floor(opened.stats.mtimeMs);
-      if (!force && previous?.mtimeMs === mtimeMs && previous.size === opened.stats.size) {
-        return { kind: 'unchanged' };
-      }
       record = await readRecord(relativePath, opened);
       const currentEntries = await inspectRelativePath(fsOps, vaultDir, relativePath);
       if (!currentEntries || !sameEntries(opened.entries, currentEntries)) return { kind: 'missing' };
@@ -280,19 +279,19 @@ function createIndexer({
       await opened?.handle.close().catch(() => {});
     }
 
-    const mtimeMs = Math.floor(record.mtimeMs);
     if (!previous) {
       return { kind: 'added', action: 'replace', record };
     }
     if (record.hash === previous.hash) {
-      return { kind: 'unchanged', action: 'touch', relativePath, mtimeMs, size: record.size, indexedAt: record.indexedAt };
+      const { mtimeMs, size, indexedAt, fileStamp } = record;
+      return { kind: 'unchanged', action: 'touch', relativePath, mtimeMs, size, indexedAt, fileStamp };
     }
     return { kind: 'updated', action: 'replace', record };
   }
 
   function commitPrepared(prepared) {
     if (prepared.action === 'replace') db.replaceNote(prepared.record);
-    else if (prepared.action === 'touch') db.touchNote(prepared.relativePath, prepared.mtimeMs, prepared.size, prepared.indexedAt);
+    else if (prepared.action === 'touch') db.touchNote(prepared.relativePath, prepared.mtimeMs, prepared.size, prepared.indexedAt, prepared.fileStamp);
     return prepared;
   }
 
@@ -355,7 +354,7 @@ function createIndexer({
       for (let offset = 0; offset < onDisk.length; offset += SCAN_CONCURRENCY) {
         const chunk = onDisk.slice(offset, offset + SCAN_CONCURRENCY);
         const prepared = await Promise.all(chunk.map(relativePath => (
-          prepareIndexOne(relativePath, indexed.get(relativePath), force || forcePaths.has(aliasKey(relativePath)), dirCache)
+          prepareIndexOne(relativePath, indexed.get(relativePath), force || forcePaths.has(aliasKey(relativePath)), dirCache, kind === 'initial')
         )));
         const hasWrites = prepared.some(item => item.action);
         if (hasWrites) {
@@ -492,7 +491,7 @@ function createIndexer({
     try {
       await dropVanishedFailures(paths, candidates);
       if (await needsCaseReconciliation(candidates)) {
-        // 核对目录拼写，但只强制读取本批路径；其他笔记保留 mtime / size 快路径。
+        // 核对目录拼写，但只强制读取本批路径；其他笔记保留文件状态快路径。
         return await scanOnce({ kind, forcePaths: new Set([...candidates, ...failureMap.keys()].map(aliasKey)) });
       }
       beginScan(kind, candidates.length);

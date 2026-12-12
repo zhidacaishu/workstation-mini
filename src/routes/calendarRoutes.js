@@ -14,6 +14,18 @@ const { blockWhenReadOnly, httpError, writeHandler, setFlash } = require('./http
 const FILTERS = new Set(['all', 'overdue', 'today', 'undated', 'deadlines', 'done']);
 const notePathFor = date => 'calendar/' + date + '.md';
 
+// 只清理空属性区或默认标题。检查原文以免丢失 YAML 解析时忽略的注释。
+function isDefaultHeader(prefix, title) {
+  const header = prefix.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trimEnd();
+  if (!header) return true;
+  const lines = header.split('\n').filter(line => !/^[ \t]*$/.test(line));
+  if (lines[0] !== '---' || lines.at(-1) !== '---') return false;
+  if (lines.length === 2) return true;
+  if (lines.length !== 3) return false;
+  const value = lines[1].match(/^title:[ \t]+(.*)$/)?.[1].trimEnd();
+  return value === title || value === JSON.stringify(title) || value === "'" + title + "'";
+}
+
 async function readDay(notesDir, date) {
   try {
     return await readNote(notesDir, notePathFor(date), { tolerateInvalid: true });
@@ -172,18 +184,22 @@ function createCalendarRoutes({ config, db, indexer, now = () => new Date(), rev
         if ((existing?.hash || '') !== expectedHash) {
           throw httpError(409, '这天的备注已在其他地方修改，请刷新后合并更改。');
         }
-        if (!text.trim()) {
-          if (existing) await deleteNote(config.notesDir, notePath, { expectedHash: existing.hash });
-          return '';
-        }
         // 只替换正文，保留从普通笔记编辑器添加的 frontmatter。
         const eol = existing?.raw.includes('\r\n') ? '\r\n' : '\n';
         const prefix = existing ? existing.raw.slice(0, existing.raw.length - existing.body.length) : '';
+        const defaults = { title: date + ' 月历备注' };
+        if (!text.trim()) {
+          if (!existing) return '';
+          if (isDefaultHeader(prefix, defaults.title)) {
+            await deleteNote(config.notesDir, notePath, { expectedHash: existing.hash });
+            return '';
+          }
+        }
         const separator = prefix && !/[\r\n\uFEFF]$/.test(prefix) ? eol : '';
         const bodyText = existing && eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text;
         const content = existing
           ? { raw: prefix + separator + bodyText }
-          : { data: { title: date + ' 月历备注' }, body: text };
+          : { data: defaults, body: text };
         const written = await writeNote(config.notesDir, notePath, content, { exclusive: !existing, expectedHash: existing?.hash });
         return written.hash;
       });

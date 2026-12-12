@@ -25,7 +25,7 @@ const notes = {
   'calendar/day.md': ['讨论备忘', '[[baseline]]', []]
 };
 
-async function launch(t, readOnly) {
+async function launch(t, readOnly, fixture = notes) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-graph-window-'));
   const vault = path.join(root, 'vault'), user = path.join(root, 'user'), settings = path.join(user, 'workstation-data');
   let app;
@@ -33,7 +33,7 @@ async function launch(t, readOnly) {
     if (app) { await app.evaluate(({ app }) => app.exit(0)).catch(() => {}); await app.close().catch(() => {}); }
     await fs.rm(root, { recursive: true, force: true });
   });
-  for (const [id, [title, body, tags]] of Object.entries(notes)) {
+  for (const [id, [title, body, tags]] of Object.entries(fixture)) {
     const file = path.join(vault, 'notes', id);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, `---\ntitle: ${title}\ntags: ${JSON.stringify(tags)}\n---\n\n${body}\n`);
@@ -285,6 +285,23 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
     assert.ok(box.x >= 0 && box.x + box.width <= 361 && box.y + box.height <= 620);
   }
   assert.deepEqual(errors, []);
+});
+
+test('图谱搜索回车优先选中同名笔记，即使待建节点连接更多', { timeout: 30000 }, async t => {
+  const { page, visit } = await launch(t, false, {
+    'research/a.md': ['研究记录', '实验', []],
+    'research/b.md': ['记录乙', '[[研究记录]] 和 [[research/a]]', []],
+    'research/c.md': ['记录丙', '[[研究记录]]', []]
+  });
+  await visit('/graph');
+  await graphReady(page);
+  const search = page.getByRole('searchbox', { name: '搜索节点', exact: true });
+  for (const term of ['研究', '研究记录']) {
+    await search.fill(term);
+    await search.press('Enter');
+    assert.equal(await page.locator('.graph-search-count').textContent(), '2 个');
+    assert.equal(await page.locator('.graph-selection a').first().getAttribute('href'), '/note/research/a.md');
+  }
 });
 
 test('只读笔记与图谱均可定向复习，不提供卡片编辑和待建操作', { timeout: 45000 }, async t => {

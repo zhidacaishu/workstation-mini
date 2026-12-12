@@ -591,7 +591,19 @@
   $('[data-list-next]').addEventListener('click', () => { listPage++; renderList(); });
   directory.querySelector('input').addEventListener('input', () => { listPage = 0; renderList(); });
   search.addEventListener('input',updateSearch);
-  search.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && matches.size) { e.preventDefault(); centerOn(matches.values().next().value); } });
+  search.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing || !matches.size) return;
+    e.preventDefault();
+    // 同名待建双链的连接数可能更多。优先打开已存在的同名笔记，保留其他匹配的原有排名。
+    const term = search.value.trim().toLocaleLowerCase();
+    let target = matches.values().next().value;
+    for (const node of matches) {
+      if (node.type !== 'note') continue;
+      if (node.title.toLocaleLowerCase() === term) { target = node; break; }
+      if (target.type === 'missing' && node.title === target.title) target = node;
+    }
+    centerOn(target);
+  });
   selection.querySelector('button').addEventListener('click', () => { select(null); canvas.focus(); });
   for (const input of filterFields) input.addEventListener('change', () => {
     flags[input.dataset.filter] = input.checked; save();
