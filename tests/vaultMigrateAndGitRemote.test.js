@@ -141,7 +141,7 @@ test('Git 远端地址校验只接受安全的 HTTPS、ssh:// 与 SCP 形式', (
   }
 });
 
-test('Git 仓库状态检测、初始化、连接/更新和移除远端正常工作', async () => {
+test('Git 仓库初始化、连接、更新、移除和新增失败回滚兼容新旧 Git', async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-git-remote-'));
   try {
     const vault = path.join(root, 'vault');
@@ -165,13 +165,52 @@ test('Git 仓库状态检测、初始化、连接/更新和移除远端正常工
     assert.equal(updated.remoteName, 'origin');
     assert.equal(updated.remoteUrl, 'git@github.com:example/vault-v2.git');
 
-    const removed = await removeGitRemote(vault, 'origin');
+    const removals = [];
+    const runner = async (cmd, args, opts) => {
+      if (args[2] === 'remote' && args[3] === 'remove') removals.push(args.slice(4));
+      // 让新增的 backup 在写后核对时发现推送地址被重写，触发回滚。
+      if (args.includes('get-url') && args.includes('--push') && args.at(-1) === 'backup') {
+        return { stdout: 'https://mirror.example.com/vault.git\n' };
+      }
+      return runReal(cmd, args, opts);
+    };
+    const removed = await removeGitRemote(vault, 'origin', { runner });
     assert.equal(removed.remoteName, '');
     assert.equal(removed.remoteUrl, '');
     assert.equal(removed.remotes.length, 0);
+
+    const url = 'https://git.example.com/vault.git';
+    const listRemotes = () => execFileSync('git', ['-C', vault, 'remote'], { encoding: 'utf8' });
+    await assert.rejects(configureGitRemote(vault, url, { remoteName: 'backup', runner }), /已恢复原配置/);
+    assert.equal(listRemotes(), '');
+    assert.deepEqual(removals, [['origin'], ['backup']], '旧版 Git 移除普通名称时不接受 --');
+
+    execFileSync('git', ['-C', vault, 'remote', 'add', '--', '-x', url]);
+    await removeGitRemote(vault, '-x');
+    assert.equal(listRemotes(), '');
   } finally {
     await fsp.rm(root, { recursive: true, force: true });
   }
+});
+
+test('移除以 - 开头的远端遇到 Git 用法错误时用 -- 重试一次', async () => {
+  // 用固定的命令响应检查重试参数，避免模拟结果受本机 Git 版本影响。
+  let remote = '-y';
+  const attempts = [];
+  const runner = async (_cmd, args) => {
+    if (args.includes('--show-toplevel')) return { stdout: __dirname };
+    if (args.at(-1) === 'remote') return { stdout: remote };
+    if (args[2] === 'remote' && args[3] === 'remove') {
+      attempts.push(args.slice(4));
+      if (args[4] !== '--') throw Object.assign(new Error('unknown switch'), { code: 129 });
+      remote = '';
+    }
+    return { stdout: '' };
+  };
+
+  const removed = await removeGitRemote(__dirname, '-y', { runner });
+  assert.deepEqual(attempts, [['-y'], ['--', '-y']]);
+  assert.deepEqual(removed.remotes, []);
 });
 
 test('测试远端连接区分空仓库、有分支仓库、鉴权失败与仓库不存在', async () => {
@@ -410,11 +449,27 @@ test('P0-3 / P1-11 / P1-12 多远端推送目标真实解析、脱敏旧凭据�
 
 test('同一远端配置多个 url 时真实报告首条拉取地址与全部推送地址，更新时统一替换不报错', async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-git-multi-url-'));
+
+  function initRepo(name, origin, branch = 'main') {
+    const vault = path.join(root, name);
+    execFileSync('git', ['init', '-q', '-b', branch, vault]);
+    if (origin) execFileSync('git', ['-C', vault, 'remote', 'add', 'origin', origin]);
+    return vault;
+  }
+
+  function failPushUrlRemoval({ persistent = false } = {}) {
+    let failed = false;
+    return async (cmd, args, opts) => {
+      if ((!failed || persistent) && args.includes('--unset-all') && args.includes('remote.origin.pushurl')) {
+        failed = true;
+        throw Object.assign(new Error('lock failed'), { code: 4, stderr: 'fatal: could not lock config file' });
+      }
+      return runReal(cmd, args, opts);
+    };
+  }
+
   try {
-    const vault = path.join(root, 'vault');
-    await fsp.mkdir(path.join(vault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'main', vault]);
-    execFileSync('git', ['-C', vault, 'remote', 'add', 'origin', 'https://github.com/example/primary.git']);
+    const vault = initRepo('vault', 'https://github.com/example/primary.git');
     execFileSync('git', ['-C', vault, 'config', '--add', 'remote.origin.url', 'https://github.com/example/mirror.git']);
 
     const inspected = await inspectGitRepository(vault);
@@ -434,10 +489,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
 
     // pushInsteadOf 重写规则：探测时应如实上报 Git 解析后的实际推送地址；
     // 尝试将 origin 改为受 pushInsteadOf 影响的新地址时，必须在写前拒绝且保持原 origin 地址不变。
-    const rewriteVault = path.join(root, 'vault-rewrite');
-    await fsp.mkdir(path.join(rewriteVault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'main', rewriteVault]);
-    execFileSync('git', ['-C', rewriteVault, 'remote', 'add', 'origin', 'https://original.example/repo.git']);
+    const rewriteVault = initRepo('vault-rewrite', 'https://original.example/repo.git');
     execFileSync('git', ['-C', rewriteVault, 'config', '--local', 'url.https://write.example/.pushInsteadOf', 'https://read.example/']);
     await assert.rejects(
       () => configureGitRemote(rewriteVault, 'https://read.example/repo.git', { remoteName: 'origin' }),
@@ -455,24 +507,12 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
     assert.equal(rewritten.hasCustomPushUrl, true);
 
     // 清除旧 pushurl 时遇到非 exit 5 写错，必须回滚原 url 与 pushurl；若回滚本身也失败，绝不谎报已恢复。
-    const { execFile } = require('node:child_process');
-    const realRun = require('node:util').promisify(execFile);
-    const pushFailVault = path.join(root, 'vault-pushurl-fail');
-    await fsp.mkdir(path.join(pushFailVault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'main', pushFailVault]);
-    execFileSync('git', ['-C', pushFailVault, 'remote', 'add', 'origin', 'https://old-fetch.example/repo.git']);
+    const pushFailVault = initRepo('vault-pushurl-fail', 'https://old-fetch.example/repo.git');
     execFileSync('git', ['-C', pushFailVault, 'remote', 'set-url', '--push', 'origin', 'https://old-push.example/repo.git']);
-    let pushUnsetFailedOnce = false;
     await assert.rejects(
       () => configureGitRemote(pushFailVault, 'https://new.example/repo.git', {
         remoteName: 'origin',
-        runner: async (cmd, args, opts) => {
-          if (args.includes('--unset-all') && args.includes('remote.origin.pushurl') && !pushUnsetFailedOnce) {
-            pushUnsetFailedOnce = true;
-            throw Object.assign(new Error('lock failed'), { code: 4, stderr: 'fatal: could not lock config file' });
-          }
-          return realRun(cmd, args, opts);
-        }
+        runner: failPushUrlRemoval()
       }),
       /已恢复原配置/
     );
@@ -483,32 +523,18 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
     await assert.rejects(
       () => configureGitRemote(pushFailVault, 'https://new.example/repo.git', {
         remoteName: 'origin',
-        runner: async (cmd, args, opts) => {
-          if (args.includes('--unset-all') && args.includes('remote.origin.pushurl')) {
-            throw Object.assign(new Error('locked'), { code: 4, stderr: 'fatal: locked' });
-          }
-          return realRun(cmd, args, opts);
-        }
+        runner: failPushUrlRemoval({ persistent: true })
       }),
       /自动恢复原配置失败/
     );
 
     // 远端原本仅配置了 pushurl（无 remote.origin.url）：若清理 pushurl 失败，回滚必须移除新写入的 remote.origin.url 并保留原 pushurl。
-    const pushOnlyVault = path.join(root, 'vault-push-only');
-    await fsp.mkdir(path.join(pushOnlyVault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'main', pushOnlyVault]);
+    const pushOnlyVault = initRepo('vault-push-only');
     execFileSync('git', ['-C', pushOnlyVault, 'config', '--local', 'remote.origin.pushurl', 'https://push-only.example/repo.git']);
-    let pushOnlyUnsetFailedOnce = false;
     await assert.rejects(
       () => configureGitRemote(pushOnlyVault, 'https://new-unified.example/repo.git', {
         remoteName: 'origin',
-        runner: async (cmd, args, opts) => {
-          if (args.includes('--unset-all') && args.includes('remote.origin.pushurl') && !pushOnlyUnsetFailedOnce) {
-            pushOnlyUnsetFailedOnce = true;
-            throw Object.assign(new Error('lock failed'), { code: 4, stderr: 'fatal: could not lock config file' });
-          }
-          return realRun(cmd, args, opts);
-        }
+        runner: failPushUrlRemoval()
       }),
       /已恢复原配置/
     );
@@ -527,7 +553,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
           if (args.includes('--local') && args.includes('--get-all') && args.includes('remote.origin.pushurl')) {
             throw Object.assign(new Error('timeout'), { code: 124, stderr: 'timed out reading config' });
           }
-          return realRun(cmd, args, opts);
+          return runReal(cmd, args, opts);
         }
       }),
       /无法读取现有远端配置/
@@ -546,7 +572,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
           if (args.includes('rev-parse') && args.includes('--git-path')) {
             throw Object.assign(new Error('rev-parse failed'), { code: 128, stderr: 'fatal: unable to resolve git-path' });
           }
-          return realRun(cmd, args, opts);
+          return runReal(cmd, args, opts);
         }
       }),
       /无法定位本地 Git 主配置文件/
@@ -563,7 +589,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
           if (args.includes('--show-origin') && args.includes('remote.origin.url')) {
             return { stdout: `local\0file:${path.join(pushFailVault, 'nonexistent-missing-config')}\0https://old-fetch.example/repo.git\0`, stderr: '' };
           }
-          return realRun(cmd, args, opts);
+          return runReal(cmd, args, opts);
         }
       }),
       /无法解析远端/
@@ -571,10 +597,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
     assert.equal(setUrlAttemptedOnOriginFail, false, '来源路径 realpath 失败时绝不能执行 remote set-url');
 
     // 原 pushurl 含尾随空格时，写后核对失败触发回滚必须按 --null 无损恢复原值，不得丢失尾随空格。
-    const spacePushVault = path.join(root, 'vault-space-pushurl');
-    await fsp.mkdir(path.join(spacePushVault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'main', spacePushVault]);
-    execFileSync('git', ['-C', spacePushVault, 'remote', 'add', 'origin', 'https://space-fetch.example/repo.git']);
+    const spacePushVault = initRepo('vault-space-pushurl', 'https://space-fetch.example/repo.git');
     execFileSync('git', ['-C', spacePushVault, 'config', '--local', '--add', '--', 'remote.origin.pushurl', '/Volumes/backups/mirror ']);
     await assert.rejects(
       () => configureGitRemote(spacePushVault, 'https://space-new.example/repo.git', {
@@ -583,7 +606,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
           if (args.includes('get-url') && args.includes('--push')) {
             throw Object.assign(new Error('probe failed'), { code: 2, stderr: 'forced get-url fail' });
           }
-          return realRun(cmd, args, opts);
+          return runReal(cmd, args, opts);
         }
       }),
       /已恢复原配置/
@@ -592,10 +615,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
     assert.equal(Buffer.compare(restoredRawPushUrl, Buffer.from('/Volumes/backups/mirror \0', 'utf8')), 0, '回滚必须按原始字节保留原 pushurl 末尾空格');
 
     // 原配置含非 UTF-8 原始字节（如 0xE9）：无法经字符串参数无损回滚，必须在首次写入前中止且原字节完好无损。
-    const nonUtf8Vault = path.join(root, 'vault-non-utf8-pushurl');
-    await fsp.mkdir(path.join(nonUtf8Vault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'main', nonUtf8Vault]);
-    execFileSync('git', ['-C', nonUtf8Vault, 'remote', 'add', 'origin', 'https://utf8-fetch.example/repo.git']);
+    const nonUtf8Vault = initRepo('vault-non-utf8-pushurl', 'https://utf8-fetch.example/repo.git');
     const rawPushBytes = Buffer.concat([Buffer.from('/tmp/old-'), Buffer.from([0xe9]), Buffer.from('-mirror')]);
     const cfgPath = path.join(nonUtf8Vault, '.git', 'config');
     const existingCfg = await fsp.readFile(cfgPath);
@@ -606,7 +626,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
         remoteName: 'origin',
         runner: async (cmd, args, opts) => {
           if (args.includes('set-url') || args.includes('--replace-all') || args.includes('--unset-all')) nonUtf8WriteCalls += 1;
-          return realRun(cmd, args, opts);
+          return runReal(cmd, args, opts);
         }
       }),
       /非 UTF-8 原始字节/
@@ -618,23 +638,12 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
     // POSIX 上尾随空格的外部配置文件（.git/config ）与主配置 .git/config 是不同文件，不得因 trim() 放行写入；
     // 同时覆盖仓库目录名末尾带反斜杠（vault\）与目录名内含换行（line1\nline2）时均能正常更新已有远端。
     if (process.platform !== 'win32') {
-      const backslashVault = path.join(root, 'vault\\');
-      await fsp.mkdir(path.join(backslashVault, 'notes'), { recursive: true });
-      execFileSync('git', ['init', '-q', '-b', 'main', backslashVault]);
-      execFileSync('git', ['-C', backslashVault, 'remote', 'add', 'origin', 'https://bs-before.example/repo.git']);
-      const bsUpdated = await configureGitRemote(backslashVault, 'https://bs-after.example/repo.git', { remoteName: 'origin' });
-      assert.equal(bsUpdated.remoteUrl, 'https://bs-after.example/repo.git');
-
-      const lfVault = path.join(root, 'vault-line1\nline2');
-      await fsp.mkdir(path.join(lfVault, 'notes'), { recursive: true });
-      execFileSync('git', ['init', '-q', '-b', 'main', lfVault]);
-      execFileSync('git', ['-C', lfVault, 'remote', 'add', 'origin', 'https://lf-before.example/repo.git']);
-      const lfUpdated = await configureGitRemote(lfVault, 'https://lf-after.example/repo.git', { remoteName: 'origin' });
-      assert.equal(lfUpdated.remoteUrl, 'https://lf-after.example/repo.git');
-      const trailSpaceVault = path.join(root, 'vault-include-trailing-space');
-      await fsp.mkdir(path.join(trailSpaceVault, 'notes'), { recursive: true });
-      execFileSync('git', ['init', '-q', '-b', 'main', trailSpaceVault]);
-      execFileSync('git', ['-C', trailSpaceVault, 'remote', 'add', 'origin', 'https://github.com/example/local.git']);
+      for (const name of ['vault\\', 'vault-line1\nline2']) {
+        const specialVault = initRepo(name, 'https://before.example/repo.git');
+        const result = await configureGitRemote(specialVault, 'https://after.example/repo.git', { remoteName: 'origin' });
+        assert.equal(result.remoteUrl, 'https://after.example/repo.git', name);
+      }
+      const trailSpaceVault = initRepo('vault-include-trailing-space', 'https://github.com/example/local.git');
       const trailingSpaceConfig = path.join(trailSpaceVault, '.git', 'config ');
       await fsp.writeFile(trailingSpaceConfig, '[remote "origin"]\n\turl = https://github.com/example/trailing-space.git\n');
       execFileSync('git', ['-C', trailSpaceVault, 'config', '--local', 'include.path', trailingSpaceConfig]);
@@ -644,13 +653,10 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
       );
 
       // POSIX 上 .git/hop 指向外部子目录时，include.path = hop/../config 指向外部配置：不得因 path.resolve 提前折叠 hop/.. 误判为 .git/config，且写入次数必须为 0。
-      const hopVault = path.join(root, 'vault-hop-include');
+      const hopVault = initRepo('vault-hop-include', 'https://github.com/example/local-hop.git');
       const extDir = path.join(root, 'ext-hop-holder');
-      await fsp.mkdir(path.join(hopVault, 'notes'), { recursive: true });
       await fsp.mkdir(path.join(extDir, 'sub'), { recursive: true });
       await fsp.writeFile(path.join(extDir, 'config'), '[remote "origin"]\n\turl = https://github.com/example/ext-hop.git\n');
-      execFileSync('git', ['init', '-q', '-b', 'main', hopVault]);
-      execFileSync('git', ['-C', hopVault, 'remote', 'add', 'origin', 'https://github.com/example/local-hop.git']);
       await fsp.symlink(path.join(extDir, 'sub'), path.join(hopVault, '.git', 'hop'));
       execFileSync('git', ['-C', hopVault, 'config', '--local', 'include.path', 'hop/../config']);
       let hopWriteCalls = 0;
@@ -659,7 +665,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
           remoteName: 'origin',
           runner: async (cmd, args, opts) => {
             if (args.includes('set-url') || args.includes('--replace-all') || args.includes('--unset-all')) hopWriteCalls += 1;
-            return realRun(cmd, args, opts);
+            return runReal(cmd, args, opts);
           }
         }),
         /include\.path/
@@ -667,9 +673,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
       assert.equal(hopWriteCalls, 0, 'hop/../config 外部 include 必须在写前拦截，写入次数必须为 0');
 
       // 仓库目录名末尾带 CR（\r）时，POSIX 仅剥离行尾 LF，inspectGitRepository 必须准确识别 isRepo: true。
-      const crRepoDir = path.join(root, 'cr-vault\r');
-      await fsp.mkdir(path.join(crRepoDir, 'notes'), { recursive: true });
-      execFileSync('git', ['init', '-q', '-b', 'main', crRepoDir]);
+      const crRepoDir = initRepo('cr-vault\r');
       const crInfo = await inspectGitRepository(crRepoDir);
       assert.equal(crInfo.isRepo, true, '末尾带 CR 的仓库根目录也应被识别为 Git 仓库');
     }
@@ -690,10 +694,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
     assert.equal(zhUpdated.remoteUrl, 'https://github.com/example/zh-after.git');
 
     // 多 URL 远端保留首个拉取地址、仅移除额外推送镜像时，必须保留仍有效的分支跟踪配置（branch.local.remote/merge）。
-    const keepTrackVault = path.join(root, 'vault-keep-tracking');
-    await fsp.mkdir(path.join(keepTrackVault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'local', keepTrackVault]);
-    execFileSync('git', ['-C', keepTrackVault, 'remote', 'add', 'origin', 'https://primary.example/repo.git']);
+    const keepTrackVault = initRepo('vault-keep-tracking', 'https://primary.example/repo.git', 'local');
     execFileSync('git', ['-C', keepTrackVault, 'config', '--local', '--add', 'remote.origin.url', 'https://mirror.example/repo.git']);
     execFileSync('git', ['-C', keepTrackVault, 'config', '--local', 'branch.local.remote', 'origin']);
     execFileSync('git', ['-C', keepTrackVault, 'config', '--local', 'branch.local.merge', 'refs/heads/shared']);
@@ -702,10 +703,7 @@ test('同一远端配置多个 url 时真实报告首条拉取地址与全部推
     assert.equal(execFileSync('git', ['-C', keepTrackVault, 'config', '--local', '--get', 'branch.local.merge'], { encoding: 'utf8' }).trim(), 'refs/heads/shared');
 
     // include.path 中包含的远端 URL：--local 无法修改，应明确拒绝而不是假装统一成功。
-    const includeVault = path.join(root, 'vault-include');
-    await fsp.mkdir(path.join(includeVault, 'notes'), { recursive: true });
-    execFileSync('git', ['init', '-q', '-b', 'main', includeVault]);
-    execFileSync('git', ['-C', includeVault, 'remote', 'add', 'origin', 'https://github.com/example/local.git']);
+    const includeVault = initRepo('vault-include', 'https://github.com/example/local.git');
     const extraConfig = path.join(root, 'extra.gitconfig');
     await fsp.writeFile(extraConfig, '[remote "origin"]\n\turl = https://github.com/example/mirror-included.git\n');
     execFileSync('git', ['-C', includeVault, 'config', '--local', 'include.path', extraConfig]);
@@ -1364,9 +1362,6 @@ test('资料库迁移：拦截含附加 worktree 的主工作树、复制期间�
 
     // 9b. macOS 目录 xattr 复制枚举失败传播错误，以及暂存目录 xattr 摘要不匹配时中止迁移。
     if (process.platform === 'darwin') {
-      const { execFile } = require('node:child_process');
-      const realXattrRun = require('node:util').promisify(execFile);
-
       const xattrFailSrc = path.join(root, 'dir-xattr-enum-fail-src');
       const xattrFailDst = path.join(root, 'dir-xattr-enum-fail-dst');
       await fsp.mkdir(path.join(xattrFailSrc, 'notes'), { recursive: true });
@@ -1383,7 +1378,7 @@ test('资料库迁移：拦截含附加 worktree 的主工作树、复制期间�
             listCalls += 1;
             if (listCalls === 2) throw new Error('xattr list transient failure');
           }
-          return realXattrRun(cmd, args, opts);
+          return runReal(cmd, args, opts);
         }
       }), /xattr list transient failure/);
       assert.deepEqual(await fsp.readdir(xattrFailDst), []);
@@ -1396,7 +1391,7 @@ test('资料库迁移：拦截含附加 worktree 的主工作树、复制期间�
         xattrRunner: async (cmd, args, opts) => {
           // 模拟写入目录 xattr 未生效：暂存目录摘要核对必须发现丢失并中止迁移。
           if (args[0] === '-w') return { stdout: '', stderr: '' };
-          return realXattrRun(cmd, args, opts);
+          return runReal(cmd, args, opts);
         }
       }), /无法完整保留目录扩展属性/);
       assert.deepEqual(await fsp.readdir(xattrDropDst), []);
@@ -1507,12 +1502,6 @@ test('资料库迁移：拦截含附加 worktree 的主工作树、复制期间�
   }
 });
 
-function deferredSignal() {
-  let resolve;
-  const promise = new Promise(res => { resolve = res; });
-  return { promise, resolve };
-}
-
 async function createSourceVault(source) {
   await fsp.mkdir(path.join(source, 'notes'), { recursive: true });
   await fsp.mkdir(path.join(source, 'cards'), { recursive: true });
@@ -1524,78 +1513,6 @@ async function createSourceVault(source) {
   execFileSync('git', ['-C', source, 'add', '-A']);
   execFileSync('git', ['-C', source, 'commit', '-q', '-m', 'init']);
 }
-
-test('移除远端与新增远端的回滚兼容新旧 Git：名字正常时不带 --，以 - 开头的名字在新版 Git 上改用 --', async () => {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-git-remove-compat-'));
-  try {
-    const vault = path.join(root, 'vault');
-    await fsp.mkdir(vault, { recursive: true });
-    await initGitRepository(vault);
-    const calls = [];
-    let spoofPushUrl = false;
-    const runner = async (cmd, args, opts) => {
-      calls.push(args);
-      // 模拟全局 pushInsteadOf 一类的外部配置：写入后核对推送地址不一致，触发回滚。
-      if (spoofPushUrl && args.includes('get-url') && args.includes('--push')) {
-        return { stdout: 'https://mirror.example.com/vault.git\n', stderr: '' };
-      }
-      return runReal(cmd, args, opts);
-    };
-    const removeCalls = () => calls.filter(args => {
-      const at = args.indexOf('remote');
-      return at >= 0 && args[at + 1] === 'remove';
-    });
-    const listRemotes = () => execFileSync('git', ['-C', vault, 'remote'], { encoding: 'utf8' }).trim();
-
-    // 新加远端写后核对失败：回滚要能真正删掉刚加的远端（Git 2.38 之前带 -- 会删不掉）。
-    spoofPushUrl = true;
-    await assert.rejects(
-      () => configureGitRemote(vault, 'https://git.example.com/vault.git', { runner }),
-      /已恢复原配置/
-    );
-    spoofPushUrl = false;
-    assert.equal(listRemotes(), '', '新加的远端必须被回滚掉');
-
-    await configureGitRemote(vault, 'https://git.example.com/vault.git', { runner });
-    const removed = await removeGitRemote(vault, 'origin', { runner });
-    assert.equal(removed.remotes.length, 0);
-    assert.equal(removeCalls().length, 2);
-    for (const args of removeCalls()) {
-      assert.equal(args.includes('--'), false, `名字正常时 git remote remove 不能带 --：${args.join(' ')}`);
-    }
-
-    // 以 - 开头的远端名（只可能在命令行里建）在本机 Git 上照样能删。
-    execFileSync('git', ['-C', vault, 'remote', 'add', '--', '-x', 'https://git.example.com/x.git']);
-    await removeGitRemote(vault, '-x', { runner });
-    assert.equal(listRemotes(), '');
-
-    // 模拟 Git 2.38 起的行为：不带 -- 时把 -y 当成选项报用法错误（退出码 129），用 -- 隔开才删。
-    // 带 -- 的那次交给本机真实的 Git 执行：新版直接认 --；旧版不认（同样报 129），再去掉 -- 执行，
-    // 这样不论本机是哪个版本，模拟出来的都是新版 Git 的行为。
-    execFileSync('git', ['-C', vault, 'remote', 'add', '--', '-y', 'https://git.example.com/y.git']);
-    const modernCalls = [];
-    const modernGit = async (cmd, args, opts) => {
-      const at = args.indexOf('remote');
-      if (at >= 0 && args[at + 1] === 'remove') {
-        modernCalls.push(args.slice(at));
-        const rest = args.slice(at + 2);
-        if (rest[0] === '--') {
-          return runReal(cmd, args, opts).catch(error => {
-            if (Number(error?.code) !== 129) throw error;
-            return runReal(cmd, [...args.slice(0, at + 2), ...rest.slice(1)], opts);
-          });
-        }
-        if (rest[0].startsWith('-')) throw Object.assign(new Error(`error: unknown switch '${rest[0].slice(1)}'`), { code: 129 });
-      }
-      return runReal(cmd, args, opts);
-    };
-    await removeGitRemote(vault, '-y', { runner: modernGit });
-    assert.deepEqual(modernCalls, [['remote', 'remove', '-y'], ['remote', 'remove', '--', '-y']]);
-    assert.equal(listRemotes(), '');
-  } finally {
-    await fsp.rm(root, { recursive: true, force: true });
-  }
-});
 
 test('迁移日志按次记录：只接受合法记录，不覆盖旧记录，阶段推进、提醒标记、损坏与清除都按预期处理', async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ws-migrate-journal-unit-'));
@@ -1716,7 +1633,7 @@ test('进程在复制或发布途中被杀：凭迁移日志删掉暂存目录�
     // 1. 复制完、发布前被杀：钩子永不返回，进程就停在这里，迁移自己的清理不会运行。
     const target = path.join(root, 'dst-copying');
     await fsp.mkdir(target);
-    const reachedPublish = deferredSignal();
+    const reachedPublish = Promise.withResolvers();
     migrateVaultContents({
       sourceDir: source,
       targetDir: target,
@@ -1734,7 +1651,7 @@ test('进程在复制或发布途中被杀：凭迁移日志删掉暂存目录�
     // 2. 发布到一半被杀：只删暂存目录，已移进目标目录的项不自动删除（交给用户处理）。
     const target2 = path.join(root, 'dst-publishing');
     await fsp.mkdir(target2);
-    const reachedSecond = deferredSignal();
+    const reachedSecond = Promise.withResolvers();
     let entries = 0;
     migrateVaultContents({
       sourceDir: source,
@@ -1823,7 +1740,7 @@ test('复制完成后切换失败：副本原样时先记下撤销、先删 .git
     const halfway = path.join(root, 'dst-halfway');
     await fsp.mkdir(halfway);
     const second = await migrateVaultContents({ sourceDir: source, targetDir: halfway, journal });
-    const reachedNotes = deferredSignal();
+    const reachedNotes = Promise.withResolvers();
     fsp.unlink = async file => {
       if (file.startsWith(halfway + path.sep) && !file.includes(`${path.sep}.git${path.sep}`)) {
         reachedNotes.resolve();
