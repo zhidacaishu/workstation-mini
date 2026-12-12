@@ -10,8 +10,12 @@ const { toLocalDate } = require('./templates');
 const CARD_LINKS_CACHE_LIMIT = 2048;
 const CARD_LINKS_MAX_FIELD_CHARS = 4096;
 const CARD_LINKS_MAX_TOTAL_CHARS = 1_000_000;
-const fieldLinksCache = new Map();
-let fieldLinksCacheChars = 0;
+// 卡组通常按相同顺序整批访问。超出容量后保留已解析的字段，避免循环逐出
+// 下一张马上要读的卡片。卡组变化时由复习服务整体丢弃，不跨资料库保留文本。
+function createCardLinkResolver() {
+  const cache = { fields: new Map(), chars: 0 };
+  return (card, resolver) => cardNotePaths(card, resolver, cache);
+}
 const EMPTY_LINKS = Object.freeze([]);
 
 function estimateDescriptorsChars(descriptors) {
@@ -23,17 +27,10 @@ function estimateDescriptorsChars(descriptors) {
   return chars;
 }
 
-function extractFieldLinkDescriptors(field) {
+function extractFieldLinkDescriptors(field, cache) {
   if (!field || !field.includes('[[')) return EMPTY_LINKS;
-  const cacheable = field.length <= CARD_LINKS_MAX_FIELD_CHARS;
-  if (cacheable) {
-    const cached = fieldLinksCache.get(field);
-    if (cached !== undefined) {
-      fieldLinksCache.delete(field);
-      fieldLinksCache.set(field, cached);
-      return cached.value;
-    }
-  }
+  const cacheable = cache && field.length <= CARD_LINKS_MAX_FIELD_CHARS;
+  if (cacheable && cache.fields.has(field)) return cache.fields.get(field);
   const masked = maskMath(maskCode(stripMachineDirectives(field)));
   const descriptors = [];
   if (masked.includes('[[')) {
@@ -48,16 +45,12 @@ function extractFieldLinkDescriptors(field) {
     }
   }
   const value = descriptors.length ? descriptors : EMPTY_LINKS;
-  if (cacheable) {
+  if (cacheable && cache.fields.size < CARD_LINKS_CACHE_LIMIT) {
     const cost = field.length + estimateDescriptorsChars(value);
-    while (fieldLinksCache.size >= CARD_LINKS_CACHE_LIMIT || fieldLinksCacheChars + cost > CARD_LINKS_MAX_TOTAL_CHARS) {
-      const oldest = fieldLinksCache.entries().next().value;
-      if (!oldest) break;
-      fieldLinksCache.delete(oldest[0]);
-      fieldLinksCacheChars -= oldest[1].cost;
+    if (cache.chars + cost <= CARD_LINKS_MAX_TOTAL_CHARS) {
+      cache.fields.set(field, value);
+      cache.chars += cost;
     }
-    fieldLinksCache.set(field, { value, cost });
-    fieldLinksCacheChars += cost;
   }
   return value;
 }
@@ -65,8 +58,8 @@ function extractFieldLinkDescriptors(field) {
 const EXCERPT_LENGTH = 168;
 
 // 阅读正文和浏览双链只需笔记索引；卡组或复习日志暂时不可读时，单独提示卡片状态。
-async function readContextCards(review) {
-  try { return await review.withStates(); }
+async function readContextCards(review, options) {
+  try { return await review.withStates(options); }
   catch { return null; }
 }
 
@@ -117,10 +110,10 @@ function extractBacklinkContexts(bodyRaw, targetPath, resolver, { maxOccurrences
 }
 
 // 正反面独立解析：背面的围栏或公式不能与正面未闭合的定界符配对。
-function cardNotePaths(card, resolver) {
+function cardNotePaths(card, resolver, cache) {
   const paths = new Set();
-  const frontLinks = extractFieldLinkDescriptors(card.front);
-  const backLinks = extractFieldLinkDescriptors(card.back);
+  const frontLinks = extractFieldLinkDescriptors(card.front, cache);
+  const backLinks = extractFieldLinkDescriptors(card.back, cache);
   for (let listIndex = 0; listIndex < 2; listIndex += 1) {
     const list = listIndex === 0 ? frontLinks : backLinks;
     for (let i = 0; i < list.length; i += 1) {
@@ -140,10 +133,12 @@ function cardNotePaths(card, resolver) {
   return paths;
 }
 
-function linkedCardsForNote(cardsWithStates, notePath, resolver, { nowIso = new Date().toISOString(), today = toLocalDate(new Date(nowIso)) } = {}) {
+function linkedCardsForNote(cardsWithStates, notePath, resolver, {
+  nowIso = new Date().toISOString(), today = toLocalDate(new Date(nowIso)), pathsFor = cardNotePaths
+} = {}) {
   const result = { cards: [], total: 0, dueCount: 0, freshCount: 0, activeCount: 0, fragileCount: 0 };
   for (const card of cardsWithStates) {
-    if (!cardNotePaths(card, resolver).has(notePath)) continue;
+    if (!pathsFor(card, resolver).has(notePath)) continue;
     const { state } = card;
     const fragile = !card.suspended && state.lapses >= 2;
     const status = card.suspended ? 'suspended' : state.state === State.New ? 'new' : state.due <= nowIso ? 'due' : 'learned';
@@ -168,4 +163,4 @@ function linkedCardsForNote(cardsWithStates, notePath, resolver, { nowIso = new 
   return result;
 }
 
-module.exports = { extractBacklinkContexts, cardNotePaths, linkedCardsForNote, readContextCards };
+module.exports = { createCardLinkResolver, extractBacklinkContexts, cardNotePaths, linkedCardsForNote, readContextCards };

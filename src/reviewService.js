@@ -2,15 +2,16 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 
 const { loadAllCards, listCardFiles } = require('./cards');
-const { createReviewStore, replay, newCardStateFromIso, State } = require('./review');
+const { createReviewStore, replay, replaySingleAddition, newCardStateFromIso, State } = require('./review');
 const { buildIndexResolver } = require('./vault/wikilink');
-const { cardNotePaths } = require('./noteContext');
+const { createCardLinkResolver } = require('./noteContext');
 const { buildReviewOverview } = require('./reviewOverview');
 
 // 一次学习会话里最多引入多少张新卡。没有上限的话，新建一批卡片的当天
 // 会被几百张新卡淹没，接下来几天的复习量也跟着爆掉。
 const DEFAULT_NEW_LIMIT = 20;
 const STAT_CONCURRENCY = 32;
+const NOTE_LINK_LIMIT = 20000;
 
 function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
   const store = createReviewStore({ vaultDir, device, now });
@@ -18,6 +19,8 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
   // 卡片文件的解析结果缓存。个人卡库就几千张，全量解析是毫秒级，
   // 但每次请求都重读磁盘没必要 —— 用目录里最新的 mtime 做失效判断。
   let cache = { signature: '', cards: [], failures: [] };
+  let resolveLinks = createCardLinkResolver();
+  const cardNotePaths = (card, resolver) => resolveLinks(card, resolver);
 
   async function cardsSignature() {
     const dirErrors = [];
@@ -45,6 +48,7 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
       const failures = [];
       const cards = await loadAllCards(vaultDir, { onError: failure => failures.push(failure) });
       cache = { signature, cards, failures };
+      resolveLinks = createCardLinkResolver();
     }
     return cache.cards;
   }
@@ -82,37 +86,62 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
     const [cards, log] = await Promise.all([allCards(), store.snapshot()]);
     if (replayed.generation !== log.generation || replayed.cards !== cards) {
       const events = migrateEvents(log.events, cards);
+      const updated = replayed.cards === cards && replaySingleAddition(replayed, events);
       replayed = {
         generation: log.generation,
         cards,
         events,
-        states: replay(events, cards.map(card => card.id), { alreadyActive: true })
+        states: updated || replay(events, cards.map(card => card.id), { alreadyActive: true })
       };
     }
     return replayed;
   }
 
-  // 今日页每次打开都要；日志、卡片和日期都没变时直接复用上一次的结果。
-  let overviewCache = { replayed: null, today: '', value: null };
-
   /** 今日页的复习记录（近半年每天复习了几张、近 30 天概况）和接下来 7 天每天到期多少张。 */
   async function overview(today) {
     const current = await replayedStates();
-    if (overviewCache.replayed !== current || overviewCache.today !== today) {
-      overviewCache = {
-        replayed: current,
+    // 概况随本次重放结果释放，连续评分不再额外留着上一次今日页的整份状态。
+    if (!current.overview || current.overview.today !== today) {
+      current.overview = {
         today,
         value: buildReviewOverview({ events: current.events, cards: current.cards, states: current.states, today })
       };
     }
-    return overviewCache.value;
+    return current.overview.value;
+  }
+
+  // 连续阅读笔记时，不必每篇都克隆全部卡片并重新解析所有链接。只缓存卡片引用，
+  // 评分状态仍取当前快照。卡组替换后重建，旧笔记目录失效后对应的表可被回收。
+  function noteCandidates(current, resolver, note) {
+    const lookup = current.links ??= new WeakMap();
+    if (!lookup.has(resolver)) {
+      const byNote = new Map();
+      let count = 0;
+      for (const card of current.cards) {
+        for (const path of cardNotePaths(card, resolver)) {
+          if (++count > NOTE_LINK_LIMIT) {
+            // 关联过多时，让阅读页照常从完整卡组筛选，不截断结果。
+            lookup.set(resolver, null);
+            return current.cards;
+          }
+          if (!byNote.has(path)) byNote.set(path, []);
+          byNote.get(path).push(card);
+        }
+      }
+      lookup.set(resolver, byNote);
+    }
+    const byNote = lookup.get(resolver);
+    return byNote ? byNote.get(note) || [] : current.cards;
   }
 
   /** 卡片本体 + 重放算出的状态。没复习过的卡是「新卡」，立刻可学。 */
-  async function withStates() {
-    const { cards, states } = await replayedStates();
+  async function withStates({ ids, note, resolver } = {}) {
+    const current = await replayedStates();
+    const { cards, states } = current;
     const nowIso = now().toISOString();
-    return cards.map(card => ({
+    const selected = ids ? cards.filter(card => ids.has(card.id))
+      : note && resolver ? noteCandidates(current, resolver, note) : cards;
+    return selected.map(card => ({
       ...card,
       state: states.get(card.id) || newCardStateFromIso(nowIso)
     }));
@@ -250,7 +279,7 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
     });
   }
 
-  return { allCards, withStates, counts, queue, stats, overview, answer, undo: eventId => store.undo(eventId), store };
+  return { allCards, withStates, cardNotePaths, counts, queue, stats, overview, answer, undo: eventId => store.undo(eventId), store };
 }
 
 module.exports = { createReviewService, DEFAULT_NEW_LIMIT };

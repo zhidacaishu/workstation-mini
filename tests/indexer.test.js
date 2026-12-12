@@ -1273,3 +1273,46 @@ test('排队中的全量扫描会合并：轮询再多也最多一个在等，�
     assert.equal(walks, 3);
   } finally { await ctx.cleanup(); }
 });
+
+test('批量建索引中途写入失败时整批回滚，重试与完整重建一致', async t => {
+  const ctx = await setup();
+  t.after(ctx.cleanup);
+  for (const file of ['a.md', 'b.md']) {
+    await writeNote(ctx.vaultDir, file, { body: '# 标题\n\n[[目标]]\n- [ ] 任务', data: { tags: ['回滚'] } });
+  }
+  const before = snapshot(ctx.db);
+  ctx.db.raw.exec(`CREATE TRIGGER fail_task BEFORE INSERT ON tasks WHEN NEW.path = 'b.md'
+    BEGIN SELECT RAISE(ABORT, 'failed task'); END`);
+  await assert.rejects(ctx.indexer.scan(), /failed task/);
+  assert.deepEqual(snapshot(ctx.db), before);
+  ctx.db.raw.exec('DROP TRIGGER fail_task');
+  await ctx.indexer.retry();
+  assert.equal(ctx.db.countNotes(), 2);
+  const retried = snapshot(ctx.db);
+  await rebuildIndex(ctx);
+  assert.deepEqual(snapshot(ctx.db), retried);
+});
+
+test('双链标题快照不暴露回滚数据，能看到其他连接提交的新标题', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-title-snapshot-'));
+  const file = path.join(root, 'index.db');
+  const first = openDatabase(file);
+  const second = openDatabase(file);
+  t.after(async () => {
+    first.close();
+    second.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await writeNote(root, 'test.md', { body: '# 开始' });
+  await createIndexer({ db: first, vaultDir: root }).scan();
+  const title = () => first.listNoteTitles()[0].title;
+  assert.equal(title(), '开始');
+  assert.throws(() => first.inTransaction(() => {
+    first.raw.exec("UPDATE notes SET title_raw = '未提交'");
+    assert.equal(title(), '未提交');
+    throw new Error('rollback');
+  }), /rollback/);
+  assert.equal(title(), '开始');
+  second.raw.exec("UPDATE notes SET title_raw = '已提交'");
+  assert.equal(title(), '已提交');
+});

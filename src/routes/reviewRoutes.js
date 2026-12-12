@@ -149,8 +149,10 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
       if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw httpError(400, '卡片列表无效。');
       const wanted = new Set(ids);
       const resolve = note ? resolver() : null;
-      const cards = (await service.withStates()).filter(card => wanted.has(card.id) && !card.suspended
-        && (!deck || card.deck === deck) && (!note || cardNotePaths(card, resolve).has(note)));
+      const pathsFor = service.cardNotePaths || cardNotePaths;
+      // 兼容仍返回全部卡片的复习服务，路由也按请求的 ID 校验范围。
+      const cards = (await service.withStates({ ids: wanted })).filter(card => wanted.has(card.id) && !card.suspended
+        && (!deck || card.deck === deck) && (!note || pathsFor(card, resolve).has(note)));
       if (req.body.preview === true) {
         res.json({ cards: cards.map(card => ({ id: card.id, reviewCount: card.state.reviewCount })) });
         return;
@@ -177,7 +179,7 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
       if (!cardId) throw httpError(400, '缺少 cardId。');
 
       const recorded = await service.answer(cardId, rating, req.body.elapsedMs, eventId);
-      const updated = (await service.withStates()).find(card => card.id === cardId);
+      const updated = (await service.withStates({ ids: new Set([cardId]) })).find(card => card.id === cardId);
       res.json({ ok: true, ...recorded, ...(updated && previewIntervals(updated.state, new Date(recorded.ts))) });
     } catch (error) {
       if (/Unknown rating/.test(error.message)) {

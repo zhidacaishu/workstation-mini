@@ -209,23 +209,12 @@ function createEventCache(vaultDir) {
     if (changed || !snapshot) {
       generation += 1;
       const events = [...files.values()].flatMap(entry => entry.events);
-      snapshot = { generation, events: activeEvents(events), allEvents: events, byId: null };
+      snapshot = { generation, events: activeEvents(events), allEvents: events };
     }
     return snapshot;
   }
 
-  /** 事件 ID → 事件，第一次用到时才建。 */
-  function byId(current) {
-    if (!current.byId) {
-      current.byId = new Map();
-      for (const event of current.allEvents) {
-        if (event.eventId && !current.byId.has(event.eventId)) current.byId.set(event.eventId, event);
-      }
-    }
-    return current.byId;
-  }
-
-  return { refresh, byId };
+  return { refresh };
 }
 
 /**
@@ -278,21 +267,51 @@ function replay(events, cardIds, { alreadyActive = false } = {}) {
   }
 
   const states = new Map();
-  for (const [id, entry] of byCard) {
-    const state = {
-      due: entry.card.due.toISOString(),
-      stability: entry.card.stability,
-      difficulty: entry.card.difficulty,
-      reps: entry.card.reps,
-      lapses: entry.card.lapses,
-      state: entry.card.state,
-      lastReview: entry.card.last_review ? entry.card.last_review.toISOString() : null,
-      reviewCount: entry.reviewCount
-    };
-    // 完整的 FSRS 卡片只供预览评分间隔使用；不可枚举，序列化和比较状态时都看不到它。
-    Object.defineProperty(state, 'fsrs', { value: entry.card });
-    states.set(id, state);
+  for (const [id, entry] of byCard) states.set(id, reviewState(entry.card, entry.reviewCount));
+  return states;
+}
+
+function reviewState(card, reviewCount) {
+  const state = {
+    due: card.due.toISOString(),
+    stability: card.stability,
+    difficulty: card.difficulty,
+    reps: card.reps,
+    lapses: card.lapses,
+    state: card.state,
+    lastReview: card.last_review ? card.last_review.toISOString() : null,
+    reviewCount
+  };
+  // 不可枚举，序列化和比较状态时都看不到完整的 FSRS 卡片。
+  Object.defineProperty(state, 'fsrs', { value: card });
+  return state;
+}
+
+// 只接受原有有效事件全部不变、且仅多出一条的快照。各设备日志按文件名拼接，
+// 新评分可能插在数组中间。改写过的文件会重新解析，不能只比较对象引用。
+function replaySingleAddition(previous, events) {
+  if (events.length !== previous.events.length + 1) return null;
+  let added;
+  for (let i = 0; i < events.length; i++) {
+    const old = previous.events[added ? i - 1 : i];
+    const item = events[i];
+    if (old === item || (old && old.source === item.source && old.line === item.line
+      && old.eventId === item.eventId && old.cardId === item.cardId
+      && old.ts === item.ts && old.rating === item.rating)) continue;
+    if (added) return null;
+    added = item;
   }
+  if (!added || !previous.cards.some(card => card.id === added.cardId)) return null;
+  // 去重跨卡片，时序只影响同一张卡。旧事件乱序、撤销或 ID 冲突时交给完整重放。
+  for (const item of previous.events) {
+    if (added.eventId && added.eventId === item.eventId) return null;
+    if (item.cardId === added.cardId && compareEvents(item, added) >= 0) return null;
+  }
+  const before = previous.states.get(added.cardId);
+  const at = new Date(added.ts);
+  const { card } = FSRS_SCHEDULER.next(before?.fsrs || createEmptyCard(at), at, added.rating);
+  const states = new Map(previous.states);
+  states.set(added.cardId, reviewState(card, (before?.reviewCount || 0) + 1));
   return states;
 }
 
@@ -391,7 +410,10 @@ function createReviewStore({ vaultDir, device, now = () => new Date() }) {
       }
 
       if (normalized.eventId) {
-        const existing = cache.byId(await cache.refresh()).get(normalized.eventId);
+        // 正常评分只查一次 ID，紧接着追加就会使整份快照失效。直接查首条匹配，
+        // 包括被撤销的事件，避免每次为所有历史记录重新分配一张哈希表。
+        const { allEvents } = await cache.refresh();
+        const existing = allEvents.find(event => event.eventId === normalized.eventId);
         if (existing) {
           if (existing.cardId !== normalized.cardId
             || existing.rating !== normalized.rating
@@ -508,6 +530,7 @@ module.exports = {
   compareEvents,
   readEvents,
   replay,
+  replaySingleAddition,
   newCardState,
   newCardStateFromIso,
   previewIntervals,

@@ -29,7 +29,15 @@ function sniffImage(buffer) {
 
 function createEditorRoutes({ config, db, now = () => new Date() }) {
   const router = express.Router();
-  const resolver = () => buildIndexResolver(db);
+  // 普通文本预览不读取笔记目录。只有 Markdown 真正解析出双链才需要索引。
+  function resolver() {
+    let index;
+    const get = () => index ??= buildIndexResolver(db);
+    const resolve = target => get()(target);
+    resolve.titleOf = path => get().titleOf(path);
+    resolve.isAmbiguous = target => get().isAmbiguous(target);
+    return resolve;
+  }
 
   /**
    * 编辑时的实时预览。和阅读页同一套渲染，但待办不能勾、未建的双链不指向新建页：

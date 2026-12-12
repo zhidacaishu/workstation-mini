@@ -196,6 +196,8 @@ function openDatabase(dbPath, { logger = console } = {}) {
     allPathsPluck: db.prepare(`SELECT path FROM notes ORDER BY path`).pluck(),
     getNote: db.prepare(`SELECT * FROM notes WHERE path = ?`),
     countNotes: db.prepare(`SELECT count(*) AS c FROM notes`),
+    localChanges: db.prepare('SELECT total_changes()').pluck(),
+    dataVersion: db.prepare('PRAGMA data_version').pluck(),
     listNoteTitles: db.prepare(`SELECT path, title_raw AS title FROM notes`),
     getNoteTitle: db.prepare(`SELECT title_raw FROM notes WHERE path = ?`).pluck(),
     graphNotes: db.prepare(`SELECT path, title_raw AS title, section, mtime_ms AS mtimeMs FROM notes ORDER BY path`),
@@ -256,7 +258,7 @@ function openDatabase(dbPath, { logger = console } = {}) {
 
   // 一篇笔记的全部派生行一次性替换。分成多条语句写会在崩溃时留下
   // notes 有行但 notes_fts 没行这类不一致状态。
-  const replaceNote = db.transaction(record => {
+  function writeNoteRows(record) {
     statements.upsertNote.run({
       path: record.path,
       section: record.section,
@@ -286,7 +288,9 @@ function openDatabase(dbPath, { logger = console } = {}) {
     for (const task of record.tasks || []) {
       statements.insertTask.run(record.path, task.line, task.done ? 1 : 0, task.title, task.due);
     }
-  });
+  }
+  const replaceOne = db.transaction(writeNoteRows);
+  const runBatch = db.transaction(operation => operation());
 
   const removeNote = db.transaction(notePath => {
     const id = statements.noteId.get(notePath);
@@ -299,6 +303,9 @@ function openDatabase(dbPath, { logger = console } = {}) {
     // 而不是凭空消失。重新解析时 to_path 会被置空。
   });
 
+  // 补全和双链共享最近一次查询。总改动数覆盖本连接写入，data_version 覆盖其他连接。
+  // 事务内可能读到随后回滚的内容，不缓存。大库仍走原来的按请求读取路径。
+  let titleSnapshot;
   return {
     raw: db,
 
@@ -314,7 +321,12 @@ function openDatabase(dbPath, { logger = console } = {}) {
       return true;
     },
 
-    replaceNote,
+    // 全量扫描已按批包在事务里；逐篇再建 SAVEPOINT 会强制 FTS5 反复刷出小索引段。
+    // 单篇写入和未显式加入该批次的调用仍有独立的回滚边界。
+    replaceNote(record, { batch = false } = {}) {
+      if (batch && db.inTransaction) writeNoteRows(record);
+      else replaceOne(record);
+    },
     removeNote,
 
     touchNote(notePath, mtimeMs, size, indexedAt, fileStamp = '') {
@@ -337,7 +349,17 @@ function openDatabase(dbPath, { logger = console } = {}) {
 
     /** 渲染双链时用来把 [[路径]] 显示成笔记标题。 */
     listNoteTitles() {
-      return statements.listNoteTitles.all();
+      if (db.inTransaction) return statements.listNoteTitles.all();
+      const changes = statements.localChanges.get();
+      const version = statements.dataVersion.get();
+      if (titleSnapshot?.changes === changes && titleSnapshot.version === version) return titleSnapshot.rows;
+      titleSnapshot = null;
+      const rows = statements.listNoteTitles.all();
+      if (rows.length <= 10000 && rows.reduce((n, row) => n + row.path.length + row.title.length, 0) <= 1000000) {
+        for (const row of rows) Object.freeze(row);
+        titleSnapshot = { changes, version, rows: Object.freeze(rows) };
+      }
+      return rows;
     },
 
     getNoteTitle(notePath) {
@@ -377,9 +399,7 @@ function openDatabase(dbPath, { logger = console } = {}) {
       return statements.listNotePaths.all();
     },
 
-    inTransaction(operation) {
-      return db.transaction(operation)();
-    },
+    inTransaction: runBatch,
 
     /**
      * 只解析指定几篇笔记「射出去」的链接。
@@ -453,6 +473,7 @@ function openDatabase(dbPath, { logger = console } = {}) {
     },
 
     close() {
+      titleSnapshot = null;
       db.close();
     }
   };

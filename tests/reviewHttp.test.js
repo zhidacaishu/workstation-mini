@@ -11,6 +11,8 @@ const { loadConfig } = require('../src/config');
 const { openDatabase } = require('../src/db');
 const { createIndexer } = require('../src/vault/indexer');
 const { createSearch } = require('../src/search');
+const { createReviewService } = require('../src/reviewService');
+const { previewIntervals } = require('../src/review');
 const { writeNote } = require('../src/vault/note');
 
 const FIXED_NOW = new Date(2026, 2, 17, 14, 30);
@@ -207,6 +209,27 @@ test('连续两次选「忘了」，评分返回的间隔与恢复同一轮一�
   const retried = await answer('again-2', 1);
   assert.equal(retried.body.duplicate, true);
   assert.deepEqual(retried.body.intervals, previous.intervals, '重试沿用落盘时间');
+});
+
+test('注入只返回全量卡片的复习服务时，恢复和评分仍按指定 ID 取卡', async t => {
+  const ctx = await setup({ cards: { 'demo.md': '## A\n答案 A\n\n## B\n答案 B\n' } });
+  t.after(ctx.cleanup);
+  const now = () => FIXED_NOW;
+  const service = createReviewService({ vaultDir: ctx.vaultDir, device: 'desktop', now });
+  const review = { ...service, withStates: () => service.withStates() };
+  const app = createApp(ctx.config, { db: ctx.db, indexer: ctx.indexer, now, review });
+  const cardId = 'demo/B';
+  const { body } = await request(app).post('/review/answer').send({ cardId, rating: 3, eventId: 'score-b' }).expect(200);
+  const updated = (await review.withStates()).find(card => card.id === cardId);
+  const expected = previewIntervals(updated.state, FIXED_NOW);
+  assert.deepEqual(body.intervals, expected.intervals);
+  assert.deepEqual(body.relearnIntervals, expected.relearnIntervals);
+  for (const ids of [[], [cardId]]) {
+    for (const preview of [true, false]) {
+      const restored = await request(app).post('/api/review-round').send({ ids, preview }).expect(200);
+      assert.deepEqual(restored.body.cards.map(card => card.id), ids);
+    }
+  }
 });
 
 test('不存在的卡片不能写入复习日志', async () => {

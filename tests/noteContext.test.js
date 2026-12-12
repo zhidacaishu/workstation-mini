@@ -9,6 +9,7 @@ const { backlinkExcerptHtml } = require('../src/viewHelpers');
 const { buildResolver } = require('../src/vault/wikilink');
 const { renderMarkdown } = require('../src/markdown');
 const { State } = require('../src/review');
+const { createReviewService } = require('../src/reviewService');
 const { createApp } = require('../src/app');
 const { loadConfig } = require('../src/config');
 const { openDatabase } = require('../src/db');
@@ -140,4 +141,47 @@ test('阅读页按来源分组、折叠多余摘录，编辑入口守只读规�
   const paused = (await request(scoped).get('/note/' + target).expect(200)).text;
   assert.match(paused, /class="linked-card is-suspended"/);
   assert.doesNotMatch(paused, /class="relation-review"|易忘 2 次/);
+});
+
+test('连续阅读时关联卡片跟随重名消歧、卡组改写和评分刷新', async t => {
+  const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-card-links-'));
+  const config = loadConfig({ vaultDir, syncEnabled: false });
+  const db = openDatabase(':memory:');
+  t.after(async () => { db.close(); await fs.rm(vaultDir, { recursive: true, force: true }); });
+  await fs.mkdir(path.join(vaultDir, 'cards'));
+  await fs.mkdir(config.notesDir);
+  const indexer = createIndexer({ db, vaultDir: config.notesDir });
+  const app = createApp(config, { db, indexer });
+  const deck = path.join(vaultDir, 'cards/demo.md');
+  await fs.writeFile(deck, '## 关联问题\n\n[[target]]\n');
+  await writeNote(config.notesDir, target, { body: '# 原笔记' });
+  await indexer.scan();
+  const page = async () => (await request(app).get('/note/' + target).expect(200)).text;
+  assert.match(await page(), /关联问题/);
+  assert.match(await page(), /复习本篇 \(1\)/);
+  await request(app).post('/review/answer').send({ cardId: 'demo/关联问题', rating: 3, eventId: 'q1' }).expect(200);
+  assert.match(await page(), /提前巩固 \(1\)/);
+  await writeNote(config.notesDir, 'other/target.md', { body: '# 同名' });
+  await indexer.scan();
+  assert.doesNotMatch(await page(), /关联问题/);
+  await fs.writeFile(deck, '## 新问题\n\n[[research/target]]\n');
+  assert.match(await page(), /新问题/);
+});
+
+test('超过两万条笔记关联后重复阅读仍能找到卡组末尾的卡片', async t => {
+  const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-many-links-'));
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(vaultDir, 'cards'));
+  const names = Array.from({ length: 100 }, (_, i) => 'n' + i);
+  const links = names.map(name => '[[' + name + ']]').join(' ');
+  const deck = Array.from({ length: 200 }, (_, i) => '## 问题 ' + i + '\n\n' + links);
+  deck.push('## 末尾问题\n\n[[target]]');
+  await fs.writeFile(path.join(vaultDir, 'cards/demo.md'), deck.join('\n\n'));
+  const service = createReviewService({ vaultDir, device: 'pc' });
+  const resolver = buildResolver([...names.map(name => name + '.md'), target]);
+  for (let i = 0; i < 2; i++) {
+    const cards = await service.withStates({ note: target, resolver });
+    const result = linkedCardsForNote(cards, target, resolver, { pathsFor: service.cardNotePaths });
+    assert.deepEqual(result.cards.map(card => card.id), ['demo/末尾问题']);
+  }
 });

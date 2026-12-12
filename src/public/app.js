@@ -58,7 +58,7 @@
     }
   }
 
-  function notify(message, { type = 'success', timeout, action } = {}) {
+  function notify(message, { type = 'success', timeout, action, onClose } = {}) {
     const region = document.getElementById('toast-region');
     if (!region || !message) return () => {};
 
@@ -109,6 +109,7 @@
     const close = () => {
       if (closed) return;
       closed = true;
+      onClose?.();
       if (timer) window.clearTimeout(timer);
       timer = 0;
       const motion = window.workstationMotion;
@@ -223,10 +224,26 @@
     isExactPrimaryShortcut
   };
 
-  const boardOpSeq = new Map();
+  // 关闭函数本身就是这次操作的唯一标识。通知关闭时立即释放关联的节点和回调，
+  // 过期的撤销按钮也不能影响同一条目后续的操作。
+  function notifyUndo(active, key, message, undo) {
+    const close = notify(message, {
+      onClose: () => {
+        if (active.get(key) === close) active.delete(key);
+      },
+      action: {
+        label: '撤销',
+        onClick: () => {
+          if (active.get(key) === close) return undo();
+        }
+      }
+    });
+    active.set(key, close);
+  }
+
   const boardToastClose = new Map();
 
-  async function updateBoardStatus(select, { targetStatus, expectedHash: explicitHash, restoreFocus = true, isUndo = false, expectedSeq } = {}) {
+  async function updateBoardStatus(select, { targetStatus, expectedHash: explicitHash, restoreFocus = true, isUndo = false } = {}) {
     const form = select.form;
     const card = form?.closest('[data-board-card]');
     const board = form?.closest('[data-board]');
@@ -239,7 +256,6 @@
     const newStatus = targetStatus !== undefined ? targetStatus : select.value;
     const data = Object.fromEntries(new FormData(form));
     const entityKey = card.dataset.path || data.path || '';
-    if (expectedSeq !== undefined && boardOpSeq.get(entityKey) !== expectedSeq) return;
     if (explicitHash && card.dataset.hash && card.dataset.hash !== explicitHash) return;
     if (!oldStatus || oldStatus === newStatus) return;
     select.value = newStatus;
@@ -278,10 +294,7 @@
       });
       const targetItems = targetColumn.querySelector('[data-board-items]');
       if (!targetItems || result.status !== newStatus) throw new Error('服务器没有确认新的状态。');
-      const seq = (boardOpSeq.get(entityKey) || 0) + 1;
-      boardOpSeq.set(entityKey, seq);
       boardToastClose.get(entityKey)?.();
-      boardToastClose.delete(entityKey);
       card.dataset.status = newStatus;
       if (result.hash) {
         card.dataset.hash = result.hash;
@@ -319,22 +332,15 @@
         notify(`已移回「${label}」`);
       } else {
         const undoHash = result.hash || '';
-        const closeToast = notify(`已移到「${label}」`, {
-          action: {
-            label: '撤销',
-            onClick: async () => {
-              if (!card.isConnected || select.disabled || boardOpSeq.get(entityKey) !== seq) return;
-              await updateBoardStatus(select, {
-                targetStatus: oldStatus,
-                expectedHash: undoHash,
-                restoreFocus: false,
-                isUndo: true,
-                expectedSeq: seq
-              });
-            }
-          }
+        notifyUndo(boardToastClose, entityKey, `已移到「${label}」`, async () => {
+          if (!card.isConnected || select.disabled) return;
+          await updateBoardStatus(select, {
+            targetStatus: oldStatus,
+            expectedHash: undoHash,
+            restoreFocus: false,
+            isUndo: true
+          });
         });
-        boardToastClose.set(entityKey, closeToast);
       }
     } catch (error) {
       select.value = oldStatus;
@@ -404,16 +410,18 @@
     }
   }
 
-  document.addEventListener('click', event => closeNoteMenus(event.target));
-  document.addEventListener('focusin', event => closeNoteMenus(event.target));
-  document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.isComposing || hasOpenDialog()) return;
-    const menu = document.querySelector('.note-more[open]');
-    if (!menu) return;
-    menu.open = false;
-    menu.querySelector('summary')?.focus();
-    event.preventDefault();
-  });
+  if (document.querySelector('.note-more')) {
+    document.addEventListener('click', event => closeNoteMenus(event.target));
+    document.addEventListener('focusin', event => closeNoteMenus(event.target));
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || hasOpenDialog()) return;
+      const menu = document.querySelector('.note-more[open]');
+      if (!menu) return;
+      menu.open = false;
+      menu.querySelector('summary')?.focus();
+      event.preventDefault();
+    });
+  }
 
   function bindEditorSave(form, save) {
     let submitted;
@@ -867,11 +875,10 @@
 
   watchIndexStatus();
 
-  // 卡片列表页就地暂停 / 恢复复习：按卡片序号与卡组 hash 绑定撤销，防止旧通知执行相反动作。
-  const cardOpSeq = new Map();
+  // 卡片列表页就地暂停 / 恢复复习：按当前通知与卡组 hash 绑定撤销，防止旧通知执行相反动作。
   const cardToastClose = new Map();
 
-  async function toggleCardSuspend(form, { targetSuspended, expectedHash = '', isUndo = false, expectedSeq } = {}) {
+  async function toggleCardSuspend(form, { targetSuspended, expectedHash = '', isUndo = false } = {}) {
     if (form.dataset.busy === '1') return;
     const id = form.querySelector('[name="id"]')?.value;
     const suspendedInput = form.querySelector('[name="suspended"]');
@@ -881,7 +888,6 @@
       form.submit();
       return;
     }
-    if (expectedSeq !== undefined && cardOpSeq.get(id) !== expectedSeq) return;
     const nextSuspended = targetSuspended !== undefined ? Boolean(targetSuspended) : suspendedInput.value === '1';
     form.dataset.busy = '1';
     button.disabled = true;
@@ -891,10 +897,7 @@
         json: { id, suspended: nextSuspended, ...(expectedHash ? { expectedHash } : {}) },
         fallbackMessage: nextSuspended ? '暂停失败' : '恢复失败'
       });
-      const seq = (cardOpSeq.get(id) || 0) + 1;
-      cardOpSeq.set(id, seq);
       cardToastClose.get(id)?.();
-      cardToastClose.delete(id);
       const suspended = Boolean(result.suspended);
       row.classList.toggle('is-suspended', suspended);
       const stateEl = row.querySelector('.card-state');
@@ -928,21 +931,14 @@
         notify(suspended ? '已撤销，恢复为暂停状态' : '已撤销，恢复正常复习');
       } else {
         const undoHash = result.hash || '';
-        const closeToast = notify(suspended ? '已暂停复习' : '已恢复复习', {
-          action: {
-            label: '撤销',
-            onClick: async () => {
-              if (!form.isConnected || form.dataset.busy === '1' || cardOpSeq.get(id) !== seq) return;
-              await toggleCardSuspend(form, {
-                targetSuspended: !suspended,
-                expectedHash: undoHash,
-                isUndo: true,
-                expectedSeq: seq
-              });
-            }
-          }
+        notifyUndo(cardToastClose, id, suspended ? '已暂停复习' : '已恢复复习', async () => {
+          if (!form.isConnected || form.dataset.busy === '1') return;
+          await toggleCardSuspend(form, {
+            targetSuspended: !suspended,
+            expectedHash: undoHash,
+            isUndo: true
+          });
         });
-        cardToastClose.set(id, closeToast);
       }
     } catch (error) {
       notify(error.status === 409 && isUndo ? '卡组已在别处修改，无法自动撤销。' : error.message, { type: 'error' });

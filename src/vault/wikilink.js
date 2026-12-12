@@ -147,11 +147,19 @@ function buildResolver(notePaths, titles = null) {
   return resolve;
 }
 
+// 仅复用只读的同一批标题。更新索引或关闭库后旧快照即可回收。
+const titleResolvers = new WeakMap();
+
 /** 从索引构建带标题的解析器；索引不提供标题时退回只解析路径。 */
 function buildIndexResolver(db) {
   if (typeof db.listNoteTitles !== 'function') return buildResolver(db.listPaths());
   const rows = db.listNoteTitles();
-  return buildResolver(rows.map(row => row.path), new Map(rows.map(row => [row.path, row.title])));
+  if (titleResolvers.has(rows)) return titleResolvers.get(rows);
+  const titles = new Map();
+  for (const row of rows) titles.set(row.path, row.title);
+  const resolve = buildResolver(titles.keys(), titles);
+  if (Object.isFrozen(rows)) titleResolvers.set(rows, resolve);
+  return resolve;
 }
 
 /**

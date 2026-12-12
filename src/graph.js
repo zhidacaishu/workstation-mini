@@ -21,8 +21,9 @@ async function buildGraphData({ db, reviewService, now = () => new Date() }) {
   }
   // Use the exact same filename ambiguity rules as the reader, without a second SQL scan.
   const resolve = buildResolver([...nodes.keys()]);
+  const pathsFor = reviewService?.cardNotePaths || cardNotePaths;
   for (const card of cards || []) {
-    for (const id of cardNotePaths(card, resolve)) {
+    for (const id of pathsFor(card, resolve)) {
       const node = nodes.get(id);
       node.cardCount++;
       if (!card.suspended) node.activeCardCount++;

@@ -238,3 +238,29 @@ test('阅读页区分同名双链、确切路径和未创建的目标', async ()
     assert.match(page, /href="\/new\?path=missing"/);
   } finally { await ctx.cleanup(); }
 });
+
+test('双链预览随标题、重名和删除即时更新，卡片两面使用相同解析规则', async t => {
+  const ctx = await setup();
+  t.after(() => ctx.cleanup());
+  const preview = async () => (await request(ctx.app).post('/api/preview')
+    .send({ kind: 'card', front: '[[entry]]', raw: '[[inbox/entry]]' }).expect(200)).body;
+  const file = path.join(ctx.notesDir, 'inbox/entry.md');
+  const other = path.join(ctx.notesDir, 'other/entry.md');
+  assert.doesNotMatch((await preview()).html, /href=/);
+  await fs.writeFile(file, '# 初始标题');
+  await ctx.indexer.scan();
+  assert.match((await preview()).frontHtml, />初始标题</);
+  await fs.writeFile(file, '# 更改标题');
+  await ctx.indexer.scan({ paths: ['inbox/entry.md'] });
+  assert.match((await preview()).html, />更改标题</);
+  await fs.mkdir(path.dirname(other));
+  await fs.writeFile(other, '# 同名');
+  await ctx.indexer.scan();
+  const result = await preview();
+  assert.doesNotMatch(result.frontHtml, /href=/);
+  assert.match(result.html, />更改标题</);
+  await fs.unlink(file);
+  await ctx.indexer.scan();
+  assert.match((await preview()).frontHtml, />同名</);
+  assert.doesNotMatch((await preview()).html, /href=/);
+});

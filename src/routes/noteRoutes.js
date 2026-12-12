@@ -121,8 +121,10 @@ function createNoteRoutes({ config, db, indexer, search, review, now = () => new
         ...source,
         contexts: extractBacklinkContexts(body, notePath, resolve, { notePath: source.path, title: source.title, readOnly: config.readOnly })
       }));
-      const cards = await readContextCards(review);
-      const cardSummary = cards && linkedCardsForNote(cards, notePath, resolve, { nowIso: now().toISOString(), today: res.locals.today });
+      const cards = await readContextCards(review, { note: notePath, resolver: resolve });
+      const cardSummary = cards && linkedCardsForNote(cards, notePath, resolve, {
+        nowIso: now().toISOString(), today: res.locals.today, pathsFor: review?.cardNotePaths
+      });
       const outline = [];
       // frontmatter 写坏了仍显示原文和修复入口；非只读的正常正文才提供待办勾选。
       const html = note.parseError ? '' : renderMarkdown(note.body, resolve, { notePath, today: res.locals.today, taskToggle: !config.readOnly, title: note.title, readOnly: config.readOnly, outline });

@@ -30,16 +30,19 @@
     event.returnValue = '';
   });
 
-  function closeReschedules(target) {
-    if (document.querySelector?.('.message-dialog[open]')) return;
-    for (const form of tasks) {
-      if (form.classList.contains('is-edited')) continue;
-      const reschedule = form.querySelector('.plan-task-reschedule');
-      if (reschedule?.open && !reschedule.contains?.(target)) reschedule.open = false;
-    }
+  // 只有月历有改期弹层。列表的点击和焦点切换无需逐行查询所有表单。
+  if (workspace.dataset.planView === 'calendar') {
+    const closeReschedules = event => {
+      if (document.querySelector('.message-dialog[open]')) return;
+      for (const panel of workspace.querySelectorAll('.plan-task-reschedule[open]')) {
+        if (!panel.contains(event.target) && !panel.closest('[data-plan-task]')?.classList.contains('is-edited')) {
+          panel.open = false;
+        }
+      }
+    };
+    document.addEventListener('click', closeReschedules);
+    document.addEventListener('focusin', closeReschedules);
   }
-  document.addEventListener?.('click', event => closeReschedules(event.target));
-  document.addEventListener?.('focusin', event => closeReschedules(event.target));
 
   function refreshTasks() {
     dates.clear();

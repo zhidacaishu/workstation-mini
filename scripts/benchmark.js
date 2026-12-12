@@ -1,0 +1,309 @@
+// 手动测量，不设 CI 时间阈值。只在临时目录里写入合成数据。
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { setTimeout: delay } = require('node:timers/promises');
+const { monitorEventLoopDelay } = require('node:perf_hooks');
+
+const notes = 2000, cards = 3000, events = 12000;
+const cardId = i => 'deck' + Math.floor(i / 100) + '/问题 ' + i;
+const round = n => Math.round(n * 100) / 100;
+const mib = bytes => round(bytes / 1048576);
+function distribution(samples) {
+  const sorted = samples.slice().sort((a, b) => a - b);
+  const at = q => round(sorted[Math.ceil(q * sorted.length) - 1]);
+  return { n: samples.length, p50: at(0.5), p95: at(0.95) };
+}
+
+function seed(vault) {
+  for (const dir of ['notes/research', 'cards', 'reviews']) fs.mkdirSync(path.join(vault, dir), { recursive: true });
+  for (let i = 0; i < notes; i++) {
+    const body = '---\ntags: [实验, 方法' + i % 30 + ']\n---\n# 模型 ' + i + '\n\n'
+      + '研究笔记，记录实验结果与误差分析。Model evaluation. '.repeat(6)
+      + '\n\n关联 [[n' + (i + 1) % notes + ']] 和 [[n' + (i + 37) % notes + ']]\n'
+      + (i % 5 === 0 ? '- [ ] 检查数据 ' + i + '\n' : '');
+    fs.writeFileSync(path.join(vault, 'notes/research/n' + i + '.md'), body);
+  }
+  for (let i = 0; i < cards; i += 100) {
+    let deck = '';
+    for (let j = i; j < i + 100; j++) {
+      deck += '## 问题 ' + j + '\n\n答案 ' + j + '，参考 [[n' + j % notes + ']]\n\n';
+    }
+    fs.writeFileSync(path.join(vault, 'cards/deck' + i / 100 + '.md'), deck);
+  }
+  const logs = new Map();
+  // 键盘用例需要实际到期的卡。单独提前一年的历史，给两版提供相同的 100 张到期卡。
+  const logStart = Date.UTC(process.argv.includes('--review') ? 2025 : 2026, 0, 1);
+  for (let i = 0; i < events; i++) {
+    const ts = new Date(logStart + i * 1440000).toISOString();
+    const file = ts.slice(0, 7) + '-pc.jsonl';
+    if (!logs.has(file)) logs.set(file, []);
+    logs.get(file).push(JSON.stringify({ card_id: cardId(i % cards), card_id_version: 2,
+      rating: 3, ts, elapsed_ms: 3000, event_id: 'seed-' + i }));
+  }
+  for (const [name, lines] of logs) fs.writeFileSync(path.join(vault, 'reviews', name), lines.join('\n') + '\n');
+}
+
+async function serverBench(vaultDir) {
+  const { loadConfig } = require('../src/config');
+  const { startRuntime } = require('../src/runtime');
+  const config = loadConfig({ vaultDir, internalToken: 'benchmark', device: 'pc', syncEnabled: false });
+  const start = performance.now();
+  const runtime = await startRuntime(config, { logger: {} });
+  async function request(route, body) {
+    const headers = { 'x-workstation-internal-token': config.internalToken };
+    if (body) headers['content-type'] = 'application/json';
+    const response = await fetch(runtime.origin + route, { headers, method: body ? 'POST' : 'GET', body: JSON.stringify(body) });
+    const text = await response.text();
+    assert.equal(response.status, 200, route + ' ' + text.slice(0, 80));
+    return text;
+  }
+  async function measure(name, times, run) {
+    await run(0);
+    global.gc?.();
+    const loop = monitorEventLoopDelay({ resolution: 1 });
+    loop.enable();
+    await delay(5);
+    const cpu = process.cpuUsage();
+    const elapsed = [];
+    for (let i = 1; i <= times; i++) {
+      const before = performance.now();
+      await run(i);
+      elapsed.push(performance.now() - before);
+    }
+    const { user, system } = process.cpuUsage(cpu);
+    await delay(5);
+    loop.disable();
+    global.gc?.();
+    console.log(JSON.stringify({ name, ...distribution(elapsed), cpuMsPerOp: round((user + system) / 1000 / times),
+      loopMaxMs: round(loop.max / 1e6), heapMiB: mib(process.memoryUsage().heapUsed), rssMiB: mib(process.memoryUsage.rss()) }));
+  }
+  try {
+    const stats = await runtime.indexReady;
+    assert.equal(stats.added, notes);
+    console.log(JSON.stringify({ indexMs: round(performance.now() - start) }));
+    await request('/');
+    await measure('today', 12, () => request('/'));
+    await measure('note', 20, i => request('/note/research/n' + i + '.md'));
+    await measure('graph', 10, () => request('/api/graph'));
+    await measure('preview', 40, i => request('/api/preview', { raw: '# 测试\n\n正在编辑 ' + i }));
+    await measure('linkedPreview', 40, i => request('/api/preview', { raw: '正在编辑 [[n' + i + ']]' }));
+    await measure('suggest', 30, i => request('/api/link-suggest?q=n' + i));
+    await measure('search', 20, () => request('/api/search?q=Model'));
+    await measure('rescan', 8, async () => assert.equal((await runtime.rescan()).unchanged, notes));
+    await measure('answer', 20, async i => {
+      const result = JSON.parse(await request('/review/answer', { cardId: cardId(i), rating: 3, eventId: 'answer-' + i }));
+      assert.equal(result.duplicate, false);
+      assert.equal(result.intervals.length, 4);
+    });
+    console.log(JSON.stringify({ peakMiB: round(process.resourceUsage().maxRSS / 1024) }));
+  } finally {
+    await runtime.stop();
+  }
+}
+
+function initSettings(vaultDir, userData) {
+  const dir = path.join(userData, 'workstation-data');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ schemaVersion: 5, vaultDir, device: 'pc', theme: 'light', syncEnabled: false }));
+  fs.writeFileSync(path.join(dir, 'guide.json'), JSON.stringify({ version: 2, status: 'completed', step: 6, checklist: 'hidden' }));
+}
+
+// 进程退出、新增或 PID 复用都会使两次累计值不可比。保留同轮的内存和延迟数据。
+function cpuSample(before, after, metric, scale) {
+  const invalid = reason => ({ [metric]: null, cpuSampleError: reason });
+  if (!before.length || before.length !== after.length) return invalid('采样期间进程集合变化');
+  const previous = new Map(before.map(row => [row.pid, row]));
+  let seconds = 0;
+  for (const row of after) {
+    const old = previous.get(row.pid);
+    if (!old || !Number.isFinite(row.creationTime) || old.creationTime !== row.creationTime) {
+      return invalid('采样期间进程身份变化或不可用');
+    }
+    if (!Number.isFinite(old.seconds) || !Number.isFinite(row.seconds) || row.seconds < old.seconds) {
+      return invalid('进程累计 CPU 时间缺失或回退');
+    }
+    previous.delete(row.pid);
+    seconds += row.seconds - old.seconds;
+  }
+  return { [metric]: round(seconds * scale) };
+}
+
+async function desktopBench(vaultDir, userData) {
+  const { _electron } = require('playwright-core');
+  const { desktopLaunchOptions, waitForApi } = require('../tests/desktop-test-utils');
+  for (const cold of [true, false]) {
+    const start = performance.now();
+    const instance = await _electron.launch(desktopLaunchOptions(userData));
+    const metrics = () => instance.evaluate(({ app }) => {
+      const rows = app.getAppMetrics();
+      return { cpu: rows.map(r => ({ pid: r.pid, creationTime: r.creationTime, seconds: r.cpu.cumulativeCPUUsage })),
+        main: process.memoryUsage().rss / 1048576, workingSet: rows.reduce((sum, r) => sum + r.memory.workingSetSize, 0) / 1024 };
+    });
+    try {
+      const page = await instance.firstWindow();
+      await page.waitForSelector('.workspace-sidebar');
+      const sidebarMs = round(performance.now() - start);
+      const status = await waitForApi(page, '/api/index-status', s => s.phase === 'ready', { interval: 25 });
+      assert.equal(status.notes, notes);
+      const readyMs = round(performance.now() - start);
+      await delay(2500);
+      const a = await metrics();
+      const idleStart = performance.now();
+      await delay(cold ? 1000 : 32000);
+      const b = await metrics();
+      console.log(JSON.stringify({ cold, sidebarMs, readyMs, mainMiB: round(b.main), workingSetMiB: round(b.workingSet),
+        ...cpuSample(a.cpu, b.cpu, 'idleCpuPct', 100000 / (performance.now() - idleStart)) }));
+      if (cold) continue;
+      const answers = await page.evaluate(async ids => {
+        const elapsed = [];
+        for (const cardId of ids) {
+          const t = performance.now();
+          const response = await fetch('/review/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cardId, rating: 3, eventId: 'answer-' + cardId }) });
+          if (!(await response.json()).ok) throw new Error('评分失败');
+          elapsed.push(performance.now() - t);
+        }
+        return elapsed;
+      }, Array.from({ length: 20 }, (_, i) => cardId(i)));
+      const c = await metrics();
+      console.log(JSON.stringify({ answersMs: distribution(answers), ...cpuSample(b.cpu, c.cpu, 'cpuMsPerAnswer', 1000 / answers.length),
+        mainMiB: round(c.main), workingSetMiB: round(c.workingSet) }));
+      await page.goto(new URL('/graph', page.url()).href);
+      await page.waitForFunction(n => Number(document.querySelector('[data-graph]')?.dataset.nodeCount) >= n, notes);
+      const frames = await page.evaluate(async () => {
+        const intervals = [];
+        let last;
+        while (intervals.length < 90) {
+          const time = await new Promise(requestAnimationFrame);
+          if (last !== undefined) intervals.push(time - last);
+          last = time;
+        }
+        return intervals;
+      });
+      console.log(JSON.stringify({ graphFrameMs: distribution(frames) }));
+    } finally {
+      await instance.close();
+    }
+  }
+}
+
+// 复习先换题、后保存。两个动画帧回调之间有一次绘制机会，不等同于显示器实际呈现时间。
+async function reviewBench(page) {
+  await page.goto(new URL('/review?deck=deck1', page.url()).href);
+  await page.waitForSelector('#reviewer');
+  const frames = [], saves = [];
+  let confirmed = 0;
+  page.on('response', response => {
+    if (response.ok() && new URL(response.url()).pathname === '/review/answer') confirmed++;
+  });
+  for (let i = 0; i <= 20; i++) {
+    await page.locator('#reviewer').press('Space');
+    await page.waitForSelector('#review-ratings');
+    await delay(200);
+    await page.evaluate(() => {
+      const root = document.querySelector('#reviewer');
+      const front = document.querySelector('#review-front');
+      const prior = front.textContent;
+      window.reviewSample = {};
+      window.addEventListener('keydown', event => {
+        if (event.key !== '3') return;
+        const start = performance.now();
+        const observer = new MutationObserver(() => {
+          if (!root.hasAttribute('aria-busy')) {
+            window.reviewSample.saved = performance.now() - start;
+            observer.disconnect();
+          }
+        });
+        observer.observe(root, { attributes: true, attributeFilter: ['aria-busy'] });
+        requestAnimationFrame(() => {
+          if (front.textContent !== prior) requestAnimationFrame(() => { window.reviewSample.frame = performance.now() - start; });
+        });
+      }, { once: true, capture: true });
+    });
+    await page.keyboard.press('3');
+    await page.waitForFunction(() => window.reviewSample.frame != null && window.reviewSample.saved != null, null, { timeout: 5000 });
+    const sample = await page.evaluate(() => window.reviewSample);
+    if (i) { frames.push(sample.frame); saves.push(sample.saved); }
+    await delay(230);
+  }
+  assert.equal(confirmed, 21);
+  console.log(JSON.stringify({ keyToFrameMs: distribution(frames), keyToSavedMs: distribution(saves) }));
+}
+
+// 大列表与通知生命周期。通过真实页面触发事件，用 Chromium 计数器检查回收后的 DOM。
+async function uiBench(vaultDir, userData) {
+  const { _electron } = require('playwright-core');
+  const { desktopLaunchOptions, waitForApi } = require('../tests/desktop-test-utils');
+  const instance = await _electron.launch(desktopLaunchOptions(userData));
+  try {
+    const page = await instance.firstWindow();
+    await page.waitForSelector('.workspace-sidebar');
+    await waitForApi(page, '/api/index-status', s => s.phase === 'ready' && s.notes === notes);
+    if (process.argv.includes('--review')) return await reviewBench(page);
+    const client = await page.context().newCDPSession(page);
+    const memory = async () => {
+      await delay(600);
+      await client.send('HeapProfiler.collectGarbage');
+      const dom = await client.send('Memory.getDOMCounters');
+      const heap = await client.send('Runtime.getHeapUsage');
+      return { ...dom, heapMiB: mib(heap.usedSize), embedderMiB: mib(heap.embedderHeapUsedSize) };
+    };
+    await page.goto(new URL('/plan?view=list', page.url()).href);
+    const plan = await memory();
+    const focusMs = await page.evaluate(() => {
+      const target = document.querySelector('.plan-task-date');
+      const samples = [];
+      for (let i = 0; i < 21; i++) {
+        const t = performance.now();
+        for (let j = 0; j < 1000; j++) target.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        if (i) samples.push(performance.now() - t);
+      }
+      return samples;
+    });
+    console.log(JSON.stringify({ plan, focus1000Ms: distribution(focusMs) }));
+    await page.goto(new URL('/cards?deck=deck0', page.url()).href);
+    const before = await memory();
+    for (const start of [0, 50]) {
+      const changed = await page.evaluate(async offset => {
+        const forms = [...document.querySelectorAll('.card-row-action')].slice(offset, offset + 50);
+        for (const form of forms) {
+          form.requestSubmit();
+          const deadline = performance.now() + 5000;
+          while (form.dataset.busy === '1' && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+          if (!form.closest('.card-row').classList.contains('is-suspended')) throw new Error('暂停失败');
+          document.querySelector('.toast:last-child .toast-close').click();
+        }
+        return forms.length;
+      }, start);
+      assert.equal(changed, 50);
+      await page.locator('.toast').first().waitFor({ state: 'detached' });
+      const after = await memory();
+      console.log(JSON.stringify({ changed: start + changed, before, after, retainedNodes: after.nodes - before.nodes,
+        retainedListeners: after.jsEventListeners - before.jsEventListeners }));
+    }
+  } finally {
+    await instance.close();
+  }
+}
+
+async function main() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-benchmark-'));
+  try {
+    const vault = path.join(root, 'vault');
+    seed(vault);
+    // 让初始文件脱离粗粒度时间戳的两秒复核窗口，避免测量顺序改变缓存命中率。
+    await delay(2100);
+    const userData = path.join(root, 'user');
+    if (process.argv.includes('--desktop') || process.argv.includes('--ui') || process.argv.includes('--review')) {
+      initSettings(vault, userData);
+      if (process.argv.includes('--desktop')) await desktopBench(vault, userData);
+      else await uiBench(vault, userData);
+    } else await serverBench(vault);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { cpuSample };

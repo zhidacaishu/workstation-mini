@@ -289,8 +289,8 @@ function createIndexer({
     return { kind: 'updated', action: 'replace', record };
   }
 
-  function commitPrepared(prepared) {
-    if (prepared.action === 'replace') db.replaceNote(prepared.record);
+  function commitPrepared(prepared, options) {
+    if (prepared.action === 'replace') db.replaceNote(prepared.record, options);
     else if (prepared.action === 'touch') db.touchNote(prepared.relativePath, prepared.mtimeMs, prepared.size, prepared.indexedAt, prepared.fileStamp);
     return prepared;
   }
@@ -359,7 +359,7 @@ function createIndexer({
         const hasWrites = prepared.some(item => item.action);
         if (hasWrites) {
           runBatch(() => {
-            for (let i = 0; i < prepared.length; i += 1) commitPrepared(prepared[i]);
+            for (let i = 0; i < prepared.length; i += 1) commitPrepared(prepared[i], { batch: true });
           });
         }
         for (let i = 0; i < chunk.length; i += 1) {

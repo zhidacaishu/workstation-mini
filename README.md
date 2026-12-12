@@ -36,6 +36,7 @@ Click the question mark to open the built-in guide (**上手指南**) for an int
 
 | Workflow | How It Works |
 | --- | --- |
+| **Today** | See review activity over 26 weeks and a 30-day summary. The next seven days show scheduled reviews alongside task and project deadlines. |
 | **Search & Linking** | Toggle search and the command palette with `Ctrl+K` (Windows/Linux) or `⌘K` (macOS), including quick commands for workspace pages. Searches containing punctuation (such as `C++` or `C#`) prioritize exact literal matches before broader tokenized hits. Type `[[` in the editor to autocomplete links to other notes (automatically escaping `#` in note names as `\#`). In a narrow reading window, select **目录与反向链接** near the note title to reach the outline and backlinks. The outline keeps your current section highlighted. |
 | **Graph & linked cards** | Open **关系图谱** from the command palette to explore the vault's links, or open the graph beside a note title to see its neighbors within one to three hops; graph preferences and drawer state persist across app restarts. Backlink excerpts open the source paragraph. Start a review from a note to study cards whose front or back links to it, and creating a card from a selection refreshes the reading page's linked cards immediately. |
 | **Experiment Tracking** | Create a research project note and record the dataset, parameters, seed, commit, result, and next step. The project board and Today page surface the next action, with one-click undo when moving cards across columns. |
@@ -116,9 +117,13 @@ npm run dev
 | `npm test -- tests/review.test.js` | Run the specified core test file. You can pass several paths together |
 | `npm run test:desktop` | Run Electron desktop interaction tests against temporary vaults |
 | `npm run test:desktop -- tests/desktop-math.test.js` | Open the application for the specified desktop test file only |
+| `node --expose-gc scripts/benchmark.js` | Measure local indexing, response times, CPU time, and memory with a temporary vault |
+| `node scripts/benchmark.js --desktop` | Measure Electron startup, idle usage, review requests, and graph frame intervals |
 | `npm run desktop:build` | Build the Windows x64 NSIS installer |
 | `npm run desktop:build:mac` | Build the Apple Silicon macOS disk image (`.dmg`) |
 | `npm run verify-mac-package` | Verify architecture, native binaries, bundled resources, and signatures for the packaged macOS app |
+
+The [performance report](docs/PERFORMANCE.md) documents the workload and results in Chinese. Run `node scripts/benchmark.js --review` for keyboard response and save latency, or use `--ui` to check focus events and notification cleanup. Each command uses synthetic data with Git sync disabled.
 
 ### CI and Release Pipeline
 

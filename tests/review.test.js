@@ -587,3 +587,49 @@ test('撤销响应丢失后的重试幂等成功，不追加第二个撤销，�
     await assert.rejects(other.undo('e1'), /只能撤销最后一次评分/);
   } finally { await fs.rm(vault, { recursive: true, force: true }); }
 });
+
+test('连续评分、跨设备插入、改写和撤销后的状态及间隔与完整重放一致', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(vaultDir, 'cards', 'deck.md'), '## A\na\n\n## B\nb\n');
+  const now = () => new Date('2026-10-09T12:00:00.000Z');
+  const service = createReviewService({ vaultDir, device: 'pc', now });
+  const remote = [];
+  const event = (id, day, card = 'A', rating = 3) => ({
+    card_id: 'deck/' + card, card_id_version: 2, rating, event_id: id, ts: '2026-10-0' + day + 'T12:00:00.000Z'
+  });
+  async function compare() {
+    const all = await service.withStates();
+    const full = review.replay(await review.readEvents(vaultDir), all.map(card => card.id));
+    for (const card of all) {
+      const state = full.get(card.id) || review.newCardState(now());
+      assert.deepEqual(card.state, state);
+      assert.deepEqual(card.state.fsrs, state.fsrs);
+      assert.deepEqual(review.previewIntervals(card.state, now()), review.previewIntervals(state, now()));
+    }
+    const fresh = createReviewService({ vaultDir, device: 'pc', now });
+    assert.deepEqual(await service.overview('2026-10-06'), await fresh.overview('2026-10-06'));
+  }
+  async function publish(next) {
+    remote.push(next);
+    writeLog(vaultDir, '2026-10-remote.jsonl', remote);
+    await compare();
+  }
+
+  await publish(event('first', 1));
+  await publish(event('second', 4));
+  // pc 的文件排在 remote 前面。连续评分同毫秒，按行号排序。
+  await service.answer('deck/A', 1, 100, 'local-1');
+  await compare();
+  await service.answer('deck/A', 3, 100, 'local-2');
+  await compare();
+  await service.undo('local-2');
+  await compare();
+  await publish(event('late', 2));
+  await publish(event('first', 5, 'B'));
+  remote[0].rating = 1;
+  await publish(event('last', 7, 'B'));
+  await publish(event('later', 8, 'C'));
+  await fs.appendFile(path.join(vaultDir, 'cards', 'deck.md'), '\n## C\nc\n');
+  await compare();
+});
