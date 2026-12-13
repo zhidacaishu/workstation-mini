@@ -17,7 +17,8 @@
   const forecast = overview ? overview.forecast : [];
   const showActivity = Boolean(overview && overview.hasHistory);
   const showForecast = Boolean(overview && (overview.hasCards || forecast.some(day => day.deadlines.length)));
-  const maxDue = Math.max(0, ...forecast.map(day => day.due));
+  // 刻度下限取 5，避免未来 7 天只有 1 张到期卡时画出占满整栏的实心长条，同时保持各天长度严格等比。
+  const barScale = Math.max(5, ...forecast.map(day => day.due));
   // 下面「接下来 7 天」已经列出截止的事时，「今天需要处理」不再另列一份「接下来」。
   const forecastHasDeadlines = showForecast && forecast.some(day => day.deadlines.length);
 %>
@@ -58,7 +59,7 @@
       <% } %>
     </section>
 
-    <section class="desk-recent" aria-labelledby="recent-title">
+    <section class="panel desk-recent" aria-labelledby="recent-title">
       <div class="section-head"><h2 id="recent-title">最近的笔记</h2><a href="/search">全部笔记</a></div>
       <% if (recentNotes.length) { %>
         <ul class="desk-notes">
@@ -196,7 +197,7 @@
               <span class="forecast-date"><span class="forecast-weekday"><%= day.label %></span><time datetime="<%= day.date %>"><%= ui.shortDate(day.date, date) %></time></span>
               <% if (overview.hasCards) { %>
                 <span class="forecast-load">
-                  <% if (day.due) { %><span class="forecast-bar" style="--share: <%= (day.due / maxDue).toFixed(3) %>" aria-hidden="true"></span><% } %>
+                  <% if (day.due) { %><span class="forecast-bar" style="--share: <%= (day.due / barScale).toFixed(3) %>" aria-hidden="true"></span><% } %>
                   <span class="forecast-count"><span class="visually-hidden">到期复习 </span><%= day.due %> 张</span>
                 </span>
               <% } %>

@@ -254,11 +254,11 @@ function createNoteRoutes({ config, db, indexer, search, review, now = () => new
     }
   }));
 
-  // 命令面板空查询显示最近笔记，非空查询执行全文检索。
+  // 命令面板空查询显示最近笔记（排除月历备注，避免日期文件占满首屏），非空查询执行全库检索。
   router.get('/api/search', (req, res) => {
     const query = String(req.query.q || '');
     if (!query.trim()) {
-      res.json({ results: search.recent(10, { includeSnippet: false }).map(n => ({ path: n.path, title: n.title, section: n.section })) });
+      res.json({ results: search.recent(10, { excludeSection: 'calendar', includeSnippet: false }).map(n => ({ path: n.path, title: n.title, section: n.section })) });
       return;
     }
     res.json(search.search(query, { limit: 20 }));

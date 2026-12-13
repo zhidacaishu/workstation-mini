@@ -1,8 +1,14 @@
 /*
  * 科研工作台 · 设计变量
  *
- * 主窗口（styles.css）、设置窗口（settings.css）和资料库恢复窗口（recovery.css）共用这一份。
- * 颜色、字号、圆角、控件高度、阴影和动效都在这里；组件样式只引用变量，不写死取值。
+ * 主窗口（styles.css / graph.css）、设置窗口（settings.css）、资料库恢复窗口（recovery.css）
+ * 与通用消息弹窗（message-dialog.css）共用这一份。
+ * 颜色、表面景深、字号、圆角、控件高度、阴影和动效都在这里；组件样式只引用变量，不写死取值。
+ *
+ * 视觉体系基于「三层物理高度 + 单向顶部受光」：
+ * - 下凹层（field / inset / well）：输入框、轨道、列槽、代码块，带极轻内影；
+ * - 基准画布（bg / rail）：微沉中性石墨底色配极淡顶光环境晕；
+ * - 浮起层（surface / raised / thumb）：卡片、实体控件、浮层，靠半透明微细边 + 顶部 1px 受光内高光 + 柔光影建立层次。
  *
  * 深色优先、浅色同样完整，跟随系统切换（设置里的「外观」通过 nativeTheme 改写
  * prefers-color-scheme，三个窗口一起变）。改主题只需要改这一处。
@@ -11,22 +17,22 @@
 :root {
   color-scheme: light dark;
 
-  /* 画布比第一版提亮一档：卡片层次靠描边和白底，不靠整片灰。 */
-  --bg: #f8f9fa;
+  /* 基准画布沉降半档：白色卡片靠自然明度差和柔光投影浮起，不再依赖硬灰框。 */
+  --bg: #f1f3f6;
   /* 关系图谱：四个分区色按 OKLCH 取值，明度错开、避开状态色（逾期橙、成功绿、强调蓝），
      任意两色在红绿色弱模拟下 ΔE ≥ 11、正常视觉下 ≥ 17，对画布底色都过 3:1。
      收件箱、月历和待建双链用中性灰；标签是另一种形状（菱形），用暖灰区分。 */
-  --graph-grid: #e3e7ec;
-  --graph-edge: #c6cdd6;
+  --graph-grid: #d6dce4;
+  --graph-edge: #c0c8d2;
   --graph-label: #394556;
-  --graph-research: #4081d2;
-  --graph-experiments: #3ca17b;
+  --graph-research: #3576c9;
+  --graph-experiments: #2f9670;
   --graph-reading: #5b3a9b;
   --graph-learning: #a82e59;
-  --graph-inbox: #7b8594;
-  --graph-calendar: #a8b0bb;
-  --graph-tag: #8b8074;
-  --graph-missing: #8a94a1;
+  --graph-inbox: #727d8c;
+  --graph-calendar: #9ea7b4;
+  --graph-tag: #84796d;
+  --graph-missing: #828c9a;
   /* 今日页复习热力图：强调蓝一个色相，四档按 OKLCH 明度 0.78→0.44 由浅到深，
      最浅一档对白色卡片 2:1；没复习的日子用中性灰，和最浅一档蓝分得开。
      深色下由暗到亮（明度 0.42→0.80），最暗一档对卡片底 2.1:1。两套都按单色相、明度单调、
@@ -36,18 +42,23 @@
   --heat-2: #6792eb;
   --heat-3: #3c6dd9;
   --heat-4: #1f49ac;
-  --rail: #eff1f3;
-  --rail-line: #dde0e5;
+  --rail: #e9ecf0;
+  --rail-line: rgba(15, 23, 42, 0.08);
   --surface: #ffffff;
-  --inset: #f6f7f9;
+  --inset: #eaedf2;
+  --well: #e7ebf0;
   --raised: #ffffff;
-  --hover: #e9ecef;
-  --nav-active: #dce0e6;
-  --line: #e2e5ea;
-  --line-soft: #eceef1;
-  --line-strong: #d2d7de;
-  --field: #ffffff;
-  --field-line: #d2d7de;
+  --hover: rgba(15, 23, 42, 0.045);
+  /* 列表/菜单项选中底色（落在白底上仍清晰可见）；浮起胶囊（侧栏/分段器）用 --thumb。 */
+  --nav-active: #e3e7ef;
+  --thumb: #ffffff;
+  --line: rgba(15, 23, 42, 0.08);
+  --line-soft: rgba(15, 23, 42, 0.055);
+  --line-strong: rgba(15, 23, 42, 0.135);
+  --field: #f7f8fb;
+  --field-line: rgba(15, 23, 42, 0.105);
+  --editor-focus: #ffffff;
+  --scrollbar: #c6ccd6;
 
   --text: #14171c;
   --text-2: #2a2f37;
@@ -73,6 +84,8 @@
   --danger-soft: #fdecea;
   --danger-fill: #c0281c;
   --danger-fill-hover: #a62015;
+  --danger-bg: linear-gradient(180deg, #cf3529 0%, #b52217 100%);
+  --danger-bg-hover: linear-gradient(180deg, #c12b1f 0%, #9f1c12 100%);
   --on-danger: #ffffff;
   --diff-add: #e6f4ec;
   --diff-add-text: #0b5c3e;
@@ -81,30 +94,98 @@
 
   --badge: #dce5f8;
   --badge-text: #1f46a6;
-  --button: #f0f2f5;
-  --button-hover: #e7eaee;
-  --code-bg: #f3f5f8;
+  --button: #ffffff;
+  --button-hover: #f7f8fb;
+  --code-bg: #ebeff4;
   /* 代码高亮：克制的四五种颜色，在 --code-bg 上都过 4.5:1。 */
-  --hl-keyword: #8250df;
+  --hl-keyword: #7744d6;
   --hl-string: #0a6b3d;
   --hl-number: #a04a00;
   --hl-title: #1f5fd0;
-  --hl-comment: #6b7480;
+  --hl-comment: #5d6773;
   --hl-meta: #8a5a00;
   /* 行内代码的底色：半透明的正文色，放在卡片、引用、表格里都一样看得出。 */
   --code-inline: rgba(20, 23, 28, 0.06);
   --selection: rgba(47, 98, 214, 0.18);
-  --outside: #f2f3f5;
-  --weekend: #fafbfc;
-  --chip: #eef0f3;
-  --toolbar: rgba(248, 249, 250, 0.84);
+  --outside: #eef0f4;
+  --weekend: #f8f9fb;
+  --chip: #e9ecf1;
+  --toolbar: rgba(255, 255, 255, 0.84);
+  --glass-bg: rgba(255, 255, 255, 0.9);
+  --glass-foot: rgba(241, 243, 246, 0.76);
+  --palette-active: rgba(47, 98, 214, 0.09);
+  --palette-active-ring: inset 0 0 0 1px rgba(47, 98, 214, 0.16);
+  --bar-bg: rgba(255, 255, 255, 0.84);
+  --bar-shadow:
+    0 -8px 24px -14px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --switch-track: #d9dde4;
+  --switch-border: rgba(15, 23, 42, 0.14);
+  --heat-ring: inset 0 0 0 0.5px rgba(15, 23, 42, 0.09);
   --scrim: rgba(16, 20, 28, 0.32);
   --tour-scrim: rgba(12, 16, 23, 0.5);
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
-  --shadow-pop: 0 18px 48px rgba(16, 24, 40, 0.16), 0 2px 8px rgba(16, 24, 40, 0.06);
+
+  /* 单向顶部受光与三层物理投影 */
+  --stage-glow: radial-gradient(ellipse 72% 40% at 50% -4%, rgba(47, 98, 214, 0.036), transparent 72%);
+  --card-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 42%);
+  --hero-sheen:
+    radial-gradient(ellipse 56% 85% at 0% 0%, rgba(47, 98, 214, 0.036), transparent 70%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 42%);
+  --review-sheen:
+    radial-gradient(ellipse 72% 45% at 50% 0%, rgba(47, 98, 214, 0.042), transparent 68%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0) 45%);
+  --shadow-card:
+    0 1px 2px rgba(15, 23, 42, 0.045),
+    0 6px 18px -4px rgba(15, 23, 42, 0.045),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-card-hover:
+    0 2px 5px rgba(15, 23, 42, 0.065),
+    0 12px 26px -6px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-stage:
+    0 2px 5px rgba(15, 23, 42, 0.055),
+    0 18px 44px -12px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-control:
+    0 1px 1.5px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --keycap-bg: linear-gradient(180deg, #ffffff 0%, #f6f7fa 100%);
+  --keycap-bg-hover: linear-gradient(180deg, #ffffff 0%, #eef1f6 100%);
+  --shadow-keycap:
+    0 1px 2px rgba(15, 23, 42, 0.07),
+    0 3px 8px -2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-keycap-hover:
+    0 2px 4px rgba(15, 23, 42, 0.09),
+    0 8px 18px -4px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  --shadow-primary:
+    0 1px 2px rgba(24, 58, 148, 0.28),
+    0 4px 12px -2px rgba(47, 98, 214, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --shadow-danger:
+    0 1px 2px rgba(130, 20, 14, 0.28),
+    0 4px 12px -2px rgba(192, 40, 28, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  --shadow-inset: inset 0 1px 2px rgba(15, 23, 42, 0.055);
+  --shadow-thumb:
+    0 1px 3px rgba(15, 23, 42, 0.1),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-tip:
+    0 10px 28px -6px rgba(15, 23, 42, 0.16),
+    0 2px 6px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-pop:
+    0 24px 64px -12px rgba(15, 23, 42, 0.22),
+    0 4px 16px -2px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+
   /* 实心按钮的底色单独成一组变量，以后调整主按钮不必动强调色。 */
   --primary: #2f62d6;
   --primary-hover: #2553bf;
+  --primary-bg: linear-gradient(180deg, #396de3 0%, #2a5cd0 100%);
+  --primary-bg-hover: linear-gradient(180deg, #3366de 0%, #2251c0 100%);
   --on-primary: #ffffff;
   --ring: rgba(47, 98, 214, 0.22);
   /* 开关的滑块：两套主题都是白色，和系统开关一致。 */
@@ -168,8 +249,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0c0e11;
-    --graph-grid: #1a1f25;
+    --bg: #0b0d10;
+    --graph-grid: #1b2028;
     --graph-edge: #343c46;
     --graph-label: #c4ccd5;
     --graph-research: #5e9ae7;
@@ -185,18 +266,22 @@
     --heat-2: #476aae;
     --heat-3: #6790e2;
     --heat-4: #9abeff;
-    --rail: #08090b;
-    --rail-line: #1c2026;
-    --surface: #13161a;
-    --inset: #101317;
-    --raised: #191d22;
-    --hover: #171b20;
-    --nav-active: #1b2027;
-    --line: #23272d;
-    --line-soft: #1d2126;
-    --line-strong: #2d3239;
-    --field: #13161a;
-    --field-line: #2a2f36;
+    --rail: #08090c;
+    --rail-line: rgba(255, 255, 255, 0.065);
+    --surface: #14171d;
+    --inset: #0e1015;
+    --well: #101318;
+    --raised: #1a1e26;
+    --hover: rgba(255, 255, 255, 0.055);
+    --nav-active: #202530;
+    --thumb: #1f242e;
+    --line: rgba(255, 255, 255, 0.075);
+    --line-soft: rgba(255, 255, 255, 0.05);
+    --line-strong: rgba(255, 255, 255, 0.125);
+    --field: #0e1116;
+    --field-line: rgba(255, 255, 255, 0.085);
+    --editor-focus: #11141a;
+    --scrollbar: #323844;
 
     --text: #e8eaed;
     --text-2: #d3d7dc;
@@ -222,6 +307,8 @@
     --danger-soft: rgba(255, 138, 128, 0.12);
     --danger-fill: #c2352c;
     --danger-fill-hover: #d13f36;
+    --danger-bg: linear-gradient(180deg, #c83a2f 0%, #ac261d 100%);
+    --danger-bg-hover: linear-gradient(180deg, #d04237 0%, #b92f25 100%);
     --on-danger: #ffffff;
     --diff-add: rgba(107, 212, 166, 0.13);
     --diff-add-text: #9be3c2;
@@ -230,9 +317,9 @@
 
     --badge: #26324a;
     --badge-text: #cfe0ff;
-    --button: #1d2228;
-    --button-hover: #242a31;
-    --code-bg: #0f1215;
+    --button: #1d222b;
+    --button-hover: #252b36;
+    --code-bg: #0e1116;
     --hl-keyword: #c4a5ff;
     --hl-string: #7fd3a2;
     --hl-number: #f0a868;
@@ -241,18 +328,85 @@
     --hl-meta: #e0b86a;
     --code-inline: rgba(232, 234, 237, 0.08);
     --selection: rgba(141, 180, 255, 0.28);
-    --outside: #0f1114;
-    --weekend: #111418;
-    --chip: #1c2026;
-    --toolbar: rgba(12, 14, 17, 0.82);
+    --outside: #0e1014;
+    --weekend: #111419;
+    --chip: #1c2129;
+    --toolbar: rgba(20, 24, 31, 0.84);
+    --glass-bg: rgba(22, 26, 33, 0.88);
+    --glass-foot: rgba(14, 17, 22, 0.76);
+    --palette-active: rgba(141, 180, 255, 0.13);
+    --palette-active-ring: inset 0 0 0 1px rgba(141, 180, 255, 0.2);
+    --bar-bg: rgba(20, 23, 29, 0.84);
+    --bar-shadow:
+      0 -10px 28px -12px rgba(0, 0, 0, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --switch-track: #262c36;
+    --switch-border: rgba(255, 255, 255, 0.2);
+    --heat-ring: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
     --scrim: rgba(0, 0, 0, 0.55);
     --tour-scrim: rgba(0, 0, 0, 0.62);
-    --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.02);
-    --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.3);
+
+    --stage-glow: radial-gradient(ellipse 68% 42% at 50% -6%, rgba(141, 180, 255, 0.052), transparent 72%);
+    --card-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.032) 0%, rgba(255, 255, 255, 0) 48%);
+    --hero-sheen:
+      radial-gradient(ellipse 56% 85% at 0% 0%, rgba(141, 180, 255, 0.052), transparent 70%),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.034) 0%, rgba(255, 255, 255, 0) 48%);
+    --review-sheen:
+      radial-gradient(ellipse 75% 48% at 50% 0%, rgba(141, 180, 255, 0.055), transparent 68%),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.036) 0%, rgba(255, 255, 255, 0) 48%);
+    --shadow-card:
+      0 1px 2px rgba(0, 0, 0, 0.48),
+      0 10px 28px -8px rgba(0, 0, 0, 0.38),
+      inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --shadow-card-hover:
+      0 2px 6px rgba(0, 0, 0, 0.54),
+      0 16px 32px -8px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    --shadow-stage:
+      0 2px 6px rgba(0, 0, 0, 0.48),
+      0 22px 54px -14px rgba(0, 0, 0, 0.56),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    --shadow-control:
+      0 1px 2px rgba(0, 0, 0, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.075);
+    --keycap-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 100%), #1c212a;
+    --keycap-bg-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.068) 0%, rgba(255, 255, 255, 0.01) 100%), #232934;
+    --shadow-keycap:
+      0 1px 2px rgba(0, 0, 0, 0.45),
+      0 4px 10px -2px rgba(0, 0, 0, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.085);
+    --shadow-keycap-hover:
+      0 2px 5px rgba(0, 0, 0, 0.52),
+      0 10px 22px -4px rgba(0, 0, 0, 0.44),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    --shadow-primary:
+      0 1px 2px rgba(0, 0, 0, 0.5),
+      0 6px 18px -4px rgba(58, 107, 224, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    --shadow-danger:
+      0 1px 2px rgba(0, 0, 0, 0.5),
+      0 6px 18px -4px rgba(194, 53, 44, 0.38),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    --shadow-inset: inset 0 1px 2.5px rgba(0, 0, 0, 0.48);
+    --shadow-thumb:
+      0 1px 3px rgba(0, 0, 0, 0.5),
+      0 0 0 0.5px rgba(255, 255, 255, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    --shadow-tip:
+      0 14px 36px -8px rgba(0, 0, 0, 0.62),
+      0 2px 8px rgba(0, 0, 0, 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    --shadow-pop:
+      0 28px 72px -12px rgba(0, 0, 0, 0.72),
+      0 4px 16px rgba(0, 0, 0, 0.44),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+
     /* 深色下的实心按钮用中等明度的蓝配白字，不用最亮的强调色：页面上最亮的色块不该是按钮。
-       白字对比度 4.8:1，悬停 4.5:1。链接、选中、焦点仍用 --accent。 */
+       顶光渐变自顶到底白字对比度 ≥ 4.8:1，悬停 ≥ 4.5:1。链接、选中、焦点仍用 --accent。 */
     --primary: #3a6be0;
     --primary-hover: #3f70e2;
+    --primary-bg: linear-gradient(180deg, #3a6be0 0%, #2c58c4 100%);
+    --primary-bg-hover: linear-gradient(180deg, #3e70e5 0%, #3260cf 100%);
     --on-primary: #ffffff;
     --ring: rgba(141, 180, 255, 0.24);
   }
@@ -260,5 +414,5 @@
 :root { accent-color: var(--accent); }
 /* 滚动条：Windows 和 Linux 默认是 17px 宽的系统灰条，换成细的、跟随主题的一条；
    macOS 的浮动滚动条照旧。scrollbar-width 不继承，所以写在每个元素上。 */
-:root { scrollbar-color: var(--line-strong) transparent; }
+:root { scrollbar-color: var(--scrollbar) transparent; }
 * { scrollbar-width: thin; }

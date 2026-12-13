@@ -7,7 +7,8 @@
   overflow: auto;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-xl);
-  background: var(--raised);
+  background: var(--glass-bg);
+  backdrop-filter: blur(22px) saturate(145%);
   color: var(--text);
   box-shadow: var(--shadow-pop);
   font: var(--fs-md)/1.6 var(--font-sans);
@@ -55,17 +56,36 @@
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: var(--button);
+  box-shadow: var(--shadow-control);
   color: var(--text);
   cursor: pointer;
   font: 500 var(--fs-sm)/1.4 var(--font-sans);
-  transition: background var(--motion), border-color var(--motion), color var(--motion), transform var(--motion-press);
+  transition: background var(--motion), border-color var(--motion), box-shadow var(--motion), color var(--motion), transform var(--motion-press);
 }
 .message-actions button:hover { background: var(--button-hover); }
 .message-actions button:active { transform: scale(0.975); }
-.message-actions button.is-primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
-.message-actions button.is-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
-.message-actions button.is-danger { background: var(--danger-fill); color: var(--on-danger); border-color: var(--danger-fill); }
-.message-actions button.is-danger:hover { background: var(--danger-fill-hover); border-color: var(--danger-fill-hover); }
+.message-actions button.is-primary {
+  background: var(--primary-bg);
+  color: var(--on-primary);
+  border-color: color-mix(in srgb, var(--primary) 72%, #000000);
+  box-shadow: var(--shadow-primary);
+  font-weight: 600;
+}
+.message-actions button.is-primary:hover {
+  background: var(--primary-bg-hover);
+  border-color: color-mix(in srgb, var(--primary-hover) 72%, #000000);
+}
+.message-actions button.is-danger {
+  background: var(--danger-bg);
+  color: var(--on-danger);
+  border-color: color-mix(in srgb, var(--danger-fill) 72%, #000000);
+  box-shadow: var(--shadow-danger);
+  font-weight: 600;
+}
+.message-actions button.is-danger:hover {
+  background: var(--danger-bg-hover);
+  border-color: color-mix(in srgb, var(--danger-fill-hover) 72%, #000000);
+}
 .message-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .message-window { margin: 0; background: var(--raised); }
 .message-window .message-dialog {
@@ -73,6 +93,8 @@
   max-width: 100%;
   max-height: 100%;
   border-radius: 0;
+  background: var(--raised);
+  backdrop-filter: none;
   box-shadow: none;
   opacity: 1;
   transform: none;

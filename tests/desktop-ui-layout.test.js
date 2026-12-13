@@ -345,7 +345,7 @@ test('长项目字段及复习代码在桌面窗口内换行或内部滚动', { 
       const dark = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors);
       await settingsPage.waitForFunction(dark =>
         matchMedia('(prefers-color-scheme: dark)').matches === dark &&
-        getComputedStyle(document.body).backgroundColor === (dark ? 'rgb(12, 14, 17)' : 'rgb(248, 249, 250)'), dark);
+        getComputedStyle(document.body).backgroundColor === (dark ? 'rgb(11, 13, 16)' : 'rgb(241, 243, 246)'), dark);
       assert.equal((await settingsPage.evaluate(() => window.workstationSettings.get())).settings.theme, theme);
       if (process.env.WORKSTATION_VISUAL_OUTPUT) await settingsPage.screenshot({ path: path.join(screenshots, 'settings-' + theme + '.png'), fullPage: true });
       assert.equal(page.url(), editorUrl);
