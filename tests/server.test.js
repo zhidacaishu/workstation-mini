@@ -10,6 +10,7 @@ const { loadConfig } = require('../src/config');
 const { openDatabase } = require('../src/db');
 const { createIndexer } = require('../src/vault/indexer');
 const { createSearch } = require('../src/search');
+const { createReviewService } = require('../src/reviewService');
 const { deleteNote, readNote, writeNote } = require('../src/vault/note');
 
 // 固定「现在」。不钉住的话，凡是依赖 today() 的日记测试都只在某一天通过，
@@ -58,6 +59,60 @@ test('首页在 vault 为空时给出引导', async () => {
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('今日、笔记和图谱尊重注入服务覆盖的复习计数、概况和卡片筛选', async t => {
+  const ctx = await setup();
+  t.after(() => ctx.cleanup());
+  const { db, config, indexer } = ctx;
+  await writeNote(ctx.notesDir, 'a.md', { body: '正文' });
+  await indexer.scan();
+  const dir = path.join(config.vaultDir, 'cards');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'deck.md'), '## Q\n[[a]]\n');
+  const now = () => FIXED_NOW;
+  const service = createReviewService({ db, vaultDir: config.vaultDir, device: config.device, now });
+  const overrides = {
+    withStates: async () => [],
+    counts: async () => ({ due: 0, fresh: 0, total: 0 }),
+    overview: async () => null
+  };
+  const read = async review => {
+    const app = createApp(config, { db, indexer, search: createSearch(db), now, review });
+    const home = await request(app).get('/').expect(200);
+    const note = await request(app).get('/note/a.md').expect(200);
+    const graph = await request(app).get('/api/graph').expect(200);
+    return {
+      fresh: Number(home.text.match(/data-review-fresh>(\d+)</)[1]),
+      forecast: home.text.includes('接下来 7 天'),
+      linked: note.text.includes('class="linked-card-preview"'),
+      cards: graph.body.nodes.find(node => node.id === 'a.md').cardCount
+    };
+  };
+  assert.deepEqual(await read(service), { fresh: 1, forecast: true, linked: true, cards: 1 });
+  const filtered = { fresh: 0, forecast: false, linked: false, cards: 0 };
+  assert.deepEqual(await read({ ...service, ...overrides }), filtered);
+  assert.deepEqual(await read(Object.assign(service, overrides)), filtered);
+});
+
+test('按页面加载草稿、编辑器和建卡脚本，保留新建页初始化顺序', async t => {
+  const ctx = await setup();
+  t.after(() => ctx.cleanup());
+  await writeNote(ctx.notesDir, 'a.md', { body: '正文' });
+  await ctx.indexer.scan();
+  const dir = path.join(ctx.config.vaultDir, 'cards');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'deck.md'), '## Q\nA\n');
+  async function check(route, expected) {
+    const response = await request(ctx.app).get(route).expect(200);
+    const scripts = [...response.text.matchAll(/src="\/static\/(new-note|drafts|editor|selection-card)\.js"/g)];
+    assert.deepEqual(scripts.map(match => match[1]), expected, route);
+  }
+  for (const route of ['/', '/plan', '/graph']) await check(route, []);
+  for (const route of ['/note/a.md', '/decks', '/cards', '/review']) await check(route, ['selection-card']);
+  await check('/cards/edit?id=deck%2FQ', ['editor']);
+  await check('/edit/a.md', ['drafts', 'editor', 'selection-card']);
+  await check('/new', ['new-note', 'drafts', 'editor', 'selection-card']);
 });
 
 test('工作区壳提供当前导航、主内容与命令面板语义', async () => {

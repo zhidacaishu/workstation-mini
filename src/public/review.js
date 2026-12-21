@@ -40,6 +40,8 @@
   } catch {
     queue = [];
   }
+  // 页面初始化后不再读取这份 URL 编码的 HTML 队列。
+  delete root.dataset.queue;
 
   let index = 0;
   let revealed = false;
@@ -75,14 +77,18 @@
       id: lastAnswer.card.id, eventId: lastAnswer.payload.eventId,
       relearn: Boolean(lastAnswer.card.relearn), relearnAdded: lastAnswer.relearnAdded, firstRelearn: lastAnswer.firstRelearn
     };
-    round.write({
+    const remaining = [];
+    for (let i = index; i < queue.length; i++) {
+      const card = queue[i];
+      remaining.push({ id: card.id, relearn: Boolean(card.relearn), reviewCount: revisions.get(card.id) });
+    }
+    const snapshot = {
       token, ...scope, steps: previousSteps + index, revealed, undo, anySynced, syncMessage,
-      reviewed: [...reviewedCards], relearned: [...relearnedCards],
-      remaining: queue.slice(index).map(card => ({
-        id: card.id, relearn: Boolean(card.relearn), reviewCount: revisions.get(card.id)
-      }))
-    });
-    window.workstationNavigation?.remember?.();
+      reviewed: [...reviewedCards], relearned: [...relearnedCards], remaining
+    };
+    // 只在写成功的这一次更新里复用快照，避免侧栏马上再解析两遍完整队列。
+    const saved = round.write(snapshot);
+    window.workstationNavigation?.remember?.(saved ? { savedRound: snapshot } : undefined);
   }
 
   async function start() {
@@ -108,7 +114,7 @@
         const undo = saved.undo;
         if (undo && undo.eventId === undoId && live.has(undo.id)) {
           const card = { ...live.get(undo.id), relearn: undo.relearn };
-          queue.unshift(card);
+          queue.unshift(null);
           index = 1;
           previousSteps -= 1;
           lastAnswer = { ...undo, card, index: 0, saved: true, payload: { eventId: undo.eventId } };
@@ -174,7 +180,7 @@
 
   function updateRelearnIntervals(id, { intervals, relearnIntervals }) {
     if (!Array.isArray(intervals) || !Array.isArray(relearnIntervals)) return;
-    // 已经答过的条目留给撤销，只更新本轮还会出现的重学卡。
+    // 只更新本轮还会出现的重学卡。
     for (let position = index; position < queue.length; position += 1) {
       const card = queue[position];
       if (card.id === id && card.relearn) {
@@ -385,6 +391,9 @@
       queue.push({ ...card, relearn: true, intervals: card.relearnIntervals || card.intervals });
       relearnedCards.add(card.id);
     }
+    // 已答卡片只有最后一张可撤销，内容由 lastAnswer 或未完成的请求持有。
+    // 保留位置以维持进度和撤销下标，释放之前的正反面 HTML。
+    queue[index] = null;
     index += 1;
     lastAnswer = entry;
     updateUndo();
@@ -461,6 +470,7 @@
         if (entry.firstRelearn) relearnedCards.delete(entry.card.id);
       }
       index = entry.index;
+      queue[index] = entry.card;
       lastAnswer = null;
       // 撤销后还会再评一次，结束时要重新同步。
       anySynced = false;

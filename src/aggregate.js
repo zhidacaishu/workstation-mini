@@ -55,12 +55,13 @@ function createAggregator({ config, db, now = () => new Date(), review: shared }
 
   async function today() {
     const date = toLocalDate(now());
-    const reviewSummary = typeof review.counts === 'function'
-      ? await review.counts()
-      : await review.queue({}).then(q => ({ due: q.due.length, fresh: q.fresh.length, total: q.cards.length }));
+    const snapshot = review.readSnapshot ? await review.readSnapshot() : review;
+    const reviewSummary = typeof snapshot.counts === 'function'
+      ? await snapshot.counts()
+      : await snapshot.queue({}).then(q => ({ due: q.due.length, fresh: q.fresh.length, total: q.cards.length }));
     const everything = db.listTasks({ includeDone: true });
     const allTasks = sortTasks(everything.filter(task => !task.done), date);
-    const overview = typeof review.overview === 'function' ? await review.overview(date) : null;
+    const overview = typeof snapshot.overview === 'function' ? await snapshot.overview(date) : null;
     return {
       date,
       weekday: new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(now()),

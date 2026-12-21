@@ -2,6 +2,7 @@ const posixPath = require('node:path').posix;
 const MarkdownIt = require('markdown-it');
 const hljs = require('highlight.js/lib/core');
 const katex = require('katex');
+const { createRenderCache } = require('./renderCache');
 const { installMathSyntax, maskMath } = require('./mathSyntax');
 
 const { maskCode, headingFragment, wikilinkFragment, wikilinkParts, wikilinkMatches, isAttachmentTarget } = require('./vault/wikilink');
@@ -139,31 +140,8 @@ const md = new MarkdownIt({
 // 有界 LRU 缓存：同一篇笔记预览、卡片复习、重复公式免于反复执行 KaTeX 排版。
 // 含宏定义或当前文档已累计自定义宏时跳过缓存，保持跨公式宏语义完全一致。
 // 同时限制条数与总字符预算，避免大公式 HTML 堆积占用过多常驻内存。
-const KATEX_CACHE_LIMIT = 1536;
-const KATEX_CACHE_MAX_CHARS = 6_000_000;
-const katexCache = new Map();
-let katexCacheChars = 0;
+const katexCache = createRenderCache({ limit: 1536, maxChars: 6_000_000, maxOutput: 65_536 });
 const KATEX_MACRO_PATTERN = /\\(?:g?def|[ex]def|let|global|(?:re|provide)?newcommand|DeclareMathOperator)\b/;
-
-function katexCacheGet(key) {
-  const hit = katexCache.get(key);
-  if (hit === undefined) return undefined;
-  katexCache.delete(key);
-  katexCache.set(key, hit);
-  return hit;
-}
-
-function katexCacheSet(key, value) {
-  if (value.length > 65_536) return;
-  while (katexCache.size >= KATEX_CACHE_LIMIT || katexCacheChars + value.length > KATEX_CACHE_MAX_CHARS) {
-    const oldest = katexCache.entries().next().value;
-    if (!oldest) break;
-    katexCache.delete(oldest[0]);
-    katexCacheChars -= oldest[1].length;
-  }
-  katexCache.set(key, value);
-  katexCacheChars += value.length;
-}
 
 installMathSyntax(md, (content, displayMode, env) => {
   const macros = env.mathMacros || (env.mathMacros = {});
@@ -171,7 +149,7 @@ installMathSyntax(md, (content, displayMode, env) => {
   const cacheable = !hasMacros && !KATEX_MACRO_PATTERN.test(content);
   const cacheKey = cacheable ? (displayMode ? 'D:' : 'I:') + content : '';
   if (cacheable) {
-    const cached = katexCacheGet(cacheKey);
+    const cached = katexCache.get(cacheKey);
     if (cached !== undefined) return cached;
   }
 
@@ -193,7 +171,7 @@ installMathSyntax(md, (content, displayMode, env) => {
   }
   const tag = displayMode ? 'div' : 'span';
   const rendered = '<' + tag + ' class="math-source' + (displayMode ? ' math-display' : '') + '" data-math-source="' + md.utils.escapeHtml(source) + '">' + html + '</' + tag + '>';
-  if (cacheable && ok && Object.keys(macros).length === 0) katexCacheSet(cacheKey, rendered);
+  if (cacheable && ok && Object.keys(macros).length === 0) katexCache.set(cacheKey, rendered);
   return rendered;
 });
 const renderMathBlock = md.renderer.rules.math_block;
@@ -560,20 +538,15 @@ function readingContextBlocks(visible, resolve, { notePath = '', title = '', rea
   return blocks;
 }
 
-const SNIPPET_HTML_CACHE_LIMIT = 1024;
 const SNIPPET_HTML_MAX_INPUT = 2000;
-const SNIPPET_HTML_MAX_OUTPUT = 4096;
-const SNIPPET_HTML_MAX_TOTAL_CHARS = 2_000_000;
-const snippetHtmlCache = new Map();
-let snippetHtmlChars = 0;
-
+const snippetHtmlCache = createRenderCache({ limit: 1024, maxChars: 2_000_000, maxOutput: 4096 });
 const mdBreakOptions = { ...md.options, breaks: true };
 
 function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = true, images = true, today = '', taskToggle = false, title = '', readOnly = false, outline = null, breaks = false } = {}) {
   const visible = stripMachineDirectives(body);
   const renderOptions = breaks ? mdBreakOptions : md.options;
   // 卡片正反面等短文本渲染（无锚点、无目录、无交互待办）：先按实时解析器展开双链，
-  // 对不含待办日期依赖的短输出做带字节预算的 LRU 缓存（含大公式的输出已由 katexCache 兜底，避免双份常驻内存）。
+  // 对不含待办日期依赖的短输出做带字符预算的 LRU 缓存（含大公式的输出已由 katexCache 兜底，避免双份常驻内存）。
   if (!anchors && !taskToggle && !title && !outline && !notePath) {
     const normalized = visible.includes('\r') ? visible.replace(/\r\n?/g, '\n') : visible;
     const source = replaceWikilinks(normalized, resolve, '', { linkMissing: !readOnly });
@@ -581,25 +554,12 @@ function renderMarkdown(body, resolve = () => '', { notePath = '', anchors = tru
     const cacheKey = cacheable ? `${images ? '1' : '0'}:${breaks ? '1' : '0'}:${source}` : '';
     if (cacheable) {
       const cached = snippetHtmlCache.get(cacheKey);
-      if (cached !== undefined) {
-        snippetHtmlCache.delete(cacheKey);
-        snippetHtmlCache.set(cacheKey, cached);
-        return cached;
-      }
+      if (cached !== undefined) return cached;
     }
     const env = { notePath: '', images, today, taskToggle: false };
     const tokens = md.parse(source, env);
     const html = md.renderer.render(tokens, renderOptions, env);
-    if (cacheable && html.length <= SNIPPET_HTML_MAX_OUTPUT) {
-      while (snippetHtmlCache.size >= SNIPPET_HTML_CACHE_LIMIT || snippetHtmlChars + html.length > SNIPPET_HTML_MAX_TOTAL_CHARS) {
-        const oldest = snippetHtmlCache.entries().next().value;
-        if (!oldest) break;
-        snippetHtmlCache.delete(oldest[0]);
-        snippetHtmlChars -= oldest[1].length;
-      }
-      snippetHtmlCache.set(cacheKey, html);
-      snippetHtmlChars += html.length;
-    }
+    if (cacheable) snippetHtmlCache.set(cacheKey, html);
     return html;
   }
   const env = { notePath, images, today, taskToggle };

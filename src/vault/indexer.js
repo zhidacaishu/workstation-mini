@@ -27,12 +27,22 @@ function sameEntries(left, right) {
     && left.every((entry, index) => sameEntry(entry, right[index]));
 }
 
-async function inspectRelativePath(fsOps, vaultDir, relativePath, dirCache = null) {
-  const segments = toPosix(relativePath).split('/');
+// 同一篇笔记在打开前后、读完后都要重新核验目录项。只复用通过边界
+// 检查的路径字符串，不能复用上一次的 lstat 结果来判断文件身份。
+function inspectionPaths(vaultDir, relativePath) {
+  const paths = [toAbsolute(vaultDir, relativePath)];
+  const relative = toPosix(relativePath);
+  for (let i = relative.indexOf('/'); i !== -1; i = relative.indexOf('/', i + 1)) {
+    paths.push(path.dirname(paths.at(-1)));
+  }
+  return paths.reverse();
+}
+
+async function inspectRelativePath(fsOps, paths, dirCache = null) {
   const entries = [];
-  for (let index = 0; index < segments.length; index += 1) {
-    const final = index === segments.length - 1;
-    const current = index === segments.length - 1 ? toPosix(relativePath) : segments.slice(0, index + 1).join('/');
+  for (let index = 0; index < paths.length; index += 1) {
+    const final = index === paths.length - 1;
+    const current = paths[index];
     // 仅缓存已确认有效的祖先目录，不缓存 ENOENT 或异常等负结果，
     // 避免某次瞬时缺失把同目录下后续正常笔记一并误判为已删除。
     if (!final && dirCache) {
@@ -44,7 +54,7 @@ async function inspectRelativePath(fsOps, vaultDir, relativePath, dirCache = nul
     }
     let stats;
     try {
-      stats = await fsOps.lstat(toAbsolute(vaultDir, current), { bigint: true });
+      stats = await fsOps.lstat(current, { bigint: true });
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       throw error;
@@ -56,13 +66,13 @@ async function inspectRelativePath(fsOps, vaultDir, relativePath, dirCache = nul
   return entries;
 }
 
-async function openVerifiedFile(fsOps, vaultDir, relativePath) {
-  const before = await inspectRelativePath(fsOps, vaultDir, relativePath);
+async function openVerifiedFile(fsOps, paths) {
+  const before = await inspectRelativePath(fsOps, paths);
   if (!before) return null;
 
   let handle;
   try {
-    handle = await fsOps.open(toAbsolute(vaultDir, relativePath), 'r');
+    handle = await fsOps.open(paths.at(-1), 'r');
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -73,7 +83,7 @@ async function openVerifiedFile(fsOps, vaultDir, relativePath) {
       handle.stat(),
       handle.stat({ bigint: true })
     ]);
-    const after = await inspectRelativePath(fsOps, vaultDir, relativePath);
+    const after = await inspectRelativePath(fsOps, paths);
     if (!stats.isFile() || !after || !sameEntries(before, after) || !sameEntry(identity, after.at(-1))) {
       await handle.close();
       return null;
@@ -258,20 +268,21 @@ function createIndexer({
     let opened;
     let record;
     try {
+      const paths = inspectionPaths(vaultDir, relativePath);
       // 快路径只用 lstat：周期对账每 30 秒把整个资料库过一遍，绝大多数笔记没变，
       // 不该为了比一下 mtime 就把几千个文件逐个打开。
       if (!force && previous) {
-        const entries = await inspectRelativePath(fsOps, vaultDir, relativePath, dirCache);
+        const entries = await inspectRelativePath(fsOps, paths, dirCache);
         if (!entries) return { kind: 'missing' };
         const stats = entries.at(-1);
         // 离线期间没有文件监听。启动时补读上次索引和写入落在同一刻度的笔记。
         if (fileStamp(stats) === previous.fileStamp
           && !(initial && mayShareTimestamp(stats, Date.parse(previous.indexedAt)))) return { kind: 'unchanged' };
       }
-      opened = await openVerifiedFile(fsOps, vaultDir, relativePath);
+      opened = await openVerifiedFile(fsOps, paths);
       if (!opened) return { kind: 'missing' };
       record = await readRecord(relativePath, opened);
-      const currentEntries = await inspectRelativePath(fsOps, vaultDir, relativePath);
+      const currentEntries = await inspectRelativePath(fsOps, paths);
       if (!currentEntries || !sameEntries(opened.entries, currentEntries)) return { kind: 'missing' };
     } catch (error) {
       return { kind: 'failed', failure: classifyFileError(relativePath, error, error.indexStage || 'read') };
@@ -329,7 +340,8 @@ function createIndexer({
       const unreadable = [];
       const onDisk = await listNotesFn(vaultDir, { onUnreadable: directory => unreadable.push(directory) });
       const eligibleSet = new Set();
-      const indexed = new Map(db.listIndexed().map(row => [row.path, row]));
+      const indexed = new Map();
+      for (const row of db.listIndexed()) indexed.set(row.path, row);
       const touched = [];
       const nextFailures = new Map();
       // 读不了的子文件夹只记一条失败项，扫描照常往下走；里面已经入库的笔记保留上次的
@@ -354,7 +366,7 @@ function createIndexer({
       for (let offset = 0; offset < onDisk.length; offset += SCAN_CONCURRENCY) {
         const chunk = onDisk.slice(offset, offset + SCAN_CONCURRENCY);
         const prepared = await Promise.all(chunk.map(relativePath => (
-          prepareIndexOne(relativePath, indexed.get(relativePath), force || forcePaths.has(aliasKey(relativePath)), dirCache, kind === 'initial')
+          prepareIndexOne(relativePath, indexed.get(relativePath), force || (forcePaths.size > 0 && forcePaths.has(aliasKey(relativePath))), dirCache, kind === 'initial')
         )));
         const hasWrites = prepared.some(item => item.action);
         if (hasWrites) {

@@ -219,3 +219,44 @@ test('分区名编码后超过 cookie 容量时仍能保存开关和滑块', asy
   assert.deepEqual(JSON.parse(local.get('graph-preferences-v1')).excluded, excluded);
   assert.equal((await graphWindow(cookies)).distance.valueAsNumber, 113);
 });
+
+test('图谱复用仅限相同索引、卡组、日志和到期集合；事务内和时钟回拨不读过期计数', async t => {
+  const { db, add, indexer, config } = await vault(t);
+  await add('a.md', '内容');
+  await indexer.scan();
+  const dir = path.join(config.vaultDir, 'cards');
+  await fs.mkdir(dir);
+  const file = path.join(dir, 'd.md');
+  await fs.writeFile(file, '## A\n[[a]]\n');
+  let clock = now();
+  const { createReviewService } = require('../src/reviewService');
+  const review = createReviewService({ db, vaultDir: config.vaultDir, device: 'pc', now: () => clock });
+  const app = createApp(config, { db, review, indexer, now: () => clock });
+  const graphRows = t.mock.method(db, 'graphRows');
+  async function read() {
+    const response = await request(app).get('/api/graph').expect(200)
+      .expect('Content-Type', /application\/json; charset=utf-8/).expect('Cache-Control', 'no-store');
+    return response.body.nodes.find(node => node.id === 'a.md');
+  }
+  const first = await read();
+  assert.equal(first.activeCardCount, 1);
+  assert.deepEqual(await read(), first);
+  assert.equal(graphRows.mock.callCount(), 1);
+  await review.answer('d/A', 3, 20, 'first');
+  assert.equal((await read()).dueCardCount, 0);
+  assert.equal(graphRows.mock.callCount(), 2);
+  clock = new Date((await review.counts()).nextDue);
+  assert.equal((await read()).dueCardCount, 1);
+  clock = now();
+  assert.equal((await read()).dueCardCount, 0);
+  await fs.writeFile(file, '## A\n<!-- workstation:card:v1 {"suspended":true} -->\n[[a]]\n');
+  assert.equal((await read()).activeCardCount, 0);
+  db.raw.exec('BEGIN');
+  try {
+    db.raw.prepare('UPDATE notes SET title_raw = ? WHERE path = ?').run('临时标题', 'a.md');
+    assert.equal((await read()).title, '临时标题');
+  } finally {
+    db.raw.exec('ROLLBACK');
+  }
+  assert.equal((await read()).title, first.title);
+});

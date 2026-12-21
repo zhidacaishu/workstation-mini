@@ -44,7 +44,10 @@ function isUndoEvent(event) {
 }
 
 function activeEvents(events) {
-  const cancelled = new Set(events.filter(event => event.undoOf).map(event => event.undoOf));
+  const cancelled = new Set();
+  for (const event of events) if (event.undoOf) cancelled.add(event.undoOf);
+  // 调用方可能排序，仍返回独立数组。
+  if (!cancelled.size) return events.slice();
   return events.filter(event => !event.undoOf && (!event.eventId || !cancelled.has(event.eventId)));
 }
 
@@ -64,9 +67,10 @@ function isValidEvent(event) {
  * 坏行直接跳过而不是抛错：日志是追加式的，一次崩溃可能留下半行 JSON，
  * 不该让整个复习功能瘫掉。文件名会随事件带出来，用于排序去歧义。
  */
-function parseEventLines(file, raw) {
+function parseEventLines(file, raw, firstLine = 0) {
   const events = [];
-  raw.split('\n').forEach((line, index) => {
+  const lines = raw.split('\n');
+  lines.forEach((line, index) => {
     const text = line.trim();
     if (!text) return;
     let parsed;
@@ -85,10 +89,11 @@ function parseEventLines(file, raw) {
       rating: Number(parsed.rating),
       elapsedMs: Number(parsed.elapsed_ms) || 0,
       source: file,
-      line: index
+      line: firstLine + index
     });
   });
-  return events;
+  // 空行和坏行也占行号，同一时刻的事件靠物理行号决定重放顺序。
+  return { events, nextLine: raw.endsWith('\n') ? firstLine + lines.length - 1 : null };
 }
 
 /**
@@ -138,7 +143,8 @@ function assertWritableLog(directory, file) {
 async function readEvents(vaultDir) {
   const events = [];
   for (const file of await listLogFiles(vaultDir)) {
-    events.push(...parseEventLines(file, await fsp.readFile(path.join(vaultDir, REVIEWS_DIR, file), 'utf8')));
+    const raw = await fsp.readFile(path.join(vaultDir, REVIEWS_DIR, file), 'utf8');
+    for (const event of parseEventLines(file, raw).events) events.push(event);
   }
   return activeEvents(events);
 }
@@ -153,6 +159,25 @@ async function readEvents(vaultDir) {
  */
 const LOG_READ_CONCURRENCY = 16;
 
+// 依然读出并核验整个文件。仅当上次在换行处结束、且旧字节前缀完全匹配时
+// 才只解析追加部分。截断、补全半行、同步改写都重新解析，缓存不保留原文。
+function parseLogFile(name, bytes, cached) {
+  const hash = createHash('sha256');
+  let appended = false;
+  if (cached?.nextLine != null && bytes.length > cached.size) {
+    hash.update(bytes.subarray(0, cached.size));
+    appended = hash.copy().digest('hex') === cached.hash;
+    hash.update(bytes.subarray(cached.size));
+  } else {
+    hash.update(bytes);
+  }
+  const digest = hash.digest('hex');
+  if (digest === cached?.hash) return cached;
+  const text = bytes.toString('utf8', appended ? cached.size : 0);
+  const { events, nextLine } = parseEventLines(name, text, appended ? cached.nextLine : 0);
+  return { hash: digest, size: bytes.length, nextLine, events: appended ? cached.events.concat(events) : events };
+}
+
 function createEventCache(vaultDir) {
   let files = new Map();
   let generation = 0;
@@ -161,7 +186,6 @@ function createEventCache(vaultDir) {
   async function refresh() {
     const directory = path.join(vaultDir, REVIEWS_DIR);
     const names = await listLogFiles(vaultDir);
-    let changed = names.length !== files.size;
     // 限制并发打开的文件描述符数量，避免日志按月累积到数百个时触发 EMFILE。
     const entries = new Array(names.length);
     let cursor = 0;
@@ -183,32 +207,37 @@ function createEventCache(vaultDir) {
         }
         const key = fileStamp(stats);
         const cached = files.get(name);
-        if (cached?.key === key && !cached.hash) {
-          entries[index] = { name, entry: cached, changed: false };
+        if (cached?.key === key && !cached.recent) {
+          entries[index] = { name, entry: cached };
           continue;
         }
         // 上次读取可能和改写在同一时间刻度时，复核内容；签名稳定后恢复快路径。
         const recent = mayShareTimestamp(stats, Date.now());
-        const raw = await fsp.readFile(path.join(directory, name), 'utf8');
-        const hash = recent || cached?.hash ? createHash('sha256').update(raw).digest('hex') : null;
-        const changed = !hash || hash !== cached?.hash;
-        const events = changed ? parseEventLines(name, raw) : cached.events;
-        entries[index] = { name, entry: { key, events, hash: recent ? hash : null }, changed };
+        const bytes = await fsp.readFile(path.join(directory, name));
+        const parsed = parseLogFile(name, bytes, cached);
+        entries[index] = { name, entry: { ...parsed, key, recent } };
       }
     }
     if (names.length) {
       await Promise.all(Array.from({ length: Math.min(LOG_READ_CONCURRENCY, names.length) }, worker));
     }
     const next = new Map();
+    // 并发的角标与评分请求可能在读盘期间完成另一轮刷新。以当前发布的
+    // 文件集合为准，避免将旧快照与不同内容的新文件签名一起复用。
+    let changed = false;
     for (const item of entries) {
-      if (item.missing) { changed = true; continue; }
-      if (item.changed) changed = true;
+      if (item.missing) continue;
+      if (files.get(item.name)?.hash !== item.entry.hash) changed = true;
       next.set(item.name, item.entry);
     }
+    if (next.size !== files.size) changed = true;
     files = next;
     if (changed || !snapshot) {
       generation += 1;
-      const events = [...files.values()].flatMap(entry => entry.events);
+      const events = [];
+      for (const entry of files.values()) {
+        for (const event of entry.events) events.push(event);
+      }
       snapshot = { generation, events: activeEvents(events), allEvents: events };
     }
     return snapshot;

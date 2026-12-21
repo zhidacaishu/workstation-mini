@@ -6,10 +6,10 @@
   };
   const defaults = { notes: '/search', plan: '/plan', review: '/decks' };
 
-  function reviewRoundFinished(url) {
+  function reviewRoundFinished(url, savedRound) {
     if (url.pathname !== '/review' || !url.searchParams.has('round')) return false;
     try {
-      const saved = window.workstationRound?.read?.() || JSON.parse(sessionStorage.getItem('review-round-v1'));
+      const saved = savedRound || window.workstationRound?.read?.() || JSON.parse(sessionStorage.getItem('review-round-v1'));
       return !saved || saved.token !== url.searchParams.get('round')
         || !Array.isArray(saved.remaining) || saved.remaining.length === 0;
     } catch {
@@ -17,7 +17,7 @@
     }
   }
 
-  function remember() {
+  function remember({ savedRound } = {}) {
     for (const [section, paths] of Object.entries(sections)) {
       const link = document.querySelector(`[data-nav="${section}"]`);
       if (!link) continue;
@@ -26,7 +26,7 @@
         if (paths.includes(location.pathname)) {
           const url = new URL(location.href);
           url.searchParams.delete('added');
-          if (section === 'review' && reviewRoundFinished(url)) {
+          if (section === 'review' && reviewRoundFinished(url, savedRound)) {
             sessionStorage.removeItem(key);
             link.href = defaults.review;
             continue;
@@ -40,7 +40,7 @@
         }
         const url = new URL(saved, location.origin);
         if (url.origin === location.origin && paths.includes(url.pathname)) {
-          if (section === 'review' && reviewRoundFinished(url)) {
+          if (section === 'review' && reviewRoundFinished(url, savedRound)) {
             sessionStorage.removeItem(key);
             link.href = defaults.review;
           } else {

@@ -4,19 +4,28 @@
   // 上次用的是列表还是月历由服务端用 cookie 记住（见 calendarRoutes）：
   // 内部服务每次启动换端口，localStorage 按端口隔离，重启后就读不到了。
 
-  let tasks = [];
   let pendingUpdates = 0;
   const dates = new Map();
   window.workstationPlan = {
     refreshTasks,
     beginUpdate: () => { pendingUpdates += 1; },
     endUpdate: () => { pendingUpdates = Math.max(0, pendingUpdates - 1); },
-    hasUnsavedChanges: exceptForm => tasks.some(form => form !== exceptForm
-      && form.querySelector('[name="due"]').value !== dates.get(form)),
-    hasPendingUpdate: () => pendingUpdates > 0 || tasks.some(form => form.dataset.busy === '1'),
+    hasUnsavedChanges(exceptForm) {
+      for (const [form, { date, baseline }] of dates) {
+        if (form !== exceptForm && date.value !== baseline) return true;
+      }
+      return false;
+    },
+    hasPendingUpdate() {
+      if (pendingUpdates > 0) return true;
+      for (const form of dates.keys()) if (form.dataset.busy === '1') return true;
+      return false;
+    },
     saved(form) {
-      if (!dates.has(form)) return;
-      dates.set(form, form.querySelector('[name="due"]').value);
+      const entry = dates.get(form);
+      if (!entry) return;
+      entry.baseline = entry.date.value;
+      entry.date.defaultValue = entry.baseline;
       form.classList.remove('is-edited');
       form.dataset.busy = '0';
       const reschedule = form.querySelector('.plan-task-reschedule');
@@ -44,64 +53,70 @@
     document.addEventListener('focusin', closeReschedules);
   }
 
+  function refreshDate(form, entry) {
+    const edited = entry.date.value !== entry.baseline;
+    form.classList.toggle('is-edited', edited);
+    const panel = form.querySelector('.plan-task-reschedule');
+    if (!panel) return;
+    const summary = panel.querySelector('summary');
+    const label = edited ? '待保存' : '改期';
+    if (summary.textContent !== label) summary.textContent = label;
+    // 已编辑的日期不能被原生手风琴折叠。
+    if (edited) panel.removeAttribute('name');
+    else panel.setAttribute('name', 'task-reschedule');
+  }
+
   function refreshTasks() {
     dates.clear();
-    tasks = [...document.querySelectorAll('[data-plan-task]')];
-    tasks.forEach(enhanceTask);
-  }
-  function enhanceTask(form) {
-    form.classList.add('is-enhanced');
-    const date = form.querySelector('[name="due"]');
-    const baseline = date.defaultValue;
-    const reschedule = form.querySelector('.plan-task-reschedule');
-    const summary = reschedule?.querySelector('summary');
-    const revertButton = form.querySelector('[data-task-revert]');
-    dates.set(form, baseline);
-    const refreshDate = () => {
-      const edited = date.value !== dates.get(form);
-      form.classList.toggle('is-edited', edited);
-      if (summary) summary.textContent = edited ? '待保存' : '改期';
-      // 去掉已编辑任务的 name 属性，防止切开另一条待办时被原生手风琴强制折叠丢弃未保存日期。
-      if (reschedule) {
-        if (edited) reschedule.removeAttribute('name');
-        else reschedule.setAttribute('name', 'task-reschedule');
-      }
-    };
-    const revertDate = () => {
-      date.value = dates.get(form);
-      refreshDate();
-    };
-    if (revertButton) {
-      revertButton.addEventListener('click', () => {
-        revertDate();
-        if (reschedule?.open) {
-          reschedule.open = false;
-          summary?.focus();
-        } else {
-          date.focus();
-        }
-      });
+    for (const form of workspace.querySelectorAll('[data-plan-task]')) {
+      form.classList.add('is-enhanced');
+      const date = form.querySelector('[name="due"]');
+      // defer 脚本就绪前用户可能已经改过日期，仍以服务端的 value 属性为基线。
+      const entry = { date, baseline: date.defaultValue };
+      dates.set(form, entry);
+      refreshDate(form, entry);
     }
-    if (reschedule && summary) {
-      reschedule.addEventListener('keydown', event => {
-        if (event.key !== 'Escape' || !reschedule.open) return;
-        event.preventDefault();
-        event.stopPropagation();
-        reschedule.open = false;
-        summary.focus();
-      });
-    } else {
-      date.addEventListener('keydown', event => {
-        if (event.key !== 'Escape' || date.value === dates.get(form)) return;
-        event.preventDefault();
-        revertDate();
-      });
-    }
-    date.addEventListener('input', refreshDate);
-    date.addEventListener('change', refreshDate);
-    // 用户可能在defer脚本就绪前已编辑日期，服务端value属性才是已保存的基线。
-    refreshDate();
-    form.querySelector('[data-task-toggle]').addEventListener('change', () => form.requestSubmit());
   }
+
+  // 月历切换时替换的是表单，外层工作区不变。委托到工作区只需绑定一次。
+  function onEdit(event) {
+    const field = event.target;
+    const form = field.form;
+    const entry = dates.get(form);
+    if (!entry) return;
+    if (field === entry.date) refreshDate(form, entry);
+    else if (event.type === 'change' && field.matches('[data-task-toggle]')) form.requestSubmit();
+  }
+  workspace.addEventListener('input', onEdit);
+  workspace.addEventListener('change', onEdit);
+  workspace.addEventListener('click', event => {
+    const form = event.target.closest('[data-task-revert]')?.form;
+    const entry = dates.get(form);
+    if (!entry) return;
+    entry.date.value = entry.baseline;
+    refreshDate(form, entry);
+    const panel = form.querySelector('.plan-task-reschedule');
+    if (panel?.open) {
+      panel.open = false;
+      panel.querySelector('summary').focus();
+    } else entry.date.focus();
+  });
+  workspace.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const panel = event.target.closest('.plan-task-reschedule');
+    if (panel?.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      panel.open = false;
+      panel.querySelector('summary').focus();
+      return;
+    }
+    const form = event.target.form;
+    const entry = dates.get(form);
+    if (panel || !entry || event.target !== entry.date || entry.date.value === entry.baseline) return;
+    event.preventDefault();
+    entry.date.value = entry.baseline;
+    refreshDate(form, entry);
+  });
   refreshTasks();
 })();

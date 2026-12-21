@@ -49,7 +49,7 @@
       <section class="plan-group" aria-labelledby="plan-group-<%= group.key %>">
         <h2 id="plan-group-<%= group.key %>" class="<%= group.key === 'overdue' ? 'is-overdue' : '' %>"><%= group.label %><span><%= group.tasks.length + group.projects.length %></span></h2>
         <ul class="plan-task-list">
-          <% group.tasks.forEach(task => { %><%- include('partials/plan-task', { task }) %><% }) %>
+          <%- include('partials/plan-task', { tasks: group.tasks }) %>
           <% group.projects.forEach(project => { %><li class="plan-project"><span class="plan-project-mark" aria-hidden="true"></span><div class="plan-task-content"><a href="/note/<%= encodePath(project.path) %>"><%= project.label %></a><span>项目期限</span></div><time datetime="<%= project.date %>" title="<%= project.date %>" class="plan-task-when<%= project.overdue ? ' is-overdue' : '' %>"><%= ui.dueLabel(project.date, today) %></time></li><% }) %>
         </ul>
       </section>
@@ -83,7 +83,7 @@
         <h3 id="plan-day-tasks-title">到期</h3>
         <% if (!selectedTasks.length && !selectedProjects.length) { %><p class="plan-day-empty">暂无事项</p><% } else { %>
           <ul class="plan-task-list">
-            <% selectedTasks.forEach(task => { %><%- include('partials/plan-task', { task }) %><% }) %>
+            <%- include('partials/plan-task', { tasks: selectedTasks }) %>
             <% selectedProjects.forEach(project => { %><li class="plan-project"><span class="plan-project-mark" aria-hidden="true"></span><div class="plan-task-content"><a href="/note/<%= encodePath(project.path) %>"><%= project.label %></a><span>项目期限</span></div></li><% }) %>
           </ul>
         <% } %>

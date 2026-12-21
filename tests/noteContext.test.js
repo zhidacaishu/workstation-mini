@@ -143,6 +143,35 @@ test('阅读页按来源分组、折叠多余摘录，编辑入口守只读规�
   assert.doesNotMatch(paused, /class="relation-review"|易忘 2 次/);
 });
 
+test('渲染期间跨过到期时刻，笔记中的唯一关联卡与侧栏到期角标一致', async t => {
+  const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-note-due-'));
+  const config = loadConfig({ vaultDir, syncEnabled: false });
+  const db = openDatabase(':memory:');
+  t.after(async () => { db.close(); await fs.rm(vaultDir, { recursive: true, force: true }); });
+  await fs.mkdir(path.join(vaultDir, 'cards'));
+  await fs.writeFile(path.join(vaultDir, 'cards/demo.md'), '## Q\n[[target]]\n');
+  await fs.mkdir(config.notesDir);
+  await writeNote(config.notesDir, target, { body: '正文' });
+  const indexer = createIndexer({ db, vaultDir: config.notesDir });
+  await indexer.scan();
+  let clock = Date.parse('2026-04-18T12:00:00Z');
+  const now = () => new Date(clock++);
+  const review = createReviewService({ vaultDir, db, device: 'pc', now });
+  await review.answer('demo/Q', 3, 100, 'q1');
+  const due = Date.parse((await review.counts()).nextDue);
+  const app = createApp(config, { db, indexer, review, now });
+  const states = [];
+  for (let offset = -5; offset <= 0; offset++) {
+    clock = due + offset;
+    const page = (await request(app).get('/note/' + target).expect(200)).text;
+    const linkedDue = page.includes('class="linked-card is-due"');
+    assert.equal(page.includes('title="1 张到期"'), linkedDue, '到期偏移毫秒 ' + offset);
+    states.push(linkedDue);
+  }
+  assert.equal(states[0], false);
+  assert.equal(states.at(-1), true);
+});
+
 test('连续阅读时关联卡片跟随重名消歧、卡组改写和评分刷新', async t => {
   const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-card-links-'));
   const config = loadConfig({ vaultDir, syncEnabled: false });

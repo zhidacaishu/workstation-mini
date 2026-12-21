@@ -633,3 +633,90 @@ test('连续评分、跨设备插入、改写和撤销后的状态及间隔与�
   await fs.appendFile(path.join(vaultDir, 'cards', 'deck.md'), '\n## C\nc\n');
   await compare();
 });
+
+test('卡组改写只在评分与新旧身份都不变时复用重放，概况和笔记关联仍随卡组更新', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  const deck = path.join(vaultDir, 'cards', 'd.md');
+  const save = (meta, link) => fs.writeFile(deck,
+    '## A\n<!-- workstation:card:v1 ' + JSON.stringify({ id: 'fixed', ...meta }) + ' -->\n[[' + link + ']]\n');
+  const now = () => new Date('2026-10-02T12:00:00Z');
+  const old = { card_id: 'd/legacy', ts: '2026-10-01T12:00:00Z', rating: 3 };
+  await save({ legacy: 'd/legacy' }, 'first');
+  writeLog(vaultDir, '2026-10-pc.jsonl', [old]);
+  const service = createReviewService({ vaultDir, device: 'pc', now });
+  const resolver = target => target + '.md';
+  const linked = note => service.withStates({ note, resolver });
+  const [first] = await linked('first.md');
+  assert.equal(first.state.reviewCount, 1);
+  assert.equal((await service.overview('2026-10-02')).hasCards, true);
+
+  await save({ legacy: 'd/legacy', suspended: true }, 'second');
+  assert.deepEqual(await linked('first.md'), []);
+  const [edited] = await linked('second.md');
+  assert.equal(edited.state, first.state);
+  assert.equal(edited.suspended, true);
+  assert.equal(first.suspended, false);
+  assert.equal((await service.overview('2026-10-02')).hasCards, false);
+
+  await save({ legacy: 'd/other' }, 'second');
+  assert.equal((await service.withStates())[0].state.reviewCount, 0);
+  await save({ legacy: 'd/other' }, 'third');
+  writeLog(vaultDir, '2026-10-pc.jsonl', [old, { ...old, card_id: 'fixed', card_id_version: 2 }]);
+  assert.equal((await service.withStates())[0].state.reviewCount, 1);
+});
+
+test('追加评分只复用经核验的完整前缀，坏行、半行、截断、同步改写与重新读取一致', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  const file = path.join(vaultDir, 'reviews', '2026-12-pc.jsonl');
+  const store = review.createReviewStore({ vaultDir, device: 'pc' });
+  const ts = '2026-12-01T00:00:00.000Z';
+  const line = id => JSON.stringify({ card_id: '卡片/🌱', ts, event_id: id, rating: 3 });
+  async function check() {
+    const snapshot = await store.snapshot();
+    const fresh = await review.createReviewStore({ vaultDir, device: 'pc' }).snapshot();
+    assert.deepEqual(snapshot.allEvents, fresh.allEvents);
+    assert.deepEqual(snapshot.events, await review.readEvents(vaultDir));
+    return snapshot;
+  }
+  await fs.writeFile(file, line('a') + '\r\n\nbad\n');
+  const initial = await check();
+  await fs.appendFile(file, line('b') + '\n');
+  const added = await check();
+  assert.equal(added.events[0], initial.events[0]);
+  assert.deepEqual(added.events.map(e => e.line), [0, 3]);
+  assert.equal(initial.allEvents.length, 1);
+  await fs.appendFile(file, line('c').slice(0, -1));
+  await check();
+  await fs.appendFile(file, '}\n' + JSON.stringify({ type: 'undo', event_id: 'undo', undo_event_id: 'b', ts }) + '\n');
+  assert.deepEqual((await check()).events.map(e => e.eventId), ['a', 'c']);
+  await fs.writeFile(file, [line('x'), line('b'), line('c'), line('d'), line('e'), ''].join('\n'));
+  assert.equal((await check()).events[0].eventId, 'x');
+  await fs.truncate(file);
+  assert.equal((await check()).events.length, 0);
+});
+
+test('同一快照计数响应到期边界、时钟回拨和新卡上限，新请求看见外部改动', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  const file = path.join(vaultDir, 'cards', 'deck.md');
+  await fs.writeFile(file, '## A\na\n## B\nb\n## C\nc\n');
+  let at = new Date('2026-12-01T00:00:00Z');
+  const service = createReviewService({ vaultDir, device: 'pc', now: () => at });
+  await service.answer('deck/A', 3, 0, 'rated');
+  const snapshot = await service.readSnapshot();
+  const { nextDue } = snapshot.counts();
+  assert.ok(nextDue);
+  at = new Date(Date.parse(nextDue) - 1);
+  assert.equal(snapshot.counts({ newLimit: 1 }).total, 1);
+  assert.equal(snapshot.counts().total, 2);
+  at = new Date(nextDue);
+  assert.equal(snapshot.counts().due, 1);
+  assert.equal(snapshot.counts().nextDue, null);
+  at = new Date(at.getTime() - 1000);
+  assert.equal(snapshot.counts().due, 0);
+  await fs.appendFile(file, '## D\nd\n');
+  assert.equal((await service.counts()).totalFresh, 3);
+  assert.equal(snapshot.counts().totalFresh, 2);
+});

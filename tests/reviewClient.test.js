@@ -129,6 +129,7 @@ test('编辑/刷新保持笔记、巩固模式和翻面，笔记/模式不匹配
   };
   const open = (scope, search = '', queue = [card]) => loadReview(null, queue, { scope, search, storage, requestJson });
   const first = await open(scope);
+  assert.equal(Object.hasOwn(first.elements.get('reviewer').dataset, 'queue'), false, '解析后释放 DOM 上的编码队列');
   first.reveal();
   const saved = JSON.parse(storage.get('review-round-v1'));
   assert.deepEqual([saved.note, saved.mode, saved.revealed], [note, 'all', true]);

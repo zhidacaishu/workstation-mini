@@ -121,9 +121,13 @@ function createNoteRoutes({ config, db, indexer, search, review, now = () => new
         ...source,
         contexts: extractBacklinkContexts(body, notePath, resolve, { notePath: source.path, title: source.title, readOnly: config.readOnly })
       }));
-      const cards = await readContextCards(review, { note: notePath, resolver: resolve });
+      const snapshot = review?.readSnapshot ? await review.readSnapshot().catch(() => null) : review;
+      const cards = snapshot && await readContextCards(snapshot, { note: notePath, resolver: resolve });
+      // 即使渲染恰好跨过到期时刻，角标和关联卡片也应按同一时刻判断。
+      const at = now();
+      if (cards && snapshot !== review) res.locals.reviewDue = snapshot.counts({ at }).due;
       const cardSummary = cards && linkedCardsForNote(cards, notePath, resolve, {
-        nowIso: now().toISOString(), today: res.locals.today, pathsFor: review?.cardNotePaths
+        nowIso: at.toISOString(), today: res.locals.today, pathsFor: review?.cardNotePaths
       });
       const outline = [];
       // frontmatter 写坏了仍显示原文和修复入口；非只读的正常正文才提供待办勾选。

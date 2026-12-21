@@ -1,5 +1,6 @@
 const path = require('node:path');
 const katex = require('katex');
+const { createRenderCache } = require('./renderCache');
 
 const { toLocalDate } = require('./templates');
 const { addDays, isValidDateString, weekdayOf } = require('./dates');
@@ -165,33 +166,17 @@ const escapeHtml = value => {
   return HTML_ESCAPE_TEST.test(str) ? str.replace(/[&<>"']/g, char => HTML_ESCAPES[char]) : str;
 };
 const PREVIEW_MATH = /\$\$([^$]+?)\$\$|\$([^$\n]+?)\$/g;
-const PREVIEW_KATEX_LIMIT = 1536;
-const PREVIEW_KATEX_MAX_CHARS = 6_000_000;
-const previewKatexCache = new Map();
-let previewKatexChars = 0;
+const previewKatexCache = createRenderCache({ limit: 1536, maxChars: 6_000_000, maxOutput: 32_768 });
 function previewFormula(tex) {
   const cached = previewKatexCache.get(tex);
-  if (cached !== undefined) {
-    previewKatexCache.delete(tex);
-    previewKatexCache.set(tex, cached);
-    return cached;
-  }
+  if (cached !== undefined) return cached;
   let html;
   try {
     html = katex.renderToString(tex, { output: 'html', trust: false, throwOnError: false, strict: 'ignore', maxExpand: 1000, maxSize: 20 });
   } catch {
     html = escapeHtml(tex);
   }
-  if (html.length <= 32_768) {
-    while (previewKatexCache.size >= PREVIEW_KATEX_LIMIT || previewKatexChars + html.length > PREVIEW_KATEX_MAX_CHARS) {
-      const oldest = previewKatexCache.entries().next().value;
-      if (!oldest) break;
-      previewKatexCache.delete(oldest[0]);
-      previewKatexChars -= oldest[1].length;
-    }
-    previewKatexCache.set(tex, html);
-    previewKatexChars += html.length;
-  }
+  previewKatexCache.set(tex, html);
   return html;
 }
 
@@ -318,7 +303,7 @@ function createNavCounts({ config, db, now = () => new Date(), review: shared = 
     return review;
   }
 
-  async function get() {
+  async function get(reviewDue) {
     const today = toLocalDate(now());
     const value = { overdue: 0, review: 0 };
     // 逾期数每次现查：一条 SQL，很便宜；缓存的话，外部编辑、首次建索引和 Git 拉取
@@ -328,6 +313,7 @@ function createNavCounts({ config, db, now = () => new Date(), review: shared = 
         ? db.countOverdueTasks(today)
         : (db?.listTasks?.() || []).filter(task => task.due && task.due < today).length;
     } catch {}
+    if (reviewDue !== undefined) return { ...value, review: reviewDue };
     try {
       const svc = reviewService();
       if (typeof svc?.counts === 'function') {

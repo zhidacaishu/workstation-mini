@@ -49,7 +49,7 @@
   <%# 新建笔记的标题与路径要在草稿和编辑器记下初始状态之前就位，所以排在最前面。 %>
   <% if (typeof isNew !== 'undefined' && isNew) { %><script src="/static/new-note.js" defer></script><% } %>
   <script src="/static/inline-math.js" defer></script>
-  <script src="/static/drafts.js" defer></script>
+  <% if (typeof noteEditor !== 'undefined' && noteEditor) { %><script src="/static/drafts.js" defer></script><% } %>
   <script src="/static/task-actions.js" defer></script>
   <script src="/static/app.js" defer></script>
   <script src="/static/palette.js" defer></script>
@@ -59,8 +59,8 @@
   <script src="/static/navigation.js" defer></script>
   <script src="/static/review-counts.js" defer></script>
   <% if (typeof snapshot !== 'undefined' && snapshot && snapshot.overview && snapshot.overview.hasHistory) { %><script src="/static/review-heatmap.js" defer></script><% } %>
-  <% if (!readOnly) { %><script src="/static/editor.js" defer></script><% } %>
-  <% if (!readOnly) { %><script src="/static/selection-card.js" defer></script><% } %>
+  <% if (!readOnly && typeof markdownEditor !== 'undefined' && markdownEditor) { %><script src="/static/editor.js" defer></script><% } %>
+  <% if (!readOnly && typeof cardCreation !== 'undefined' && cardCreation) { %><script src="/static/selection-card.js" defer></script><% } %>
 </head>
 <body class="<%= pageMode %><%= readOnly ? ' is-readonly' : '' %>" data-page-path="<%= routePath %>" data-primary-modifier="<%= primaryModifier %>"<% if (sourcePath) { %> data-note-path="<%= sourcePath %>"<% } %>>
   <a class="skip-link" href="#main-content">跳到主要内容</a>

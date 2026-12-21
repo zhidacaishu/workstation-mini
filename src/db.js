@@ -303,11 +303,15 @@ function openDatabase(dbPath, { logger = console } = {}) {
     // 而不是凭空消失。重新解析时 to_path 会被置空。
   });
 
-  // 补全和双链共享最近一次查询。总改动数覆盖本连接写入，data_version 覆盖其他连接。
-  // 事务内可能读到随后回滚的内容，不缓存。大库仍走原来的按请求读取路径。
+  // 总改动数覆盖本连接写入，data_version 覆盖其他连接。
+  // 事务内可能读到随后回滚的内容，不复用或发布缓存。
+  function indexRevision() {
+    return db.inTransaction ? null : statements.localChanges.get() + ':' + statements.dataVersion.get();
+  }
   let titleSnapshot;
   return {
     raw: db,
+    indexRevision,
 
     /**
      * 调用方遇到数据库错误时报上来。是损坏就留标记，下次启动重建，并返回 true
@@ -349,15 +353,14 @@ function openDatabase(dbPath, { logger = console } = {}) {
 
     /** 渲染双链时用来把 [[路径]] 显示成笔记标题。 */
     listNoteTitles() {
-      if (db.inTransaction) return statements.listNoteTitles.all();
-      const changes = statements.localChanges.get();
-      const version = statements.dataVersion.get();
-      if (titleSnapshot?.changes === changes && titleSnapshot.version === version) return titleSnapshot.rows;
+      const revision = indexRevision();
+      if (revision === null) return statements.listNoteTitles.all();
+      if (titleSnapshot?.revision === revision) return titleSnapshot.rows;
       titleSnapshot = null;
       const rows = statements.listNoteTitles.all();
       if (rows.length <= 10000 && rows.reduce((n, row) => n + row.path.length + row.title.length, 0) <= 1000000) {
         for (const row of rows) Object.freeze(row);
-        titleSnapshot = { changes, version, rows: Object.freeze(rows) };
+        titleSnapshot = { revision, rows: Object.freeze(rows) };
       }
       return rows;
     },

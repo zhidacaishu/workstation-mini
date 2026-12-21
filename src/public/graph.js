@@ -114,8 +114,11 @@
       visible = visible.filter(n => visited.has(n.id));
     }
     visible = visible.filter(n => n.id === focus || adj.has(n.id) || (n.type === 'note' && flags.isolates));
+    // 全局模式这里只会删掉没有边的点，连线和邻接表已经是最终结果。
+    if (!focus) return { visible, links, adjacent: adj };
     const kept = new Set(visible.map(n => n.id));
-    return { visible, links: links.filter(e => kept.has(e.source) && kept.has(e.target)) };
+    const scoped = links.filter(e => kept.has(e.source) && kept.has(e.target));
+    return { visible, links: scoped, adjacent: neighborsFor(scoped) };
   }
 
   function graphMessage(title, text, { label, href, action } = {}) {
@@ -130,7 +133,7 @@
   function rebuild() {
     if (!snapshot) return;
     cancelGesture();
-    const { visible, links } = visibleGraph();
+    const { visible, links, adjacent } = visibleGraph();
     const data = visible.map(n => {
       const old = nodes.get(n.id);
       return { ...n, r: radius(n), ...(old && { x: old.x, y: old.y }) };
@@ -138,7 +141,7 @@
     sim = window.workstationGraphPhysics.createSimulation(data, links, options);
     nodes = new Map(sim.nodes.map(n => [n.id, n]));
     edges = links.map(e => ({ ...e, a: nodes.get(e.source), b: nodes.get(e.target), opacity: 1 }));
-    neighbors = neighborsFor(links);
+    neighbors = adjacent;
     ranked = [...sim.nodes].sort((a, b) => b.degree - a.degree || a.title.localeCompare(b.title, 'zh-CN'));
     root.dataset.nodeCount = String(nodes.size); root.dataset.edgeCount = String(edges.length);
     $('.graph-count').textContent = `${nodes.size} 个节点 · ${edges.length} 条连线` + (snapshot.cardsAvailable ? '' : ' · 关联卡片暂时无法读取');
@@ -245,12 +248,17 @@
     ctx.lineTo(x - ux * 5 + uy * 2.6, y - uy * 5 - ux * 2.6);
   }
   // 悬停或选中节点时，它的连线换成这个节点的分区色（半透明），一眼看出它连向哪里。
-  function drawEdge(e, active) {
+  function drawEdge(e, active, style) {
     const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
     if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) return;
-    ctx.strokeStyle = active ? theme[colorKey(active)] : theme.edge; ctx.lineWidth = active ? 1.6 : 1.1;
-    ctx.globalAlpha = e.opacity * (active ? 0.62 : e.type === 'tag' ? 0.6 : 1);
-    ctx.setLineDash(e.type === 'missing' ? [3,4] : []); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    // 相邻连线常有相同样式。仍按原来的顺序逐条描边，保留交叉处的透明度叠加。
+    if (style.active !== active || style.type !== e.type || style.opacity !== e.opacity) {
+      ctx.strokeStyle = active ? theme[colorKey(active)] : theme.edge; ctx.lineWidth = active ? 1.6 : 1.1;
+      ctx.globalAlpha = e.opacity * (active ? 0.62 : e.type === 'tag' ? 0.6 : 1);
+      ctx.setLineDash(e.type === 'missing' ? [3,4] : []);
+      style.active = active; style.type = e.type; style.opacity = e.opacity;
+    }
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
     if (!flags.arrows || e.type !== 'link') return;
     const d = Math.hypot(bx - ax, by - ay);
     const ra = visualRadius(e.a), rb = visualRadius(e.b);
@@ -324,6 +332,7 @@
     return false;
   }
   const labelDone = new Set();
+  const candX = new Float64Array(8), candY = new Float64Array(8);
   function labels(active, adjacent) {
     resetLabelGrid(); labelDone.clear();
     ctx.font = `12px ${theme['font-sans']}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
@@ -334,10 +343,10 @@
         reserveBox(n.sx - r, n.sx + r, n.sy - r, n.sy + r);
       }
     }
-    const candX = new Float64Array(8), candY = new Float64Array(8);
     function place(n, priority) {
       if (!n || labelDone.has(n.id)) return;
-      labelDone.add(n.id);
+      // 排名列表中每个节点恰好出现一次，只需记住提前放置过的节点。
+      if (priority) labelDone.add(n.id);
       const alpha = priority ? 1 : clamp((scale + Math.min(0.9, Math.sqrt(n.degree || 0)/5) - options.labelThreshold) / 0.42, 0, 1);
       if (alpha < 0.05 || n.sx < 0 || n.sx > width || n.sy < 0 || n.sy > height) return;
       const text = n.shortTitle ??= n.title.length > 22 ? [...n.title].slice(0,21).join('') + '…' : n.title;
@@ -453,9 +462,10 @@
         ctx.stroke();
       }
     } else {
+      const style = {};
       for (const e of edges) {
         const hit = active && (e.a === active || e.b === active);
-        drawEdge(e, hit ? active : null);
+        drawEdge(e, hit ? active : null, style);
       }
     }
     ctx.setLineDash([]);

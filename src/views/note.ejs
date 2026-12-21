@@ -1,4 +1,4 @@
-<%- include('partials/head') %>
+<%- include('partials/head', { cardCreation: true }) %>
 <%
   const isProject = note.section === 'experiments' && note.data && note.data.status;
   const projectFields = isProject

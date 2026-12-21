@@ -8,8 +8,19 @@ const script = fs.readFileSync(path.join(__dirname, '..', 'src/public/plan.js'),
 
 function load({ href = 'http://localhost/plan', saved = null, blocked = false, serverDue = '', currentDue = serverDue } = {}) {
   const state = { redirected: '', saved: '', submitted: 0 };
-  const date = { value: currentDue, defaultValue: serverDue, addEventListener: (name, callback) => { date[name] = callback; } };
-  const checkbox = { addEventListener: (name, callback) => { checkbox[name] = callback; } };
+  const handlers = {};
+  const workspace = {
+    addEventListener(type, handler) { (handlers[type] ??= []).push(handler); }
+  };
+  const field = (isToggle = false) => {
+    const control = { matches: selector => isToggle && selector === '[data-task-toggle]', closest: () => null };
+    for (const type of ['input', 'change']) control[type] = () => {
+      for (const handler of handlers[type]) handler({ type, target: control });
+    };
+    return control;
+  };
+  const date = Object.assign(field(), { value: currentDue, defaultValue: serverDue });
+  const checkbox = field(true);
   const classes = new Set();
   const form = {
     dataset: {},
@@ -24,25 +35,46 @@ function load({ href = 'http://localhost/plan', saved = null, blocked = false, s
   const windowListeners = new Map();
   const url = new URL(href);
   const view = url.searchParams.get('view') || 'list';
+  date.form = checkbox.form = form;
+  workspace.dataset = { planView: view };
+  workspace.querySelectorAll = () => [form];
+  const window = {
+    location: { href, replace: next => { state.redirected = next; } },
+    addEventListener: (name, handler) => windowListeners.set(name, handler)
+  };
   vm.runInNewContext(script, {
-    URL,
-    window: {
-      location: { href, replace: next => { state.redirected = next; } },
-      addEventListener: (name, handler) => windowListeners.set(name, handler)
-    },
+    URL, window,
     localStorage: {
       getItem() { if (blocked) throw new Error('storage unavailable'); return saved; },
       setItem(key, value) { if (blocked) throw new Error('storage unavailable'); state.saved = value; }
     },
-    document: {
-      querySelector: () => ({ dataset: { planView: view } }),
-      querySelectorAll: () => [form]
-    }
+    document: { querySelector: () => workspace }
   });
-  return { state, date, checkbox, classes,
+  return { state, date, checkbox, classes, plan: window.workstationPlan,
     beforeUnload(event) { windowListeners.get('beforeunload')?.(event); }
   };
 }
+
+test('反复刷新表单仍只提交一次，已保存的日期成为新的离开保护基线', () => {
+  const ui = load();
+  ui.plan.refreshTasks();
+  ui.plan.refreshTasks();
+  ui.checkbox.input();
+  assert.equal(ui.state.submitted, 0);
+  ui.checkbox.change();
+  assert.equal(ui.state.submitted, 1);
+  ui.date.value = '2030-01-02';
+  ui.date.change();
+  assert.equal(ui.plan.hasUnsavedChanges(), true);
+  ui.plan.saved(ui.date.form);
+  assert.equal(ui.plan.hasUnsavedChanges(), false);
+  ui.plan.refreshTasks();
+  assert.equal(ui.plan.hasUnsavedChanges(), false, '重新扫描同一表单不能把已保存日期改回未保存');
+  assert.equal(ui.classes.has('is-edited'), false);
+  ui.date.value = '';
+  ui.date.input();
+  assert.equal(ui.plan.hasUnsavedChanges(), true, '改回原始日期也应与最后一次保存的日期比较');
+});
 
 test('计划页脚本不依赖浏览器存储：存储不可用时仍可编辑日期和完成待办', () => {
   const ui = load({ blocked: true });

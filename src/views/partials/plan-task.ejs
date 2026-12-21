@@ -1,4 +1,4 @@
-<%
+<% for (const task of tasks) {
   // 来源笔记：月历备注的标题就是日期，和左边的日期重复，列表里写「月历备注」，月历详情里本来就是这一天，不再写。
   const fromCalendar = String(task.path || '').startsWith('calendar/');
   const sameDay = view === 'calendar' && typeof selected !== 'undefined' && task.path === 'calendar/' + selected + '.md';
@@ -39,3 +39,4 @@
     </form>
   <% } %>
 </li>
+<% } -%>

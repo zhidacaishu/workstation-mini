@@ -18,7 +18,8 @@
     try {
       if (snapshot) sessionStorage.setItem(key, JSON.stringify(snapshot));
       else sessionStorage.removeItem(key);
-    } catch { /* 当前轮仍可在内存中继续。 */ }
+      return true;
+    } catch { return false; } // 存储满时仍可继续本轮，不把未写入的数据当成可恢复进度。
   }
 
   function url({ deck, note, mode, token }) {

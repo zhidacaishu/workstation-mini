@@ -1,4 +1,4 @@
-<%- include('partials/head') %>
+<%- include('partials/head', { noteEditor: true, markdownEditor: true, cardCreation: true }) %>
 <%
   // 新建笔记：标题写在最上面，路径按标题自动生成；用户改过路径之后就不再跟着标题变。
   const autoPathMode = isNew && typeof autoPath !== 'undefined' && autoPath;

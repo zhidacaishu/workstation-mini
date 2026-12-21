@@ -1,4 +1,4 @@
-<%- include('partials/head') %>
+<%- include('partials/head', { cardCreation: true }) %>
 <% const noteHref = '/note/' + encodePath(notePath); %>
 
   <section id="review-empty" class="panel empty-state review-empty" tabindex="-1"<% if (queue.length) { %> hidden<% } %>>

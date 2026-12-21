@@ -176,7 +176,7 @@ function createApp(config, deps) {
         render(view, locals, callback);
         return;
       }
-      navCounts.get()
+      navCounts.get(res.locals.reviewDue)
         .then(counts => { res.locals.navCounts = counts; }, () => {})
         .then(() => render(view, locals, callback));
     };
