@@ -100,6 +100,7 @@ async function loadReview(fetch, queue, { scope = {}, storage, search = '', requ
   vm.runInContext(source, context);
 
   return {
+    window: context.window,
     elements,
     buttons,
     document,
@@ -152,6 +153,19 @@ test('编辑/刷新保持笔记、巩固模式和翻面，笔记/模式不匹配
   await open({}, '?round=' + legacy.token, []);
   await flush();
   assert.deepEqual(calls.at(-1).json, { deck: '', ids: [card.id], preview: false });
+});
+
+test('长答案翻面保留阅读位置，切卡仅在题首已滚出视口时回顶', async () => {
+  for (const top of [-480, 24]) {
+    const ui = await loadReview(async () => ({ ok: true }), [CARD, { ...CARD, id: 'next' }]);
+    const scrolls = [];
+    ui.document.querySelector = selector => selector === '.reviewcard' ? { getBoundingClientRect: () => ({ top }) } : null;
+    ui.window.scrollTo = options => scrolls.push(options.top);
+    ui.reveal();
+    assert.deepEqual(scrolls, []);
+    ui.rate(3);
+    assert.deepEqual(scrolls, top < 0 ? [0] : []);
+  }
 });
 
 test('focused button、select 和 audio 不被复习快捷键接管', async () => {

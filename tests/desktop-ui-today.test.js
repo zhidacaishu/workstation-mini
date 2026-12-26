@@ -5,6 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { _electron: electron } = require('playwright-core');
 const { desktopLaunchOptions, waitForApi } = require('./desktop-test-utils');
+const ejs = require('ejs');
+const ui = require('../src/viewHelpers');
+const { encodePath } = require('../src/vault/paths');
 const { loadAllCards } = require('../src/cards');
 
 function localDate(offset) {
@@ -139,6 +142,30 @@ test('今日页复习记录热力图与接下来 7 天在真实窗口可用', { 
       }
     });
 
+    await check('直接缩窗保留最近几周，键盘滚动保留提示，手动查看历史不被拉回', async () => {
+      const scroll = page.locator('.heatmap-scroll');
+      const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await resize(360);
+      await frames();
+      assert.ok(await scroll.evaluate(el => el.scrollWidth > el.clientWidth && el.scrollWidth - el.clientWidth - el.scrollLeft <= 1));
+      await page.locator('.heat-cell[tabindex="0"]').focus();
+      for (const key of ['Home', 'End']) {
+        await page.keyboard.press(key);
+        await frames();
+        assert.equal(await page.evaluate(() => {
+          const cell = document.activeElement, tip = document.querySelector('.heatmap-tip');
+          return !tip.hidden && tip.textContent.endsWith(cell.dataset.day)
+            && cell.getBoundingClientRect().left >= document.querySelector('.heatmap tbody th').getBoundingClientRect().right;
+        }), true, key);
+      }
+      await scroll.evaluate(el => { el.scrollLeft = 18; });
+      await frames();
+      assert.equal(await page.locator('.heatmap-tip').isVisible(), false);
+      await resize(380);
+      await frames();
+      assert.ok(await scroll.evaluate(el => Math.abs(el.scrollLeft - 18) <= 1));
+    });
+
     await check('各种窗口宽度下页面不横向滚动，窄窗口里热力图自己滚到最近几周', async () => {
       for (const colorScheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
@@ -162,6 +189,83 @@ test('今日页复习记录热力图与接下来 7 天在真实窗口可用', { 
           assert.ok(size.page <= 1, `${colorScheme} ${width}px 页面不能横向滚动：${JSON.stringify(size)}`);
           if (size.overflow > 1) assert.ok(size.atEnd <= 1, `${width}px 热力图应停在最近几周：${JSON.stringify(size)}`);
           assert.equal(size.labelsVisible, true, `${width}px 星期标签始终可见`);
+        }
+      }
+    });
+    await check('超长待办和错误通知保持按钮可点，正文按类型截断或滚动', async () => {
+      await resize(360);
+      const metrics = await page.evaluate(async () => {
+        const text = 'https://example.org/' + 'a'.repeat(500);
+        window.workstationUI.notify(text, { action: { label: '撤销', onClick() {} } });
+        window.workstationUI.notify(text, { type: 'error' });
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const message = document.querySelector('.toast.has-action p'), error = document.querySelector('.toast.is-error p');
+        return {
+          lines: Math.round(message.clientHeight / parseFloat(getComputedStyle(message).lineHeight)),
+          scrollable: error.clientHeight <= 160 && error.scrollHeight > error.clientHeight,
+          clickable: [...document.querySelectorAll('.toast button')].every(el => {
+            const r = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+          })
+        };
+      });
+      assert.deepEqual(metrics, { lines: 3, scrollable: true, clickable: true });
+      await page.locator('.toast.is-error .toast-close').click();
+      await page.locator('.toast.has-action .toast-close').click();
+      await page.locator('.toast').first().waitFor({ state: 'hidden' });
+    });
+
+    await check('跨年七天共享单行日期列，零张、五位数和无卡片的截止事项对齐', async () => {
+      const date = '2026-12-27';
+      const forecast = [0, 50000, 99999, 80, 0, 9999, 1].map((due, i) => ({
+        date: ui.addDays(date, i + 1), label: ['明天', '周二', '周三', '周四', '周五', '周六', '周日'][i], due,
+        deadlines: [{ source: '待办', label: '年度汇报', path: 'todo.md' }]
+      }));
+      for (const hasCards of [true, false]) {
+        const html = await ejs.renderFile(path.join(__dirname, '../src/views/today.ejs'), {
+          ui, encodePath, title: '今日', recent: [], readOnly: false, snapshot: { date, overview: { forecast, hasCards } }
+        });
+        await page.locator('.desk-forecast').evaluate((el, html) => {
+          el.replaceWith(new DOMParser().parseFromString(html, 'text/html').querySelector('.desk-forecast'));
+        }, html);
+        assert.equal(await page.locator('.forecast-date time').nth(4).innerText(), '2027/1/1');
+        for (const width of [360, 1041, 1280]) {
+          await resize(width);
+          const rows = await page.locator('.forecast-day').evaluateAll(days => days.map(day => {
+            const rect = selector => day.querySelector(selector)?.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(day.querySelector('.forecast-weekday'));
+            const load = rect('.forecast-load'), bar = rect('.forecast-bar'), count = rect('.forecast-count');
+            return {
+              lines: range.getClientRects().length, date: rect('.forecast-date').left,
+              axis: rect('.forecast-deadlines').left, start: (bar || count)?.left,
+              bar: bar?.width, fits: !count || count.right <= load.right + 1
+            };
+          }));
+          assert.equal(rows.length, 7);
+          const maxBar = rows[2].bar;
+          if (hasCards) assert.ok(maxBar > 3);
+          for (const [i, row] of rows.entries()) {
+            assert.equal(row.lines, 1);
+            assert.equal(row.date, rows[0].date);
+            assert.equal(row.axis, rows[0].axis);
+            if (hasCards) {
+              assert.equal(row.start, row.axis);
+              assert.ok(row.fits, width + 'px 数字溢出');
+              const due = forecast[i].due;
+              if (!due) assert.equal(row.bar, undefined, '零张不画条形');
+              else {
+                const scaled = maxBar * due / 99999;
+                assert.ok(row.bar >= 3, `${width}px 下 ${due} 张的条形太窄`);
+                assert.ok(Math.abs(row.bar - Math.max(3, scaled)) <= (scaled < 3 ? 0.5 : 0.05),
+                  `${width}px 下 ${due} 张的条形宽度为 ${row.bar}px`);
+              }
+            } else assert.equal(row.start, undefined);
+          }
+          if (hasCards && process.env.WORKSTATION_VISUAL_OUTPUT) {
+            await fs.mkdir(process.env.WORKSTATION_VISUAL_OUTPUT, { recursive: true });
+            await page.locator('.desk-forecast').screenshot({ path: path.join(process.env.WORKSTATION_VISUAL_OUTPUT, 'forecast-' + width + '.png') });
+          }
         }
       }
     });

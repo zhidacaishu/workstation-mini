@@ -452,6 +452,7 @@
     if (!pane || !host) return;
     const toggle = document.querySelector('[data-preview-toggle]');
     const kind = area.dataset.previewKind || 'note';
+    const pathInput = document.querySelector('[data-editor-form] [name="path"]');
     // 没设过偏好时，宽窗口默认打开；窄窗口放不下两栏，始终单栏。
     let wanted = readCookie(PREVIEW_COOKIE) !== '0';
     let timer = 0;
@@ -464,8 +465,8 @@
       if (!active()) return;
       const raw = area.value;
       const front = kind === 'card' ? (document.querySelector(area.dataset.previewFront || '')?.value || '') : '';
-      const path = document.querySelector('[data-editor-form] [name="path"]')?.value || '';
-      const key = `${front}\u0000${raw}`;
+      const path = pathInput?.value || '';
+      const key = `${path}\u0000${front}\u0000${raw}`;
       if (key === lastSent) return;
       lastSent = key;
       const mine = token = {};
@@ -475,9 +476,10 @@
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({ raw, kind, path, front })
         });
-        const payload = await response.json().catch(() => ({}));
+        const payload = await response.json();
         if (token !== mine) return;
         if (!response.ok) throw new Error(payload.message || String(response.status));
+        pane.querySelector('.editor-preview-stale')?.remove();
         const body = pane.querySelector('[data-preview-body]') || pane;
         const heading = pane.querySelector('[data-preview-front]');
         if (heading) heading.innerHTML = payload.frontHtml || '';
@@ -499,7 +501,19 @@
         }
         syncScroll();
       } catch {
+        if (token !== mine) return;
         lastSent = null;
+        if (pane.querySelector('.editor-preview-stale')) return;
+        const notice = document.createElement('div');
+        notice.className = 'editor-preview-stale';
+        notice.setAttribute('role', 'status');
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'button small';
+        retry.textContent = '重试';
+        retry.addEventListener('click', refresh);
+        notice.append('预览暂未更新', retry);
+        pane.prepend(notice);
       }
     }
 
@@ -539,6 +553,8 @@
     });
     wide.addEventListener('change', apply);
     area.addEventListener('input', schedule);
+    pathInput?.addEventListener('input', schedule);
+    pathInput?.addEventListener('change', schedule);
     area.addEventListener('scroll', syncScroll, { passive: true });
     if (kind === 'card') document.querySelector(area.dataset.previewFront || '')?.addEventListener('input', schedule);
     apply();

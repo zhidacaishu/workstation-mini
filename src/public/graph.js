@@ -4,7 +4,8 @@
   if (!root) return;
   const $ = s => root.querySelector(s);
   const canvas = $('canvas'), ctx = canvas.getContext('2d');
-  const search = $('.graph-search input'), drawer = $('#graph-drawer'), toggle = $('.graph-toggle');
+  const search = $('.graph-search input'), searchClear = $('.graph-search-clear');
+  const drawer = $('#graph-drawer'), toggle = $('.graph-toggle');
   const tip = $('.graph-tooltip'), selection = $('.graph-selection'), legend = $('.graph-legend');
   const message = $('.graph-message'), directory = $('.graph-directory');
   const focus = root.dataset.focus, depth = Number(root.dataset.depth), readOnly = root.dataset.readonly === '1';
@@ -74,7 +75,8 @@
   let selected = null, hovered = null, matches = new Set(), ranked = [];
   let width = 0, height = 0, dpr = 1, scale = 1, scalePow = 1, tx = 0, ty = 0, autoFit = true;
   let frame = 0, lastFrame = 0, drag = null, pinch = null;
-  let tipWidth = 0, tipHeight = 0;
+  let centered = false;
+  let searchOrder = [], searchIndex = -1;
   const pointers = new Map();
   let theme, dots;
   const gridMatrix = typeof DOMMatrix === 'function' ? new DOMMatrix() : null;
@@ -82,7 +84,8 @@
   const colorKey = n => n.type === 'note' ? sectionColor(n.section) : n.type;
   const sectionLabel = n => n.type === 'tag' ? '标签' : n.type === 'missing' ? '待建双链' : sections.get(n.section) || n.section || '根目录';
   const radius = n => (n.type === 'tag' ? 4.2 : clamp(4.8 + 1.55 * Math.sqrt(n.degree || 0), 4.8, 14.5)) * options.nodeSize;
-  const visualRadius = n => clamp(n.r * scalePow, 1.8, 17 * options.nodeSize);
+  const visualRadius = n => clamp(n.r * scalePow, 1.8, 17 * options.nodeSize)
+    + (n === selected || n.id === focus ? 1.5 : n === hovered || matches.has(n) ? 1 : 0);
   const nodeUrl = n => n.type === 'note' ? '/note/' + n.id.split('/').map(encodeURIComponent).join('/')
     : n.type === 'tag' ? '/search?tag=' + encodeURIComponent(n.title)
     : n.type === 'missing' && !readOnly ? '/new?path=' + encodeURIComponent(n.id.slice('missing:'.length)) : null;
@@ -121,7 +124,8 @@
     return { visible, links: scoped, adjacent: neighborsFor(scoped) };
   }
 
-  function graphMessage(title, text, { label, href, action } = {}) {
+  function graphMessage(title, text, { label, href, action, banner = false } = {}) {
+    message.className = banner ? 'graph-message is-banner' : 'graph-message';
     message.hidden = !title;
     message.querySelector('h2').textContent = title || '';
     message.querySelector('p').textContent = text || '';
@@ -129,6 +133,7 @@
     a.hidden = !href; button.hidden = !action; button.onclick = action || null;
     if (href) { a.href = href; a.textContent = label; }
     if (action) button.textContent = label;
+    invalidateOverlays();
   }
   function rebuild() {
     if (!snapshot) return;
@@ -140,19 +145,28 @@
     });
     sim = window.workstationGraphPhysics.createSimulation(data, links, options);
     nodes = new Map(sim.nodes.map(n => [n.id, n]));
+    refreshLegend();
     edges = links.map(e => ({ ...e, a: nodes.get(e.source), b: nodes.get(e.target), opacity: 1 }));
     neighbors = adjacent;
     ranked = [...sim.nodes].sort((a, b) => b.degree - a.degree || a.title.localeCompare(b.title, 'zh-CN'));
     root.dataset.nodeCount = String(nodes.size); root.dataset.edgeCount = String(edges.length);
-    $('.graph-count').textContent = `${nodes.size} 个节点 · ${edges.length} 条连线` + (snapshot.cardsAvailable ? '' : ' · 关联卡片暂时无法读取');
+    const count = $('.graph-count');
+    count.title = count.textContent = `${nodes.size} 个节点 · ${edges.length} 条连线` + (snapshot.cardsAvailable ? '' : ' · 关联卡片暂时无法读取');
     setHover(null); select(nodes.get(selected?.id)); updateSearch();
     if (!snapshot.nodes.length) {
       graphMessage('图谱里还没有笔记', '笔记中的 [[双链]] 会在这里连接成图。', readOnly ? {} : { label: '新建笔记', href: '/new' });
     } else if (!nodes.size) {
-      graphMessage('没有符合筛选的节点', '调整分区或节点类型，再看看其他关系。', { label: '重置筛选', action: reset });
-    } else graphMessage('');
+      graphMessage('没有符合筛选的节点', '调整分区或节点类型，再看看其他关系。', { label: '重置筛选', action: resetFilters });
+    } else if (stale) showStaleBanner();
+    else graphMessage('');
     sim.settle(motion.matches ? 200 : (data.length > 300 ? 6 : 40));
     fit(); requestDraw();
+  }
+  function resetFilters() {
+    for (const field of filterFields) {
+      if (field.dataset.filter !== 'arrows') flags[field.dataset.filter] = field.checked = field.defaultChecked;
+    }
+    excluded.clear(); save(); refreshSections(); rebuild();
   }
   function reset() { preferences(); save(); refreshSections(); rebuild(); }
   function makeDot(key, cls) {
@@ -160,25 +174,42 @@
     dot.style.setProperty('--dot-color', `var(--graph-${key})`); dot.setAttribute('aria-hidden', 'true'); return dot;
   }
   function refreshSections() {
-    const chips = $('.graph-sections'), list = legend.querySelector('ul'); chips.replaceChildren(); list.replaceChildren();
-    const addLegend = (key, label, cls) => { const li = create('li'); li.append(makeDot(key, cls), document.createTextNode(label)); list.append(li); };
+    const chips = $('.graph-sections');
+    chips.replaceChildren();
     for (const [id, label] of sections) {
-      if (id === 'calendar') {
-        if (flags.calendar) addLegend('calendar', label);
-        continue;
-      }
+      if (id === 'calendar') continue;
       const key = sectionColor(id), chip = create('button'); chip.type = 'button'; chip.className = 'graph-chip';
       chip.setAttribute('aria-pressed', String(!excluded.has(id))); chip.append(makeDot(key), document.createTextNode(label));
       chip.addEventListener('click', () => {
         if (excluded.has(id)) excluded.delete(id); else excluded.add(id);
         chip.setAttribute('aria-pressed', String(!excluded.has(id))); save(); rebuild();
       });
-      chips.append(chip); addLegend(key, label);
+      chips.append(chip);
     }
-    if (flags.tags) addLegend('tag', '标签', 'is-tag');
-    if (flags.missing) addLegend('missing', '待建双链', 'is-missing');
   }
-  let loading = false;
+  function refreshLegend() {
+    const visibleSections = new Set(), types = new Set();
+    for (const n of nodes.values()) {
+      if (n.type === 'note') visibleSections.add(n.section);
+      else types.add(n.type);
+    }
+    const list = legend.querySelector('ul');
+    list.replaceChildren();
+    function add(key, label, cls) {
+      const li = create('li');
+      li.append(makeDot(key, cls), document.createTextNode(label));
+      list.append(li);
+    }
+    for (const [id, label] of sections) {
+      if (visibleSections.has(id)) add(sectionColor(id), label);
+    }
+    if (types.has('tag')) add('tag', '标签', 'is-tag');
+    if (types.has('missing')) add('missing', '待建双链', 'is-missing');
+  }
+  let loading = false, stale = false;
+  function showStaleBanner() {
+    graphMessage('图谱刷新失败', '当前显示上次成功载入的数据。', { label: '重试', action: load, banner: true });
+  }
   async function load() {
     if (loading) return;
     loading = true; $('[data-graph-tool="refresh"]').disabled = true;
@@ -187,24 +218,32 @@
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (focus && !data.nodes.some(n => n.id === focus)) { location.replace('/graph'); return; }
-      snapshot = data; sections = new Map(data.sections.map(s => [s.id, s.label || s.id || '根目录']));
+      stale = false; snapshot = data; sections = new Map(data.sections.map(s => [s.id, s.label || s.id || '根目录']));
       refreshSections(); rebuild();
     } catch {
-      $('.graph-count').textContent = '图谱数据未能载入';
-      graphMessage('暂时无法读取图谱', '可以重新获取资料库中的关系。', { label: '重试', action: load });
+      if (snapshot) {
+        stale = true; showStaleBanner();
+      } else {
+        const count = $('.graph-count');
+        count.title = count.textContent = '图谱数据未能载入';
+        graphMessage('暂时无法读取图谱', '可以重新获取资料库中的关系。', { label: '重试', action: load });
+      }
     } finally { loading = false; $('[data-graph-tool="refresh"]').disabled = false; }
   }
 
   // World coordinates stay with the simulation. The camera and hit testing use CSS pixels,
   // not backing-store pixels, so dragging and labels agree on Retina screens.
   function viewport() {
+    if (cachedViewport) return cachedViewport;
     const reserve = !drawer.hidden && wide.matches ? drawer.offsetWidth + 38 : 0;
-    const top = $('.graph-top').offsetHeight + 36, bottom = 65;
+    const top = $('.graph-top').offsetHeight + 36;
+    const bottom = Math.max(65, $('.graph-bottom').offsetHeight + 20);
     const w = Math.max(40, width - reserve - 52), h = Math.max(40, height - top - bottom);
-    return { x: (width - reserve) / 2, y: top + h / 2, w, h };
+    cachedViewport = { x: (width - reserve) / 2, y: top + h / 2, w, h };
+    return cachedViewport;
   }
   function fit() {
-    autoFit = true;
+    centered = false; autoFit = true;
     if (!sim?.nodes.length || !width || !height) return;
     const v = viewport(); let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (const n of sim.nodes) {
@@ -220,23 +259,28 @@
   function zoom(factor, x, y) {
     const next = clamp(scale * factor, 0.035, 5.5);
     tx = x - (x - tx) * next / scale; ty = y - (y - ty) * next / scale;
-    autoFit = false; scale = next; scalePow = Math.pow(scale, 0.72); requestDraw();
+    centered = false; autoFit = false; scale = next; scalePow = Math.pow(scale, 0.72); requestDraw();
   }
   function centerOn(n) {
-    select(n); const v = viewport(); zoom(Math.max(1, 1.65 / scale), v.x, v.y);
-    tx = v.x - n.x * scale; ty = v.y - n.y * scale; requestDraw();
+    if (!wide.matches && !drawer.hidden) setDrawer(false, false);
+    setHover(null); select(n);
+    scale = Math.max(1.65, scale);
+    autoFit = false;
+    centered = true;
+    requestDraw();
   }
   function resize() {
+    invalidateOverlays();
     const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
     if (w === width && h === height && ratio === dpr) return;
     tx += (w - width)/2; ty += (h - height)/2; width = w; height = h; dpr = ratio;
     canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
-    if (autoFit) fit(); requestDraw();
+    if (autoFit) fit();
   }
   function colors() {
     const style = getComputedStyle(root), token = name => style.getPropertyValue('--' + name).trim();
     theme = Object.fromEntries(['grid','edge','label','tag','missing',...sectionKeys].map(k => [k, token('graph-' + k)]));
-    for (const k of ['bg','accent','font-sans']) theme[k] = token(k);
+    for (const k of ['bg','text','font-sans']) theme[k] = token(k);
     const tile = create('canvas'); tile.width = tile.height = 48;
     const pen = tile.getContext('2d'); pen.fillStyle = theme.grid; pen.beginPath(); pen.arc(24,24,1.4,0,Math.PI*2); pen.fill();
     dots = ctx.createPattern(tile, 'repeat'); requestDraw();
@@ -247,38 +291,35 @@
     ctx.moveTo(x - ux * 5 - uy * 2.6, y - uy * 5 + ux * 2.6); ctx.lineTo(x, y);
     ctx.lineTo(x - ux * 5 + uy * 2.6, y - uy * 5 - ux * 2.6);
   }
-  // 悬停或选中节点时，它的连线换成这个节点的分区色（半透明），一眼看出它连向哪里。
-  function drawEdge(e, active, style) {
-    const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
+  // 合批和单边使用同一段裁切逻辑，半径已经包含选中、悬停和缩放的变化。
+  function traceEdge({ a, b, type, bidirectional }) {
+    const ax = a.sx, ay = a.sy, bx = b.sx, by = b.sy;
     if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) return;
-    // 相邻连线常有相同样式。仍按原来的顺序逐条描边，保留交叉处的透明度叠加。
+    const d = Math.hypot(bx - ax, by - ay);
+    const ra = a.sr + 1.5, rb = b.sr + 1.5;
+    if (d <= ra + rb) return;
+    const ux = (bx - ax) / d, uy = (by - ay) / d;
+    const x1 = ax + ux * ra, y1 = ay + uy * ra, x2 = bx - ux * rb, y2 = by - uy * rb;
+    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    if (!flags.arrows || type !== 'link' || d < ra + rb + 12) return;
+    arrow(x2, y2, ux, uy);
+    if (bidirectional) arrow(x1, y1, -ux, -uy);
+  }
+  // 仅全局图谱弱化标签连线，局部图谱的各跳连线保持同样清晰。
+  const edgeAlpha = (type, opacity) => !focus && type === 'tag' ? Math.min(opacity, 0.6) : opacity;
+  function drawEdge(e, active, style) {
     if (style.active !== active || style.type !== e.type || style.opacity !== e.opacity) {
-      ctx.strokeStyle = active ? theme[colorKey(active)] : theme.edge; ctx.lineWidth = active ? 1.6 : 1.1;
-      ctx.globalAlpha = e.opacity * (active ? 0.62 : e.type === 'tag' ? 0.6 : 1);
+      ctx.strokeStyle = active ? theme[colorKey(active)] : theme.edge; ctx.lineWidth = active ? 1.65 : 1.1;
+      ctx.globalAlpha = active ? e.opacity * 0.78 : edgeAlpha(e.type, e.opacity);
       ctx.setLineDash(e.type === 'missing' ? [3,4] : []);
       style.active = active; style.type = e.type; style.opacity = e.opacity;
     }
-    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
-    if (!flags.arrows || e.type !== 'link') return;
-    const d = Math.hypot(bx - ax, by - ay);
-    const ra = visualRadius(e.a), rb = visualRadius(e.b);
-    if (d < ra + rb + 14) return;
-    const ux = (bx - ax) / d, uy = (by - ay) / d;
-    ctx.beginPath(); arrow(bx - ux*(rb+2), by - uy*(rb+2), ux, uy);
-    if (e.bidirectional) arrow(ax + ux*(ra+2), ay + uy*(ra+2), -ux, -uy);
-    ctx.stroke();
+    ctx.beginPath(); traceEdge(e); ctx.stroke();
   }
-  function drawNode(n, emphasized) {
-    const x = n.sx = tx + n.x * scale, y = n.sy = ty + n.y * scale, r = visualRadius(n);
+  function drawNode(n) {
+    const { sx: x, sy: y, sr: r } = n;
     if (x < -r || y < -r || x > width+r || y > height+r) return;
     ctx.globalAlpha = n.opacity; const ink = theme[colorKey(n)];
-    // 光晕和描边都用节点自己的分区色：选中谁就亮谁，不再统一套强调蓝。
-    if (n.id === focus || emphasized) {
-      circle(x,y,r+6); ctx.fillStyle = ink; ctx.globalAlpha *= 0.18; ctx.fill(); ctx.globalAlpha = n.opacity;
-      ctx.strokeStyle = ink; ctx.lineWidth = 1.2; if (emphasized) ctx.stroke();
-    }
-    // 一圈底色把节点和穿过它的连线隔开，节点边缘更干净。
-    if (n.type !== 'missing') { circle(x,y,r+1.5); ctx.fillStyle = theme.bg; ctx.fill(); }
     ctx.fillStyle = ink;
     if (n.type === 'tag') {
       ctx.beginPath(); ctx.moveTo(x,y-r); ctx.lineTo(x+r,y); ctx.lineTo(x,y+r); ctx.lineTo(x-r,y); ctx.closePath(); ctx.fill();
@@ -316,7 +357,7 @@
       }
     }
   }
-  function overlapsBox(left, right, top, bottom) {
+  function overlapsBox(left, right, top, bottom, skipFrom = 0, skipTo = 0) {
     const r0 = Math.floor(top / 32), r1 = Math.floor(bottom / 32);
     const c0 = Math.floor(left / 32), c1 = Math.floor(right / 32);
     for (let row = r0; row <= r1; row++) {
@@ -325,6 +366,7 @@
         if (!bucket) continue;
         for (let i = 0; i < bucket.length; i++) {
           const id = bucket[i];
+          if (id >= skipFrom && id < skipTo) continue;
           if (left < boxRight[id] && right > boxLeft[id] && top < boxBottom[id] && bottom > boxTop[id]) return true;
         }
       }
@@ -333,16 +375,22 @@
   }
   const labelDone = new Set();
   const candX = new Float64Array(8), candY = new Float64Array(8);
-  function labels(active, adjacent) {
+  function labels(emphasized, adjacent, panels) {
     resetLabelGrid(); labelDone.clear();
-    ctx.font = `12px ${theme['font-sans']}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
+    const font = `12px ${theme['font-sans']}`;
+    for (const box of panels) reserveBox(box.left, box.right, box.top, box.bottom);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
     ctx.strokeStyle = theme.bg; ctx.lineWidth = 3.5; ctx.fillStyle = theme.label;
-    for (const n of nodes.values()) {
-      const r = visualRadius(n) + 1;
+    function reserveNode(n) {
+      const r = n.sr + 1;
       if (n.sx + r >= 0 && n.sx - r < width && n.sy + r >= 0 && n.sy - r < height) {
         reserveBox(n.sx - r, n.sx + r, n.sy - r, n.sy + r);
       }
     }
+    for (const n of emphasized) reserveNode(n);
+    const ordinaryStart = boxCount;
+    for (const n of nodes.values()) if (!emphasized.has(n)) reserveNode(n);
+    const ordinaryEnd = boxCount;
     function place(n, priority) {
       if (!n || labelDone.has(n.id)) return;
       // 排名列表中每个节点恰好出现一次，只需记住提前放置过的节点。
@@ -350,8 +398,10 @@
       const alpha = priority ? 1 : clamp((scale + Math.min(0.9, Math.sqrt(n.degree || 0)/5) - options.labelThreshold) / 0.42, 0, 1);
       if (alpha < 0.05 || n.sx < 0 || n.sx > width || n.sy < 0 || n.sy > height) return;
       const text = n.shortTitle ??= n.title.length > 22 ? [...n.title].slice(0,21).join('') + '…' : n.title;
-      const half = (n.labelWidth ??= ctx.measureText(text).width) / 2 + 2;
-      const gap = visualRadius(n) + (n.id === focus || priority ? 9 : 5);
+      const highlighted = emphasized.has(n);
+      const widthKey = highlighted ? 'boldWidth' : 'labelWidth';
+      const half = (n[widthKey] ??= ctx.measureText(text).width) / 2 + 2;
+      const gap = n.sr + (priority ? 8 : 5);
       const { sx, sy } = n;
       candX[0] = sx; candY[0] = sy + gap;
       candX[1] = sx; candY[1] = sy - gap - 15;
@@ -361,31 +411,46 @@
       candX[5] = sx - half; candY[5] = sy + gap;
       candX[6] = sx + half; candY[6] = sy - gap - 15;
       candX[7] = sx - half; candY[7] = sy - gap - 15;
-      for (let i = 0; i < 8; i++) {
-        const x = candX[i], y = candY[i];
-        const left = x - half, right = x + half, top = y - 1, bottom = y + 14;
-        if (left < 0 || right > width || top < 0 || bottom > height || overlapsBox(left, right, top, bottom)) continue;
-        reserveBox(left, right, top, bottom);
-        ctx.globalAlpha = n.opacity * alpha; ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
-        return;
+      // 高亮标题先避让全部节点。在密集区域优先保证标题可读，仍避让浮层、其他标题和高亮节点。
+      for (let pass = 0; pass < (highlighted ? 2 : 1); pass++) {
+        for (let i = 0; i < (highlighted ? 16 : 8); i++) {
+          const x = highlighted ? clamp(i < 8 ? candX[i] : sx, half, width - half) : candX[i];
+          const offset = (Math.floor(i / 2) - 3) * 16;
+          const y = i < 8 ? candY[i] : i % 2 ? sy - gap - 15 - offset : sy + gap + offset;
+          const left = x - half, right = x + half, top = y - 1, bottom = y + 14;
+          if (left < 0 || right > width || top < 0 || bottom > height) continue;
+          if (overlapsBox(left, right, top, bottom, ordinaryStart, pass ? ordinaryEnd : ordinaryStart)) continue;
+          reserveBox(left, right, top, bottom);
+          ctx.globalAlpha = n.opacity * alpha; ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
+          return;
+        }
       }
     }
-    place(active,true); place(nodes.get(focus),true);
-    for (const n of matches) place(n,true);
-    if (adjacent) for (const id of adjacent) place(nodes.get(id),true);
+    ctx.fillStyle = theme.text; ctx.font = '600 ' + font;
+    for (const n of emphasized) place(n,true);
+    ctx.fillStyle = theme.label; ctx.font = font;
+    for (const id of adjacent) place(nodes.get(id),true);
     for (const n of ranked) place(n,false);
   }
   function draw(now) {
     frame = 0; if (!ctx || !theme || !width || !height) return;
     scalePow = Math.pow(scale, 0.72);
     const busy = !motion.matches && sim?.tick();
+    // 定位后图例开合、搜索框折行或力学布局收敛时，目标跟随可见区域的中心。
+    // 手动平移或缩放立即交还相机控制权。
+    if (centered && selected) {
+      const v = viewport();
+      tx = v.x - selected.x * scale;
+      ty = v.y - selected.y * scale;
+    }
     // When a sleeping graph wakes, the idle time isn't part of the hover transition.
     const increment = motion.matches ? 1 : clamp((now - lastFrame) / 140, 0.025, 0.20); lastFrame = now;
     let fading = false;
     const fade = (item, target) => {
       const current = item.opacity ?? 1;
-      item.opacity = current + clamp(target-current, -increment, increment);
-      if (Math.abs(item.opacity-target) > 0.002) fading = true;
+      if (Math.abs(target - current) <= increment) { item.opacity = target; return; }
+      item.opacity = current + Math.sign(target - current) * increment;
+      fading = true;
     };
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha = 1; ctx.fillStyle = theme.bg; ctx.fillRect(0,0,width,height);
     // Octaves keep the grid legible at both a vault overview and close range.
@@ -400,92 +465,74 @@
       }
       ctx.fillStyle = dots; ctx.fillRect(0,0,width,height);
     }
-    const active = drag?.moved && drag.node || hovered || selected, adjacent = active && neighbors.get(active.id);
-    // 无悬停高亮且全部边不透明时，按样式批量合批绘制以大幅减少 Canvas 状态切换与 stroke 调用。
-    let canBatchEdges = !active;
-    for (let i = 0; i < edges.length; i++) {
-      const e = edges[i];
-      const hit = active && (e.a === active || e.b === active);
-      fade(e, active && !hit ? 0.12 : 1);
-      if (canBatchEdges && e.opacity !== 1) canBatchEdges = false;
+    const active = new Set([drag?.moved && drag.node, hovered, selected].filter(Boolean));
+    for (const n of matches) active.add(n);
+    // 局部中心始终醒目，只有交互节点会淡化其他分支或给连线上色。
+    const focusNode = nodes.get(focus);
+    const emphasized = focusNode ? new Set(active).add(focusNode) : active;
+    const adjacent = new Set();
+    for (const n of active) {
+      for (const id of neighbors.get(n.id) || []) adjacent.add(id);
+    }
+    for (const n of nodes.values()) {
+      n.sx = tx + n.x * scale; n.sy = ty + n.y * scale; n.sr = visualRadius(n);
+      if (emphasized.has(n)) n.opacity = 1;
+      else fade(n, active.size && !adjacent.has(n.id) ? 0.26 : 1);
+    }
+    let canBatchEdges = !active.size;
+    for (const e of edges) {
+      e.highlight = active.has(e.a) ? e.a : active.has(e.b) ? e.b : null;
+      fade(e, active.size && !e.highlight ? 0.18 : 1);
+      if (e.opacity !== 1) canBatchEdges = false;
     }
     if (canBatchEdges) {
       ctx.strokeStyle = theme.edge; ctx.lineWidth = 1.1;
-      let hasTag = false, hasMissing = false, hasArrows = false;
-      ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.beginPath();
-      for (let i = 0; i < edges.length; i++) {
-        const e = edges[i];
-        const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
-        if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
-        if (e.type === 'tag') { hasTag = true; continue; }
-        if (e.type === 'missing') { hasMissing = true; continue; }
-        ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
-        if (flags.arrows) hasArrows = true;
-      }
-      ctx.stroke();
-      if (hasArrows) {
-        ctx.beginPath();
-        for (let i = 0; i < edges.length; i++) {
-          const e = edges[i];
-          if (e.type !== 'link') continue;
-          const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
-          if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
-          const d = Math.hypot(bx - ax, by - ay);
-          const ra = visualRadius(e.a), rb = visualRadius(e.b);
-          if (d < ra + rb + 14) continue;
-          const ux = (bx - ax) / d, uy = (by - ay) / d;
-          arrow(bx - ux*(rb+2), by - uy*(rb+2), ux, uy);
-          if (e.bidirectional) arrow(ax + ux*(ra+2), ay + uy*(ra+2), -ux, -uy);
-        }
-        ctx.stroke();
-      }
-      if (hasTag) {
-        ctx.globalAlpha = 0.6; ctx.beginPath();
-        for (let i = 0; i < edges.length; i++) {
-          const e = edges[i];
-          if (e.type !== 'tag') continue;
-          const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
-          if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
-          ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
-        }
-        ctx.stroke();
-      }
-      if (hasMissing) {
-        ctx.globalAlpha = 1; ctx.setLineDash([3, 4]); ctx.beginPath();
-        for (let i = 0; i < edges.length; i++) {
-          const e = edges[i];
-          if (e.type !== 'missing') continue;
-          const ax = tx + e.a.x * scale, ay = ty + e.a.y * scale, bx = tx + e.b.x * scale, by = ty + e.b.y * scale;
-          if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) continue;
-          ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
-        }
+      for (const type of ['link', 'tag', 'missing']) {
+        ctx.globalAlpha = edgeAlpha(type, 1);
+        ctx.setLineDash(type === 'missing' ? [3, 4] : []); ctx.beginPath();
+        for (const e of edges) if (e.type === type) traceEdge(e);
         ctx.stroke();
       }
     } else {
       const style = {};
-      for (const e of edges) {
-        const hit = active && (e.a === active || e.b === active);
-        drawEdge(e, hit ? active : null, style);
-      }
+      for (const e of edges) drawEdge(e, e.highlight, style);
     }
     ctx.setLineDash([]);
-    for (const n of nodes.values()) {
-      const match = matches.has(n); fade(n, active && n !== active && !adjacent?.has(n.id) && !match ? 0.12 : 1);
-      drawNode(n,n === active || match);
-    }
-    labels(active,adjacent); ctx.globalAlpha = 1;
+    for (const n of nodes.values()) drawNode(n);
+    const panels = overlayBoxes();
+    // 提示框跟随节点移动，只参与当前帧的标题避让。
+    labels(emphasized, adjacent, hovered ? panels.concat(placeTooltip(hovered, panels)) : panels);
+    ctx.globalAlpha = 1;
     if (busy || fading) requestDraw();
   }
 
   function updateSearch() {
+    searchClear.hidden = !search.value;
     const term = search.value.trim().toLocaleLowerCase();
     matches = new Set(term ? ranked.filter(n => n.title.toLocaleLowerCase().includes(term) || n.id.toLocaleLowerCase().includes(term)) : []);
-    $('.graph-search-count').textContent = term ? (matches.size ? `${matches.size} 个` : '无匹配') : ''; requestDraw();
+    // 同名待建双链的连接数可能更多。优先打开已存在的同名笔记，保留其他匹配的原有排名。
+    let target = matches.values().next().value;
+    for (const node of matches) {
+      if (node.type !== 'note') continue;
+      if (node.title.toLocaleLowerCase() === term) { target = node; break; }
+      if (target.type === 'missing' && node.title === target.title) target = node;
+    }
+    searchOrder = [...matches];
+    if (target && target !== searchOrder[0]) {
+      searchOrder.splice(searchOrder.indexOf(target), 1);
+      searchOrder.unshift(target);
+    }
+    searchIndex = -1;
+    const count = $('.graph-search-count');
+    count.title = matches.size > 1 ? '回车切换匹配节点' : '';
+    count.textContent = term ? (matches.size ? `${matches.size} 个` : '无匹配') : ''; requestDraw();
   }
   function select(n) {
-    selected = n || null; selection.hidden = !n;
+    centered = false; selected = n || null; selection.hidden = !n;
     if (n) {
-      selection.querySelector('strong').textContent = n.title; selection.querySelector('span').textContent = sectionLabel(n);
+      const title = selection.querySelector('strong'), section = selection.querySelector('span');
+      title.title = title.textContent = n.title;
+      section.title = section.textContent = sectionLabel(n);
       const nav = selection.querySelector('nav'); nav.replaceChildren();
       const link = (label,href) => { const a = create('a',label); a.className = 'button small'; a.href = href; nav.append(a); };
       if (n.type === 'note') {
@@ -495,28 +542,76 @@
         link('查看标签笔记',nodeUrl(n));
       } else if (nodeUrl(n)) link('创建笔记',nodeUrl(n));
     }
-    requestDraw();
+    invalidateOverlays();
   }
-  function setHover(n, p) {
+  function setHover(n) {
     canvas.classList.toggle('is-pointing', Boolean(n));
     if (hovered !== n) {
-      hovered = n; tip.hidden = !n;
+      hovered = n; tip.hidden = !n; tooltipSize = null;
       if (n) {
         tip.querySelector('strong').textContent = n.title;
         const [links, cards] = tip.querySelectorAll('p');
-        links.textContent = n.type === 'note' ? `${sectionLabel(n)} · ${n.inDegree} 入链 / ${n.outDegree} 出链` : `${sectionLabel(n)} · ${n.degree} 条连接`;
-        cards.textContent = n.type === 'note' && snapshot.cardsAvailable ? `关联卡片 ${n.cardCount} 张 · 到期 ${n.dueCardCount} 张` : '';
-        tipWidth = tip.offsetWidth;
-        tipHeight = tip.offsetHeight;
+        links.title = links.textContent = n.type === 'note' ? `${sectionLabel(n)} · ${n.inDegree} 入链 / ${n.outDegree} 出链` : `${sectionLabel(n)} · ${n.degree} 条连接`;
+        cards.title = cards.textContent = n.type === 'note' && snapshot.cardsAvailable ? `关联卡片 ${n.cardCount} 张 · 到期 ${n.dueCardCount} 张` : '';
       }
       requestDraw();
     }
-    if (n && p) {
-      const w = tipWidth || tip.offsetWidth, h = tipHeight || tip.offsetHeight;
-      const x = p.x + w + 18 < width ? p.x + 15 : p.x - w - 15;
-      const y = p.y + h + 18 < height ? p.y + 15 : p.y - h - 15;
-      tip.style.transform = `translate(${clamp(x,4,Math.max(4,width-w-4))}px,${clamp(y,4,Math.max(4,height-h-4))}px)`;
+  }
+
+  // 平移、缩放和力学动画不改变面板布局。只在布局变化后重新测量。
+  const overlays = [...root.querySelectorAll('.graph-top > *, .graph-controls > *, .graph-legend, .graph-tools, .graph-selection, .graph-message')];
+  let cachedOverlayBoxes = [], overlaysDirty = true, cachedViewport = null, tooltipSize = null;
+  function invalidateOverlays() {
+    overlaysDirty = true;
+    cachedViewport = tooltipSize = null;
+    requestDraw();
+  }
+  function overlayBoxes() {
+    if (!overlaysDirty) return cachedOverlayBoxes;
+    const origin = canvas.getBoundingClientRect(), boxes = [];
+    for (const el of overlays) {
+      const box = el.getBoundingClientRect();
+      if (!box.width || !box.height) continue;
+      boxes.push({ left: box.left - origin.left - 4, right: box.right - origin.left + 4,
+        top: box.top - origin.top - 4, bottom: box.bottom - origin.top + 4 });
     }
+    cachedOverlayBoxes = boxes;
+    overlaysDirty = false;
+    return cachedOverlayBoxes;
+  }
+  function placeTooltip({ sx: x0, sy: y0, sr }, panels) {
+    tooltipSize ??= { w: tip.offsetWidth, h: tip.offsetHeight };
+    const { w, h } = tooltipSize, gap = Math.max(15, Math.ceil(sr) + 5);
+    const maxLeft = Math.max(4, width - w - 4), maxTop = Math.max(4, height - h - 4);
+    const xs = [x0 + gap, x0 - w - gap, x0 - w / 2];
+    const ys = [y0 + gap, y0 - h - gap, y0 - h / 2];
+    for (const box of panels) {
+      xs.push(box.left - w, box.right);
+      ys.push(box.top - h, box.bottom);
+    }
+    // 四角都拥挤时，沿浮层边缘寻找离指针最近、遮挡最少的位置。
+    const protectedNodes = [selected, nodes.get(focus)].filter(n => n && n !== hovered);
+    let best, score = Infinity;
+    for (const x of xs) for (const y of ys) {
+      const left = clamp(x, 4, maxLeft), top = clamp(y, 4, maxTop);
+      const right = left + w, bottom = top + h;
+      const dx = Math.max(0, left - x0, x0 - right);
+      const dy = Math.max(0, top - y0, y0 - bottom);
+      let cost = Math.round(Math.hypot(dx, dy)) + (dx < gap - 0.5 || dy < gap - 0.5 ? 30 : 0);
+      if (dx < gap - 0.5 && dy < gap - 0.5) cost += 10000;
+      for (const box of panels) {
+        const dx = Math.min(right, box.right) - Math.max(left, box.left);
+        const dy = Math.min(bottom, box.bottom) - Math.max(top, box.top);
+        if (dx > 0 && dy > 0) cost += 10000 + dx * dy;
+      }
+      // 悬停其他节点时，提示也不能盖住已选中节点或局部中心。
+      for (const n of protectedNodes) {
+        if (n.sx + n.sr > left && n.sx - n.sr < right && n.sy + n.sr > top && n.sy - n.sr < bottom) cost += 1000;
+      }
+      if (cost < score) { best = { left, right, top, bottom }; score = cost; }
+    }
+    tip.style.transform = `translate(${best.left}px,${best.top}px)`;
+    return best;
   }
   function point(event) { const box = canvas.getBoundingClientRect(); return { x: event.clientX-box.left, y: event.clientY-box.top }; }
   function hit(p) {
@@ -549,14 +644,14 @@
   });
   canvas.addEventListener('pointermove', event => {
     const p = point(event);
-    if (!pointers.has(event.pointerId)) { if (!drag && !pinch && event.pointerType !== 'touch') setHover(hit(p),p); return; }
+    if (!pointers.has(event.pointerId)) { if (!drag && !pinch && event.pointerType !== 'touch') setHover(hit(p)); return; }
     pointers.set(event.pointerId,p);
     if (pinch && pointers.size === 2) {
       const next = pair(); zoom(next.d/pinch.d,pinch.x,pinch.y); tx += next.x-pinch.x; ty += next.y-pinch.y; pinch = next; return;
     }
     if (!drag) return;
     if (!drag.moved && Math.hypot(p.x-drag.start.x,p.y-drag.start.y) < 4) return;
-    autoFit = false; canvas.classList.add('is-dragging');
+    centered = false; autoFit = false; canvas.classList.add('is-dragging');
     if (drag.node) {
       const n = drag.node;
       if (!drag.moved) { n.fx = n.x; n.fy = n.y; sim.setAlphaTarget(0.30); sim.reheat(0.3); }
@@ -595,29 +690,28 @@
     directory.querySelector('footer span').textContent = entries.length ? `${listPage+1} / ${pages}` : '无匹配节点';
     $('[data-list-prev]').disabled = !listPage; $('[data-list-next]').disabled = listPage+1 >= pages;
   }
-  $('[data-node-list]').addEventListener('click', () => { listPage = 0; directory.querySelector('input').value = ''; renderList(); directory.showModal(); directory.querySelector('input').focus(); });
+  $('[data-node-list]').addEventListener('click', () => { listPage = 0; directory.querySelector('input').value = search.value; renderList(); directory.showModal(); directory.querySelector('input').focus(); });
   $('[data-list-close]').addEventListener('click', () => directory.close());
   $('[data-list-prev]').addEventListener('click', () => { listPage--; renderList(); });
   $('[data-list-next]').addEventListener('click', () => { listPage++; renderList(); });
   directory.querySelector('input').addEventListener('input', () => { listPage = 0; renderList(); });
   search.addEventListener('input',updateSearch);
+  searchClear.addEventListener('click', () => {
+    search.value = '';
+    updateSearch();
+    search.focus({ preventScroll: true });
+  });
   search.addEventListener('keydown', e => {
-    if (e.key !== 'Enter' || e.isComposing || !matches.size) return;
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || !matches.size) return;
     e.preventDefault();
-    // 同名待建双链的连接数可能更多。优先打开已存在的同名笔记，保留其他匹配的原有排名。
-    const term = search.value.trim().toLocaleLowerCase();
-    let target = matches.values().next().value;
-    for (const node of matches) {
-      if (node.type !== 'note') continue;
-      if (node.title.toLocaleLowerCase() === term) { target = node; break; }
-      if (target.type === 'missing' && node.title === target.title) target = node;
-    }
-    centerOn(target);
+    searchIndex = (searchIndex + 1) % searchOrder.length;
+    $('.graph-search-count').title = `第 ${searchIndex + 1} / ${matches.size} 个，回车切换`;
+    centerOn(searchOrder[searchIndex]);
   });
   selection.querySelector('button').addEventListener('click', () => { select(null); canvas.focus(); });
   for (const input of filterFields) input.addEventListener('change', () => {
     flags[input.dataset.filter] = input.checked; save();
-    if (input.dataset.filter === 'arrows') requestDraw(); else { refreshSections(); rebuild(); }
+    if (input.dataset.filter === 'arrows') requestDraw(); else rebuild();
   });
   for (const input of sliders) input.addEventListener('input', () => {
     const key = input.dataset.option; options[key] = input.valueAsNumber; input.nextElementSibling.value = input.value; save();
@@ -641,9 +735,11 @@
       const value = open ? '1' : '0';
       writeLocal(drawerKey, value); writeCookie('graph_drawer', value);
     }
+    invalidateOverlays();
     if (autoFit) fit();
   }
   setDrawer(drawerWanted() && wide.matches); legend.open = wide.matches;
+  legend.addEventListener('toggle', invalidateOverlays);
   toggle.addEventListener('click', () => setDrawer(drawer.hidden, true));
   wide.addEventListener('change', () => { setDrawer(wide.matches && drawerWanted()); legend.open = wide.matches; });
   root.addEventListener('click', event => {
@@ -661,17 +757,32 @@
   });
   document.addEventListener('keydown', e => {
     if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
-    if (e.key === 'Escape') { setHover(null); select(null); if (!drawer.hidden) { setDrawer(false, true); toggle.focus(); } return; }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (e.target === search) {
+        search.value = ''; updateSearch(); canvas.focus({ preventScroll: true });
+      } else if (!drawer.hidden) {
+        setDrawer(false, false); toggle.focus();
+      } else {
+        setHover(null); select(null);
+      }
+      return;
+    }
     if (e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
     if (['+', '=', '-', '0'].includes(e.key)) {
       e.preventDefault(); const v = viewport(); if (e.key === '0') fit(); else zoom(e.key === '-' ? 0.8 : 1.25,v.x,v.y);
     }
   });
   if (!ctx || !window.workstationGraphPhysics) { graphMessage('无法显示图谱','请重新打开页面再试。'); return; }
+  const panelObserver = new ResizeObserver(() => {
+    root.style.setProperty('--graph-top-height', $('.graph-top').offsetHeight + 'px');
+    invalidateOverlays();
+  });
+  for (const panel of [...overlays, $('.graph-top'), $('.graph-bottom'), tip]) panelObserver.observe(panel);
   new ResizeObserver(resize).observe(canvas); window.addEventListener('resize',resize);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) requestDraw(); });
   motion.addEventListener('change', () => { if (motion.matches) { cancelGesture(); sim?.settle(200); } requestDraw(); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change',colors);
-  document.fonts?.ready.then(() => { for (const n of nodes.values()) delete n.labelWidth; requestDraw(); });
+  document.fonts?.ready.then(() => { for (const n of nodes.values()) { delete n.labelWidth; delete n.boldWidth; } requestDraw(); });
   resize(); colors(); load();
 })();

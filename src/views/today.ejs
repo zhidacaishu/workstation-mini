@@ -19,6 +19,8 @@
   const showForecast = Boolean(overview && (overview.hasCards || forecast.some(day => day.deadlines.length)));
   // 刻度下限取 5，避免未来 7 天只有 1 张到期卡时画出占满整栏的实心长条，同时保持各天长度严格等比。
   const barScale = Math.max(5, ...forecast.map(day => day.due));
+  const countDigits = String(barScale).length;
+  const countReserve = countDigits <= 3 ? 4.2 : countDigits + 1.5;
   // 下面「接下来 7 天」已经列出截止的事时，「今天需要处理」不再另列一份「接下来」。
   const forecastHasDeadlines = showForecast && forecast.some(day => day.deadlines.length);
 %>
@@ -44,7 +46,7 @@
           <div class="research-context">
             <span class="status-label is-<%= featured.status %>"><span class="status-mark" aria-hidden="true"></span><%= featured.statusLabel %></span>
             <% if (deadline) { %><span class="research-deadline<%= deadline < date ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, date) %> · <%= ui.dueRelative(deadline, date) %></span>
-            <% } else if (invalidDeadline) { %><span class="research-deadline is-overdue" title="请使用有效日期（YYYY-MM-DD）">期限日期无效：<%= invalidDeadline %></span><% } %>
+            <% } else if (invalidDeadline) { %><%- include('partials/invalid-deadline', { invalidDeadline, deadlineClass: 'research-deadline' }) %><% } %>
           </div>
           <h3><a href="/note/<%= encodePath(featured.path) %>"><%= featured.title %></a></h3>
           <% if (featured.data.next) { %>
@@ -84,29 +86,32 @@
       <section class="panel desk-activity" aria-labelledby="activity-title" data-review-activity>
         <div class="section-head"><h2 id="activity-title">复习记录</h2><a href="/decks">全部卡组</a></div>
         <div class="activity-body">
-          <div class="heatmap-scroll" data-heatmap-scroll>
-            <%# 一列一周、周一在上。整张表可以用方向键逐日移动，每格的日期和张数也写在格子里给读屏软件。 %>
-            <table class="heatmap" role="grid" aria-readonly="true" data-review-heatmap>
-              <caption class="visually-hidden">近 <%= heatmap.columns.length %> 周每天复习的卡片数，同一张卡一天只算一次。用方向键在日期之间移动。</caption>
-              <thead>
-                <tr>
-                  <td class="heatmap-corner"></td>
-                  <% heatmap.columns.forEach(column => { %>
-                    <th scope="col"><span class="heatmap-month" aria-hidden="true"><%= column.month %></span><span class="visually-hidden"><%= ui.shortDate(column.start, date) %> 起的一周</span></th>
-                  <% }) %>
-                </tr>
-              </thead>
-              <tbody>
-                <% ['一', '二', '三', '四', '五', '六', '日'].forEach((weekday, row) => { %>
+          <div class="heatmap-group">
+            <div class="heatmap-scroll" data-heatmap-scroll>
+              <%# 一列一周、周一在上。整张表可以用方向键逐日移动，每格的日期和张数也写在格子里给读屏软件。 %>
+              <table class="heatmap" role="grid" aria-readonly="true" data-review-heatmap>
+                <caption class="visually-hidden">近 <%= heatmap.columns.length %> 周每天复习的卡片数，同一张卡一天只算一次。用方向键在日期之间移动。</caption>
+                <thead>
                   <tr>
-                    <th scope="row"><% if (row % 2 === 0 && row < 6) { %><span class="heatmap-weekday" aria-hidden="true"><%= weekday %></span><% } %><span class="visually-hidden">周<%= weekday %></span></th>
-                    <% heatmap.columns.forEach((column, col) => { const day = column.days[row]; %>
-                      <% if (day.future) { %><td class="heat-cell is-future"></td><% } else { %><td class="heat-cell" data-level="<%= day.level %>" data-count="<%= day.count %>" data-day="<%= day.dayLabel %>" data-row="<%= row %>" data-col="<%= col %>" tabindex="<%= day.date === heatmap.today ? 0 : -1 %>"><span class="visually-hidden"><%= day.label %></span></td><% } %>
+                    <td class="heatmap-corner"></td>
+                    <% heatmap.columns.forEach(column => { %>
+                      <th scope="col"><span class="heatmap-month" aria-hidden="true"><%= column.month %></span><span class="visually-hidden"><%= ui.shortDate(column.start, date) %> 起的一周</span></th>
                     <% }) %>
                   </tr>
-                <% }) %>
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  <% ['一', '二', '三', '四', '五', '六', '日'].forEach((weekday, row) => { %>
+                    <tr>
+                      <th scope="row"><% if (row % 2 === 0 && row < 6) { %><span class="heatmap-weekday" aria-hidden="true"><%= weekday %></span><% } %><span class="visually-hidden">周<%= weekday %></span></th>
+                      <% heatmap.columns.forEach((column, col) => { const day = column.days[row]; %>
+                        <% if (day.future) { %><td class="heat-cell is-future"></td><% } else { %><td class="heat-cell" data-level="<%= day.level %>" data-count="<%= day.count %>" data-day="<%= day.dayLabel %>" data-row="<%= row %>" data-col="<%= col %>" tabindex="<%= day.date === heatmap.today ? 0 : -1 %>"><span class="visually-hidden"><%= day.label %></span></td><% } %>
+                      <% }) %>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+            <p class="heatmap-legend" aria-hidden="true">少<% for (let level = 0; level <= 4; level += 1) { %><i data-level="<%= level %>"></i><% } %>多</p>
           </div>
           <dl class="activity-stats">
             <div><dt>近 <%= stats.days %> 天复习</dt><dd><%= stats.activeDays %><small>天</small></dd></div>
@@ -121,7 +126,6 @@
             </div>
           </dl>
         </div>
-        <p class="heatmap-legend" aria-hidden="true">少<% for (let level = 0; level <= 4; level += 1) { %><i data-level="<%= level %>"></i><% } %>多</p>
         <div class="heatmap-tip" aria-hidden="true" hidden data-review-heatmap-tip></div>
       </section>
     <% } %>
@@ -190,14 +194,14 @@
     <section class="panel desk-forecast" aria-labelledby="forecast-title">
       <div class="section-head"><h2 id="forecast-title">接下来 7 天</h2><a href="/plan?view=calendar">月历</a></div>
       <%# 条形是那天到期的复习卡片数（从明天算起），一个单一系列，数字写在条形末端；截止的待办和研究项目列在下面。 %>
-      <ol class="forecast">
+      <ol class="forecast" style="--forecast-count-reserve: <%= countReserve %>em">
         <% forecast.forEach(day => { %>
           <li class="forecast-day">
             <div class="forecast-row">
               <span class="forecast-date"><span class="forecast-weekday"><%= day.label %></span><time datetime="<%= day.date %>"><%= ui.shortDate(day.date, date) %></time></span>
               <% if (overview.hasCards) { %>
                 <span class="forecast-load">
-                  <% if (day.due) { %><span class="forecast-bar" style="--share: <%= (day.due / barScale).toFixed(3) %>" aria-hidden="true"></span><% } %>
+                  <% if (day.due) { %><span class="forecast-bar" style="--share: <%= day.due / barScale %>" aria-hidden="true"></span><% } %>
                   <span class="forecast-count"><span class="visually-hidden">到期复习 </span><%= day.due %> 张</span>
                 </span>
               <% } %>

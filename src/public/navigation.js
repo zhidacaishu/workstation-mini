@@ -51,6 +51,17 @@
     }
   }
 
+  if (location.pathname === '/history') {
+    const stacked = window.matchMedia?.('(max-width: 1040px)');
+    const updatePreviewLinks = () => {
+      for (const link of document.querySelectorAll('.history-list a, .history-compare-bar nav a')) {
+        link.hash = stacked?.matches ? 'history-preview' : '';
+      }
+    };
+    updatePreviewLinks();
+    stacked?.addEventListener?.('change', updatePreviewLinks);
+  }
+
   window.workstationNavigation = { remember };
   remember();
   window.addEventListener('pageshow', remember);

@@ -259,6 +259,7 @@ body[data-view="welcome"] .fatal { margin-top: 0; }
 .field { display: grid; gap: 6px; margin-bottom: 12px; }
 .field > span { color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
 .field small { color: var(--subtle); font-size: var(--fs-xs); }
+#remote-result.is-error { color: var(--danger); }
 input[type="text"] {
   width: 100%;
   min-height: var(--control);

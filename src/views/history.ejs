@@ -18,7 +18,7 @@
 </header>
 
 <div class="history-layout<%= selected ? ' has-preview' : '' %>">
-  <section class="panel history-records" aria-label="记录">
+  <section class="panel history-records" id="history-records" aria-label="记录">
     <% if (!records.length) { %>
       <div class="empty-state"><p>还没有记录。修改或删除笔记时会自动保存旧版本。</p></div>
     <% } else { %>
@@ -44,7 +44,8 @@
   </section>
 
   <% if (selected) { %>
-    <section class="panel history-preview-panel" aria-labelledby="history-preview-title">
+    <section class="panel history-preview-panel" id="history-preview" aria-labelledby="history-preview-title">
+      <a class="history-return" href="#history-records">← 返回记录列表</a>
       <header class="history-preview-head">
         <div>
           <h2 id="history-preview-title"><%= selected.title %></h2>

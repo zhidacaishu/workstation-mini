@@ -80,6 +80,11 @@ function sourceKind() {
   return form.elements.sourceKind.value;
 }
 
+function setRemoteResult(text, isError = false) {
+  remoteResult.textContent = text;
+  remoteResult.classList.toggle('is-error', isError);
+}
+
 function setPending(value) {
   operationPending = value;
   form.toggleAttribute('aria-busy', value);
@@ -227,7 +232,7 @@ function render(next = {}) {
     destinationSelected = false;
     localSourcePath.textContent = '尚未选择本地备份目录';
     destinationParent.textContent = '尚未选择新资料库所在位置';
-    remoteResult.textContent = '';
+    setRemoteResult('');
     inspectedRemote = '';
   }
   state = { mode: 'restore', phase: 'idle', ...next };
@@ -319,14 +324,16 @@ form.addEventListener('change', event => {
   renderControls();
 });
 form.addEventListener('input', event => {
-  if (event.target === remoteInput && remoteInput.value.trim() !== inspectedRemote) {
-    remoteResult.textContent = '远端地址已更改，请重新检查。';
+  if (event.target === remoteInput) {
+    const remote = remoteInput.value.trim();
+    if (!remote) setRemoteResult('');
+    else if (remote !== inspectedRemote) setRemoteResult('远端地址已更改，请重新检查。');
   }
   renderControls();
 });
 
 remoteInput.addEventListener?.('keydown', event => {
-  if (event.key !== 'Enter' || operationPending) return;
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || operationPending) return;
   const remote = remoteInput.value.trim();
   if (remote && remote !== inspectedRemote) {
     event.preventDefault();
@@ -337,10 +344,23 @@ remoteInput.addEventListener?.('keydown', event => {
 document.getElementById('inspect-remote').addEventListener('click', () => run(async () => {
   const remote = remoteInput.value.trim();
   inspectedRemote = '';
-  const result = await api.inspectRemote(remote);
-  inspectedRemote = remote;
-  remoteResult.textContent = result?.message || '远端可以读取。';
-  return result?.state || state;
+  setRemoteResult('正在检查远端…');
+  try {
+    const result = await api.inspectRemote(remote);
+    const failure = result?.error || result?.state?.error;
+    if (!result || result.ok === false || failure || result.phase === 'failed' || result.state?.phase === 'failed') {
+      const detail = failure?.message || (typeof failure === 'string' && failure)
+        || (result?.state?.phase !== 'failed' && result?.message) || '请查看下方错误详情';
+      setRemoteResult('远端检查失败：' + detail, true);
+      return result?.state || { ...state, error: { message: detail } };
+    }
+    inspectedRemote = remote;
+    setRemoteResult(result.message || '远端可以读取。');
+    return result.state || state;
+  } catch (error) {
+    setRemoteResult('远端检查失败：' + (error.message || '请查看下方错误详情'), true);
+    throw error;
+  }
 }));
 
 document.getElementById('choose-local-source').addEventListener('click', () => run(async () => {

@@ -50,7 +50,7 @@
             <% if (deadline || invalidDeadline) { %>
               <footer class="board-card-footer">
                 <% if (deadline) { %><time datetime="<%= deadline %>" class="board-deadline<%= overdue ? ' is-overdue' : active && deadline === today ? ' is-today' : '' %>" data-board-deadline data-deadline-state="<%= deadline < today ? 'overdue' : deadline === today ? 'today' : '' %>" data-active-label="<%= deadline < today ? '逾期 ' : '截止 ' %><%= ui.shortDate(deadline, today) %>" data-inactive-label="截止 <%= ui.shortDate(deadline, today) %>"><%= overdue ? '逾期 ' : '截止 ' %><%= ui.shortDate(deadline, today) %></time>
-                <% } else { %><span class="board-deadline is-overdue" title="请使用有效日期（YYYY-MM-DD）">期限日期无效：<%= invalidDeadline %></span><% } %>
+                <% } else { %><%- include('partials/invalid-deadline', { invalidDeadline, deadlineClass: 'board-deadline' }) %><% } %>
               </footer>
             <% } %>
 

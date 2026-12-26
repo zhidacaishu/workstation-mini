@@ -489,3 +489,33 @@ test('搜索切换时点击旧笔记不会误打开，当前结果可直接点�
   ui.list.children[0].dispatch('click');
   assert.equal(ui.location.href, '/note/new.md');
 });
+
+test('最近笔记返回时保留主动选中的计划命令，包括加载中按下的回车', async () => {
+  for (const mouse of [false, true]) {
+    const response = deferred();
+    const ui = await loadPalette({ fetch: () => response.promise });
+    ui.trigger.dispatch('click');
+    const press = key => ui.input.dispatch('keydown', { key, preventDefault() {} });
+    const pointer = { clientX: 100, clientY: 200 };
+    if (mouse) ui.item('计划').dispatch('mouseenter', pointer);
+    else press('ArrowDown');
+    assert.equal(ui.item('计划').attributes['aria-selected'], 'true');
+    if (!mouse) press('Enter');
+    response.resolve({ json: async () => ({ results: [{ title: '最近笔记', path: 'inbox/latest.md' }] }) });
+    await flush();
+    if (mouse) ui.list.children[1].dispatch('mouseenter', pointer);
+    assert.equal(ui.item('计划').attributes['aria-selected'], 'true');
+    if (mouse) press('Enter');
+    assert.equal(ui.location.href, '/plan');
+  }
+});
+
+test('同分区同名笔记用最短可区分目录提示，唯一标题只显示分区', async () => {
+  const results = ['exp-a/log/day.md', 'exp-b/log/day.md', 'exp-c/day.md', 'other.md']
+    .map((path, i) => ({ path: 'research/' + path, title: i === 3 ? '索引' : '记录', section: 'research' }));
+  const ui = await loadPalette({ fetch: async () => ({ json: async () => ({ results }) }) });
+  ui.trigger.dispatch('click');
+  await flush();
+  assert.deepEqual(ui.list.children.slice(0, 4).map(row => row.children.at(-1).textContent),
+    ['研究笔记 · exp-a/log', '研究笔记 · exp-b/log', '研究笔记 · exp-c', '研究笔记']);
+});

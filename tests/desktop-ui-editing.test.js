@@ -141,6 +141,39 @@ test('编辑器、快速添加、复习撤销在真实窗口里可用', { timeou
       assert.equal(await page.locator('#editor-preview').isVisible(), true);
     });
 
+    await check('只改路径也更新预览，失败时保留正文并支持重试', async () => {
+      const pathInput = page.locator('[data-editor-form] [name="path"]');
+      const original = await pathInput.inputValue();
+      const preview = page.locator('#editor-preview');
+      const next = 'research/新的位置.md';
+      const requests = [];
+      await page.route('**/api/preview', route => {
+        const { path } = route.request().postDataJSON();
+        if (path !== next) return route.continue();
+        requests.push(path);
+        if (requests.length === 1) return route.fulfill({ status: 503, json: { message: '不可用' } });
+        return route.fulfill({ json: { html: '<p>已重新预览</p>' } });
+      });
+      const setPath = (value, name) => pathInput.evaluate((input, [value, name]) => {
+        input.value = value;
+        input.dispatchEvent(new Event(name, { bubbles: true }));
+      }, [value, name]);
+      try {
+        await setPath(next, 'input');
+        const retry = preview.getByRole('button', { name: '重试' });
+        await retry.waitFor();
+        assert.equal(await preview.locator('h2').last().innerText(), '新的小节');
+        await retry.click();
+        await preview.getByText('已重新预览').waitFor();
+        assert.equal(await preview.locator('.editor-preview-stale').count(), 0);
+        assert.equal(requests.length, 2);
+      } finally {
+        await page.unroute('**/api/preview');
+        await setPath(original, 'change');
+      }
+      await preview.locator('h2').last().waitFor();
+    });
+
     await check('两次粘图乱序返回仍对应原位置，保持用户光标与焦点', async () => {
       await area().fill('# 草稿\n\n![正在保存图片…]()\n正文段');
       const result = await area().evaluate(async (textarea, base64) => {

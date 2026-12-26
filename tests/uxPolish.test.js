@@ -549,3 +549,39 @@ test('设置页先把同步间隔改成无效值再关闭自动同步，仍可�
   assert.equal(savedPayloads[0].settings.syncEnabled, false);
   assert.equal(savedPayloads[0].settings.syncIntervalMinutes, 20, '回退为上次有效间隔，顺利通过主进程校验');
 });
+
+test('跨午夜只在今日页重新可见或聚焦时刷新，有未提交的待办则保留', async () => {
+  const script = await fs.readFile(path.join(__dirname, '../src/public/review-counts.js'), 'utf8');
+  for (const pagePath of ['/', '/plan']) {
+    for (const event of ['focus', 'visibilitychange']) {
+      let day = 27, draft = false, reloads = 0;
+      const handlers = [];
+      const addEventListener = (name, handle) => { if (name === event) handlers.push(handle); };
+      const document = {
+        body: { dataset: { pagePath } }, hidden: false, addEventListener,
+        querySelector: selector => selector === '[data-nav="review"]' ? {} : null
+      };
+      const window = {
+        addEventListener, workstationTasks: { hasQuickDraft: () => draft },
+        location: { reload: () => reloads++ }
+      };
+      vm.runInNewContext(script, {
+        window, document, AbortController, clearTimeout, setTimeout: () => 0, fetch: async () => ({ ok: false }),
+        Date: class extends Date { constructor() { super(2026, 11, day); } }
+      });
+      const fire = () => handlers.forEach(handler => handler());
+      fire();
+      document.hidden = true;
+      day++;
+      fire();
+      document.hidden = false;
+      draft = true;
+      fire();
+      assert.equal(reloads, 0);
+      draft = false;
+      fire();
+      fire();
+      assert.equal(reloads, pagePath === '/' ? 1 : 0);
+    }
+  }
+});

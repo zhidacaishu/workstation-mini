@@ -114,7 +114,7 @@
       <% report.links.broken.forEach(item => { %>
         <li>
           <a href="/note/<%= encodePath(item.path) %>" title="<%= item.path %>"><%= item.title || item.path %></a>
-          <span class="health-link-target"><span aria-hidden="true">→</span> <% if (ambiguousSet.has(item.target)) { %><code>[[<%= item.target %>]]</code> <small>同名多篇，需写明路径</small><% } else if (readOnly) { %><code>[[<%= item.target %>]]</code><% } else { %><a href="/new?path=<%= encodeURIComponent(item.target) %>&amp;returnTo=/health" title="创建笔记「<%= item.target %>」"><code>[[<%= item.target %>]]</code></a><% } %></span>
+          <span class="health-link-target"><span aria-hidden="true">→</span> <% if (ambiguousSet.has(item.target)) { %><code title="[[<%= item.target %>]]">[[<%= item.target %>]]</code><small>同名多篇，需写明路径</small><% } else if (readOnly) { %><code>[[<%= item.target %>]]</code><% } else { %><a href="/new?path=<%= encodeURIComponent(item.target) %>&amp;returnTo=/health" title="创建笔记「<%= item.target %>」"><code>[[<%= item.target %>]]</code></a><% } %></span>
         </li>
       <% }) %>
     </ul>

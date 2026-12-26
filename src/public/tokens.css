@@ -23,14 +23,14 @@
      任意两色在红绿色弱模拟下 ΔE ≥ 11、正常视觉下 ≥ 17，对画布底色都过 3:1。
      收件箱、月历和待建双链用中性灰；标签是另一种形状（菱形），用暖灰区分。 */
   --graph-grid: #d6dce4;
-  --graph-edge: #c0c8d2;
+  --graph-edge: #b8c1cd;
   --graph-label: #394556;
   --graph-research: #3576c9;
   --graph-experiments: #2f9670;
   --graph-reading: #5b3a9b;
   --graph-learning: #a82e59;
   --graph-inbox: #727d8c;
-  --graph-calendar: #9ea7b4;
+  --graph-calendar: #85909e;
   --graph-tag: #84796d;
   --graph-missing: #828c9a;
   /* 今日页复习热力图：强调蓝一个色相，四档按 OKLCH 明度 0.78→0.44 由浅到深，
@@ -251,7 +251,7 @@
   :root {
     --bg: #0b0d10;
     --graph-grid: #1b2028;
-    --graph-edge: #343c46;
+    --graph-edge: #3b4450;
     --graph-label: #c4ccd5;
     --graph-research: #5e9ae7;
     --graph-experiments: #3ca17b;

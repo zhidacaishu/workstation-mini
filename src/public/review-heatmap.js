@@ -9,7 +9,26 @@
 
   // 窄窗口放不下半年时横向滚动，默认停在最近几周；放得下就不动，免得把左边的星期标签挤出去。
   const scroller = grid.closest('[data-heatmap-scroll]');
-  if (scroller && grid.offsetWidth > scroller.clientWidth) scroller.scrollLeft = scroller.scrollWidth;
+  let atEnd = true;
+  let keyboardCell = null;
+  let keyboardScroll = 0;
+  if (scroller) {
+    const followLatest = () => {
+      if (atEnd) scroller.scrollLeft = scroller.scrollWidth;
+      if (keyboardCell) {
+        keyboardScroll = scroller.scrollLeft;
+        show(keyboardCell);
+      }
+    };
+    followLatest();
+    const observer = new ResizeObserver(followLatest);
+    observer.observe(scroller);
+    observer.observe(grid);
+    scroller.addEventListener('scroll', () => {
+      atEnd = scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft <= 1;
+      if (!keyboardCell || scroller.scrollLeft !== keyboardScroll) hide();
+    }, { passive: true });
+  }
 
   const dayCell = target => (target instanceof Element ? target.closest('td[data-row]') : null);
 
@@ -29,23 +48,30 @@
   }
 
   function hide() {
+    keyboardCell = null;
     tip.hidden = true;
   }
 
   // 格子之间有几像素空隙：指针经过空隙时不收起提示，离开整张表才收起，免得一闪一闪。
   grid.addEventListener('pointerover', event => {
     const cell = dayCell(event.target);
-    if (cell) show(cell);
+    if (cell) { keyboardCell = null; show(cell); }
   });
-  grid.addEventListener('pointerleave', hide);
+  grid.addEventListener('pointerleave', () => { if (!keyboardCell) hide(); });
   grid.addEventListener('focusin', event => {
     const cell = dayCell(event.target);
-    if (cell) show(cell);
+    if (!cell) return;
+    keyboardCell = cell;
+    keyboardScroll = scroller?.scrollLeft || 0;
+    show(cell);
+    // 原生聚焦会先横向滚动。等滚动位置确定后再校准提示框。
+    requestAnimationFrame(() => {
+      if (keyboardCell === cell && document.activeElement === cell) show(cell);
+    });
   });
   grid.addEventListener('focusout', event => {
     if (!grid.contains(event.relatedTarget)) hide();
   });
-  scroller?.addEventListener('scroll', hide, { passive: true });
 
   const STEPS = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
   grid.addEventListener('keydown', event => {
@@ -68,5 +94,13 @@
     cell.tabIndex = -1;
     target.tabIndex = 0;
     target.focus();
+    if (scroller) {
+      const rect = target.getBoundingClientRect();
+      const left = grid.querySelector('tbody th').getBoundingClientRect().right + 3;
+      const right = scroller.getBoundingClientRect().right - 3;
+      if (rect.left < left) scroller.scrollLeft += rect.left - left;
+      else if (rect.right > right) scroller.scrollLeft += rect.right - right;
+      keyboardScroll = scroller.scrollLeft;
+    }
   });
 })();

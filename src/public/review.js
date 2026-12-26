@@ -247,6 +247,8 @@
     const remainingChanged = remainingEl.textContent !== nextRemaining;
     remainingEl.textContent = nextRemaining;
     if (direction !== 0) {
+      const cardTop = document.querySelector('.reviewcard')?.getBoundingClientRect?.().top;
+      if (cardTop < 0) window.scrollTo?.({ top: 0, behavior: 'instant' });
       const motion = window.workstationMotion;
       const fast = motion?.DUR?.fast || 150;
       const base = motion?.DUR?.base || 210;

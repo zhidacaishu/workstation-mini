@@ -51,7 +51,7 @@
         <p class="project-summary-head">
           <span class="status-label is-<%= note.data.status %>"><span class="status-mark" aria-hidden="true"></span><%= ui.PROJECT_STATUS[note.data.status] || note.data.status %></span>
           <% if (deadline) { %><span class="research-deadline<%= active && deadline < today ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, today) %><% if (active) { %> · <%= ui.dueRelative(deadline, today) %><% } %></span>
-          <% } else if (invalidDeadline) { %><span class="research-deadline is-overdue" title="请使用有效日期（YYYY-MM-DD）">期限日期无效：<%= invalidDeadline %></span><% } %>
+          <% } else if (invalidDeadline) { %><%- include('partials/invalid-deadline', { invalidDeadline, deadlineClass: 'research-deadline' }) %><% } %>
         </p>
         <% if (next && active) { %><p class="research-next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span><%= next %></span></p><% } %>
         <% outcome.forEach(([label, value]) => { %><p class="project-outcome"><span><%= label %></span><%= value %></p><% }) %>

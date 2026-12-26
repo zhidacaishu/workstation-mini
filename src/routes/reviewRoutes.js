@@ -8,6 +8,7 @@ const { isSafeRelativePath, isNotePath, basename, encodePath } = require('../vau
 const { cardNotePaths } = require('../noteContext');
 const { CARD_TYPES, DEFAULT_TYPE, appendCard, updateCard, deleteCard, listDeckFiles, renderClozeAnswer } = require('../cards');
 const { toLocalDate } = require('../templates');
+const { shortDate } = require('../viewHelpers');
 const { httpError, blockWhenReadOnly, writeHandler, setFlash } = require('./http');
 
 const isTrue = value => value === true || value === 'true' || value === '1' || value === 'on';
@@ -264,7 +265,7 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
     if (card.state.state === State.New) return { label: '新卡', tone: 'is-new' };
     if (card.state.due <= nowIso) return { label: '到期', tone: 'is-due' };
     const date = toLocalDate(new Date(card.state.due));
-    return { label: `下次 ${date === today ? '今天' : `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`}`, tone: '' };
+    return { label: `下次 ${date === today ? '今天' : shortDate(date, today)}`, tone: '' };
   }
 
   router.get('/cards', async (req, res, next) => {

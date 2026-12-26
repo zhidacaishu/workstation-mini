@@ -131,6 +131,40 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
         }
       }
     });
+    await check('四位数卡组进度和复习按钮始终落在各自列内', async () => {
+      await page.goto(origin + '/decks');
+      for (const width of [360, 640, 641, 1200]) {
+        await resize(page, width);
+        const fits = await page.locator('.decktable tbody tr').first().evaluate(async row => {
+          for (const el of row.querySelectorAll('.num')) el.textContent = '9999';
+          row.querySelector('.deck-progress-label').textContent = '9999 / 9999';
+          await document.fonts.ready;
+          return [...row.cells].slice(1).every(cell => {
+            const range = document.createRange();
+            range.selectNodeContents(cell);
+            const box = cell.getBoundingClientRect(), content = range.getBoundingClientRect();
+            return content.left >= box.left - 1 && content.right <= box.right + 1 && box.right <= innerWidth;
+          });
+        });
+        assert.ok(fits, width + 'px');
+        await assertPage(page);
+      }
+    });
+    await check('单栏历史链接定位预览并保留路径，双栏不改变锚点', async () => {
+      await resize(page, 900);
+      await page.goto(origin + '/history?path=' + encodeURIComponent(historyPath));
+      const link = page.locator('.history-list a').first();
+      await link.click();
+      await page.waitForURL(url => url.hash === '#history-preview');
+      const url = new URL(page.url());
+      assert.equal(url.searchParams.get('id'), version.id);
+      assert.equal(url.searchParams.get('path'), historyPath);
+      await page.locator('.history-return').click();
+      assert.equal(new URL(page.url()).hash, '#history-records');
+      await resize(page, 1100);
+      await page.waitForFunction(() => !document.querySelector('.history-list a').hash);
+      assert.equal(await page.locator('.history-return').isVisible(), false);
+    });
     await check('历史筛选长路径不挤走预览恢复按钮', async () => {
       for (const colorScheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
@@ -364,8 +398,16 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
       await second.locator('.plan-task-reschedule > summary').click();
       assert.equal(await form.locator('details').getAttribute('open'), '', '点开另一条改期时不能折叠已改未保存的任务');
       assert.equal(await form.locator('[name="due"]').inputValue(), changed);
+      await second.locator('[name="due"]').fill(changed);
       await form.locator('[data-task-save]').click();
+      const dialog = page.getByRole('alertdialog', { name: '其他待办还有未保存的日期修改' });
+      await dialog.getByRole('button', { name: '取消' }).click();
+      assert.equal(await form.locator('[name="due"]').inputValue(), changed);
+      assert.equal(await second.locator('[name="due"]').inputValue(), changed);
+      await form.locator('[data-task-save]').click();
+      await dialog.getByRole('button', { name: '放弃其他修改并保存' }).click();
       await page.waitForFunction(() => document.querySelectorAll('[data-plan-task]').length === 1);
+      assert.equal(await form.locator('[name="due"]').inputValue(), today);
       assert.ok((await fs.readFile(path.join(vault, 'notes', notePath), 'utf8')).includes('@' + changed));
     });
     await check('窄窗的笔记原文保留空白且长行可读', async () => {

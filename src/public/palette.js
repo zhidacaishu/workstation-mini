@@ -21,6 +21,8 @@
 
   let items = [];
   let activeIndex = 0;
+  let selectedKey = null;
+  let pointer = null;
   let requestToken = 0;
   let opener = null;
   let debounce = 0;
@@ -288,6 +290,12 @@
     if (scroll) active.scrollIntoView?.({ block: 'nearest' });
   }
 
+  function selectItem(index, scroll = false) {
+    activeIndex = index;
+    selectedKey = items[index]?.key ?? null;
+    updateActiveItem({ scroll });
+  }
+
   function render() {
     list.replaceChildren();
     items.forEach((item, index) => {
@@ -315,14 +323,18 @@
       if (item.hint) {
         const hint = document.createElement('span');
         hint.className = 'palette-hint-text';
-        hint.textContent = item.hint;
+        hint.title = hint.textContent = item.hint;
         option.append(hint);
       }
 
-      option.addEventListener('mouseenter', () => {
-        activeIndex = index;
-        updateActiveItem();
-      });
+      // 异步结果插入鼠标下方时也会触发 mouseenter，原地未移动不算新的选择。
+      const pointAt = event => {
+        if (pointer && pointer.x === event.clientX && pointer.y === event.clientY) return;
+        pointer = { x: event.clientX, y: event.clientY };
+        if (selectedKey !== item.key) selectItem(index);
+      };
+      option.addEventListener('mouseenter', pointAt);
+      option.addEventListener('mousemove', pointAt);
       const pendingNote = !fresh && item.icon === '笔记';
       if (pendingNote) option.setAttribute('aria-disabled', 'true');
       option.addEventListener('click', () => {
@@ -330,7 +342,29 @@
       });
       list.append(option);
     });
-    updateActiveItem();
+    updateActiveItem({ scroll: selectedKey !== null });
+  }
+
+  // 同名笔记从最近一级父目录开始比较，同一目录下用文件名区分。
+  function noteHint(row, results) {
+    const section = ({ experiments: '研究项目', research: '研究笔记', calendar: '月历备注', learning: '学习笔记', reading: '阅读笔记', inbox: '收件箱', cards: '卡片' })[row.section] || row.section || '';
+    const duplicates = results.filter(other => other !== row && other.title === row.title);
+    if (!row.title || !duplicates.length) return section;
+    const parts = row.path.split('/');
+    const file = parts.pop();
+    const others = duplicates.map(other => other.path.split('/').slice(0, -1));
+    const sameFolder = others.some(path => path.join('/') === parts.join('/'));
+    const suffix = (path, depth) => path.slice(-depth).join('/');
+    if (!sameFolder) {
+      for (let depth = 1; depth <= parts.length; depth++) {
+        const parent = suffix(parts, depth);
+        if (!others.some(path => suffix(path, depth) === parent)) {
+          return [section, parent].filter(Boolean).join(' · ');
+        }
+      }
+    }
+    const hint = duplicates.some(other => other.path.split('/').at(-1) === file) ? row.path : file;
+    return [section, hint].filter(Boolean).join(' · ');
   }
 
   // 当前列表是不是已经对应输入框里的内容。没对上之前按回车，要等搜索结果回来再选，
@@ -346,6 +380,7 @@
     // 命令是本地的，立刻按新输入排出来；笔记搜索结果到了再补上。
     // 旧结果先留着，列表不会每按一个键就清空再填回、上下跳动。
     const { matched, fallback } = commands(query);
+    for (const item of [...matched, ...fallback]) item.key = 'cmd:' + item.label;
     list.inert = false;
     list.setAttribute('aria-busy', 'true');
     items = [...matched, ...items.filter(item => item.icon === '笔记'), ...fallback];
@@ -359,10 +394,11 @@
       const payload = await requestJson(`/api/search?q=${encodeURIComponent(query)}`, {
         signal: requestController?.signal
       });
-      notes = (payload.results || []).slice(0, 6).map(row => ({
+      const results = (payload.results || []).slice(0, 6);
+      notes = results.map(row => ({
+        key: 'note:' + row.path,
         label: row.title || row.path,
-        // 与笔记列表一致，显示分区的中文名，不露出目录名。
-        hint: ({ experiments: '研究项目', research: '研究笔记', calendar: '月历备注', learning: '学习笔记', reading: '阅读笔记', inbox: '收件箱', cards: '卡片' })[row.section] || row.section || '',
+        hint: noteHint(row, results),
         icon: '笔记',
         run: () => navigate(`/note/${row.path.split('/').map(encodeURIComponent).join('/')}`)
       }));
@@ -374,7 +410,7 @@
     requestController = null;
 
     items = [...matched, ...notes, ...fallback];
-    activeIndex = 0;
+    activeIndex = Math.max(0, items.findIndex(item => item.key === selectedKey));
     fresh = true;
     list.removeAttribute('aria-busy');
     render();
@@ -401,6 +437,8 @@
     if (dialog.open || hasOpenDialog(dialog)) return false;
     opener = document.activeElement;
     input.value = '';
+    selectedKey = null;
+    pointer = null;
     items = [];
     render();
     dialog.showModal();
@@ -460,6 +498,7 @@
   }
 
   input.addEventListener('input', event => {
+    selectedKey = null;
     fresh = false;
     list.inert = true;
     list.setAttribute('aria-busy', 'true');
@@ -478,19 +517,17 @@
     if (composing || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      activeIndex = (activeIndex + 1) % Math.max(items.length, 1);
-      updateActiveItem({ scroll: true });
+      selectItem((activeIndex + 1) % Math.max(items.length, 1), true);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      activeIndex = (activeIndex - 1 + items.length) % Math.max(items.length, 1);
-      updateActiveItem({ scroll: true });
+      selectItem((activeIndex - 1 + items.length) % Math.max(items.length, 1), true);
     } else if (event.key === 'Enter') {
       event.preventDefault();
       if (fresh) {
         choose(activeIndex);
         return;
       }
-      // 输入后马上回车：先把这次搜索做完，再选第一项。
+      // 输入后马上回车：先把这次搜索做完，再执行用户选中的项。
       if (debounce) {
         clearTimeout(debounce);
         debounce = 0;

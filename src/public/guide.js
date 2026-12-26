@@ -96,6 +96,7 @@
       await setChecklist('shown');
       const notice = button.closest('[data-onboarding-restore]');
       if (notice) notice.hidden = true;
+      document.getElementById('start-title')?.focus();
       notify('今日页会重新显示上手清单。', 'success');
     } catch (error) {
       button.disabled = false;

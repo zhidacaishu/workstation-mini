@@ -2,6 +2,18 @@
   const nav = document.querySelector('[data-nav="review"]');
   if (!nav) return;
   const today = document.querySelector('.desk-review');
+  if (document.body.dataset.pagePath === '/') {
+    const initialClientDate = new Date().toDateString();
+    let reloading = false;
+    function checkDate() {
+      if (document.hidden || reloading || new Date().toDateString() === initialClientDate) return;
+      if (window.workstationTasks?.hasQuickDraft?.() || document.querySelector('[data-quick-add] [name="text"]')?.value) return;
+      reloading = true;
+      window.location.reload();
+    }
+    window.addEventListener('focus', checkDate);
+    document.addEventListener('visibilitychange', checkDate);
+  }
   let pending;
   let timer;
 

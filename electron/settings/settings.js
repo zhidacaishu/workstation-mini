@@ -896,7 +896,7 @@ syncButton.addEventListener('click', async () => {
 });
 
 gitRemoteUrlInput?.addEventListener('keydown', event => {
-  if (event.key !== 'Enter') return;
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
   if (!gitSaveRemoteButton?.disabled) gitSaveRemoteButton.click();
 });

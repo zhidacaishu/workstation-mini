@@ -273,22 +273,33 @@
       return;
     }
     const plan = window.workstationPlan;
-    if (plan?.hasPendingUpdate() || plan?.hasUnsavedChanges(form)) {
-      const done = form.querySelector('[name="done"]');
-      done.checked = done.defaultChecked;
-      window.workstationUI.notify(plan.hasPendingUpdate()
-        ? '正在保存其他待办，请稍候再试。'
-        : '请先保存或还原其他待办的日期，再更新此待办。', { type: 'info' });
+    const doneInput = form.querySelector('[name="done"]');
+    const dueInput = form.querySelector('[name="due"]');
+    const prevDone = Boolean(doneInput?.defaultChecked);
+    const prevDue = dueInput ? String(dueInput.defaultValue || '') : '';
+    if (plan?.hasPendingUpdate()) {
+      doneInput.checked = prevDone;
+      window.workstationUI.notify('正在保存其他待办，请稍候再试。', { type: 'info' });
       return;
+    }
+    if (plan?.hasUnsavedChanges(form)) {
+      if (doneInput.checked !== prevDone || dueInput?.value === prevDue || !window.workstationDialog?.ask) {
+        doneInput.checked = prevDone;
+        window.workstationUI.notify('请先保存或还原其他待办的日期，再更新此待办。', { type: 'info' });
+        return;
+      }
+      const choice = await window.workstationDialog.ask({
+        message: '其他待办还有未保存的日期修改',
+        detail: '继续保存这条待办会将其他待办的日期还原到上次保存的值。',
+        buttons: ['放弃其他修改并保存', '取消'], defaultId: 1, cancelId: 1, dangerId: 0
+      });
+      if (choice !== 0 || form.isConnected === false || plan.hasPendingUpdate()) return;
+      plan.revertOtherChanges(form);
     }
     // 更新派生的计数、行号和版本之前，锁定会被替换的控件。
     const fields = taskFields();
     if (plan) fields.push(...document.querySelectorAll('[data-calendar-form] textarea, [data-calendar-form] button'));
     const disabledBefore = fields.map(field => field.disabled);
-    const doneInput = form.querySelector('[name="done"]');
-    const dueInput = form.querySelector('[name="due"]');
-    const prevDone = Boolean(doneInput?.defaultChecked);
-    const prevDue = dueInput ? String(dueInput.defaultValue || '') : '';
     const taskTitle = form.closest('li')?.querySelector('a')?.textContent?.trim() || '';
     const data = Object.fromEntries(new FormData(form));
     data.done = doneInput.checked;

@@ -634,3 +634,56 @@ test('pending 与进度状态维护 aria-busy 和 progressbar 属性', async () 
     assert.equal(currentPath.hidden, true);
   }
 });
+
+test('重新检查远端立即替换旧成功提示，异常及错误状态均不能继续恢复', async () => {
+  for (const rejected of [true, false]) {
+    const state = { mode: 'restore', phase: 'idle' };
+    const pending = deferred();
+    let count = 0;
+    const ui = await loadRecovery(state, {
+      inspectRemote: () => ++count === 2 ? pending.promise : { state }
+    });
+    const result = ui.elements.get('remote-result');
+    ui.elements.get('remote').value = 'https://example.org/vault.git';
+    await ui.elements.get('choose-destination').dispatch('click');
+    const inspect = () => ui.elements.get('inspect-remote').dispatch('click');
+    await inspect();
+    assert.equal(result.textContent, '远端可以读取。');
+    assert.equal(ui.elements.get('start').disabled, false);
+    const next = inspect();
+    assert.equal(result.textContent, '正在检查远端…');
+    if (rejected) pending.reject(new Error('连接失败'));
+    else pending.resolve({ state: { ...state, phase: 'failed', error: { message: '连接失败' } } });
+    await next;
+    assert.equal(result.textContent, '远端检查失败：连接失败');
+    assert.equal(result.classList.contains('is-error'), true);
+    assert.equal(ui.elements.get('start').disabled, true);
+    if (rejected) {
+      const input = ui.elements.get('remote');
+      input.value = 'https://example.org/updated.git';
+      await ui.form.dispatch('input', { target: input });
+      assert.match(result.textContent, /重新检查/);
+      assert.equal(result.classList.contains('is-error'), false);
+    }
+    const retry = inspect();
+    assert.equal(result.textContent, '正在检查远端…');
+    assert.equal(result.classList.contains('is-error'), false);
+    await retry;
+    assert.equal(result.textContent, '远端可以读取。');
+    assert.equal(result.classList.contains('is-error'), false);
+    assert.equal(ui.elements.get('start').disabled, false);
+  }
+});
+
+test('恢复远端地址输入法确认选词时不触发检查', async () => {
+  const ui = await loadRecovery({ mode: 'restore', phase: 'idle' });
+  const input = ui.elements.get('remote');
+  input.value = 'https://example.org/vault.git';
+  let clicks = 0;
+  ui.elements.get('inspect-remote').click = () => clicks++;
+  await input.dispatch('keydown', { key: 'Enter', isComposing: true });
+  await input.dispatch('keydown', { key: 'Enter', keyCode: 229 });
+  assert.equal(clicks, 0);
+  await input.dispatch('keydown', { key: 'Enter' });
+  assert.equal(clicks, 1);
+});

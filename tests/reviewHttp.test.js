@@ -624,3 +624,13 @@ test('本轮重学可读到暂未到期的卡，恢复时排除已暂停、跨�
   const deckCardsPage = await request(ctx.app).get('/cards?deck=manual').expect(200);
   assert.match(deckCardsPage.text, /data-resume-deck="manual" hidden/);
 });
+
+test('卡片列表下次复习日跨年时显示完整年份', async t => {
+  const ctx = await setup({
+    now: () => new Date(2026, 11, 31, 12), cards: { 'demo.md': '## A\n答案\n' }
+  });
+  t.after(ctx.cleanup);
+  await request(ctx.app).post('/review/answer').send({ cardId: 'demo/A', rating: 4, eventId: 'year-end' }).expect(200);
+  const { text } = await request(ctx.app).get('/cards').expect(200);
+  assert.match(text, /下次 2027\/1\/\d+/);
+});

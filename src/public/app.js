@@ -352,7 +352,8 @@
       card.removeAttribute('aria-busy');
       select.disabled = false;
       // 提交是因为焦点离开了下拉框：不把焦点拽回来。
-      if (restoreFocus) select.focus();
+      const active = document.activeElement;
+      if (restoreFocus && (!active || active === document.body || active === select || card.contains(active))) select.focus();
     }
   }
 
@@ -484,6 +485,7 @@
       if (!cardStatus) return;
       const nextClass = `editor-status${state === 'dirty' ? ' is-dirty' : ''}${state === 'error' ? ' is-error' : ''}`;
       if (cardStatus.className !== nextClass) cardStatus.className = nextClass;
+      cardStatus.title = state === 'error' ? text : '';
       if (cardStatus.textContent !== text) cardStatus.textContent = text;
     };
     const refreshCardState = () => {
@@ -578,6 +580,7 @@
       if (!status) return;
       const nextClass = `editor-status${state === 'dirty' ? ' is-dirty' : ''}${state === 'error' ? ' is-error' : ''}`;
       if (status.className !== nextClass) status.className = nextClass;
+      status.title = state === 'error' ? message : '';
       if (status.textContent !== message) status.textContent = message;
     };
     const refreshEditorState = () => {

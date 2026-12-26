@@ -84,7 +84,7 @@ nav a.is-active {
 }
 /* 焦点：链接、按钮、勾选框用 outline；文本框只画一圈（见下面的 input:focus），不叠双线。 */
 :focus:not(:focus-visible) { outline: none; }
-nav a:focus-visible, button:focus-visible, input[type="checkbox"]:focus-visible {
+nav a:focus-visible, button:focus-visible, summary:focus-visible, input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -443,7 +443,8 @@ button.small { min-height: var(--control-sm); padding: 0 10px; font-size: var(--
   backdrop-filter: blur(16px) saturate(140%);
   box-shadow: var(--bar-shadow);
 }
-.save-bar p { min-width: 0; margin: 0 auto 0 0; color: var(--subtle); font-size: var(--fs-xs); transition: color var(--motion); }
+.save-bar button { flex: none; white-space: nowrap; }
+.save-bar p { min-width: 0; overflow-wrap: anywhere; max-height: 3.6em; overflow-y: auto; margin: 0 auto 0 0; color: var(--subtle); font-size: var(--fs-xs); transition: color var(--motion); }
 .save-bar p.is-error { color: var(--danger); }
 .save-bar p.is-conflict { color: var(--warn-text); }
 
@@ -499,5 +500,5 @@ button.small { min-height: var(--control-sm); padding: 0 10px; font-size: var(--
   .field-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .page-header, .conflict-head, .recovery-entry, .sync-status, .git-remote-head, .git-remote-row { gap: 8px; flex-wrap: wrap; }
   .save-bar { position: sticky; bottom: 0; margin-inline: calc(-1 * var(--content-gutter)); flex-wrap: wrap; }
-  .save-bar p:not(:empty) { flex-basis: 100%; overflow-wrap: anywhere; }
+  .save-bar p:not(:empty) { flex-basis: 100%; }
 }

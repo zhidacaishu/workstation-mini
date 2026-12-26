@@ -165,3 +165,16 @@ test('清空月历备注前外部编辑已写回时返回冲突，保留最新�
   await save(app, date, '', original.hash).expect(409);
   assert.equal(await fs.readFile(target, 'utf8'), '刚保存的外部版本');
 });
+
+test('异常项目期限只显示前 32 个字符，详情保留完整值', async t => {
+  const { app, config, indexer } = await setup(t);
+  const deadline = '错误数据'.repeat(30);
+  await writeNote(config.notesDir, 'experiments/invalid.md', {
+    data: { title: '实验排期', status: 'running', deadline }, body: '测试'
+  });
+  await indexer.scan();
+  for (const url of ['/note/experiments/invalid.md', '/board/experiment', '/']) {
+    const { text } = await request(app).get(url).expect(200);
+    assert.ok(text.includes('title="' + deadline + ' · 请使用有效日期（YYYY-MM-DD）">期限日期无效：' + deadline.slice(0, 32) + '…</span>'), url);
+  }
+});

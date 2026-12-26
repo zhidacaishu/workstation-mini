@@ -71,7 +71,7 @@
 <% } else { %>
 <section class="panel guide-start" id="start" aria-labelledby="start-title">
   <div class="onboarding-head">
-    <h2 id="start-title">上手清单</h2>
+    <h2 id="start-title" tabindex="-1">上手清单</h2>
     <span class="onboarding-count">已完成 <%= doneCount %> / <%= progress.total %></span>
   </div>
   <% if (readOnly) { %><p class="guide-muted">当前是只读模式，可以复习已有卡片。要写笔记、添加待办或制作卡片，请先在设置里关闭只读模式。</p><% } %>

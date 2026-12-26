@@ -107,6 +107,30 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       assert.ok(page.url().endsWith('/note/other.md'), page.url());
       assert.equal(await visible('.workspace-sidebar'), true);
     });
+    await check('面板异步插入笔记后，静止鼠标下的新条目不抢走计划命令', async () => {
+      await visit('/');
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      const pattern = '**/api/search?*';
+      await page.route(pattern, async route => {
+        await gate;
+        await route.fulfill({ json: { results: [{ title: '交互测试', path: 'sample.md' }] } });
+      });
+      try {
+        await page.locator('[data-palette-open]').click();
+        await page.locator('.palette-item', { hasText: '计划' }).hover();
+        await page.locator('.palette-item.active', { hasText: '计划' }).waitFor();
+        release();
+        await page.locator('.palette-item', { hasText: '交互测试' }).waitFor();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await page.locator('.palette-item.active .palette-label').innerText(), '计划');
+        await page.keyboard.press('Enter');
+        await page.waitForURL(url => url.pathname === '/plan');
+      } finally {
+        release();
+        await page.unroute(pattern);
+      }
+    });
     await check('搜索面板内部空白不关闭，遮罩与 Esc 关闭，搜索结果可打开', async () => {
       await visit('/');
       await page.locator('[data-palette-open]').click();
@@ -824,6 +848,19 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       recovery.on('pageerror', error => errors.push(error.message));
       await recovery.waitForSelector('#source-panel', { state: 'visible' });
       assert.equal(await recovery.locator('#start').isDisabled(), true);
+      // 本地路径在地址校验阶段即被拒绝，不会调用 Git。
+      const remote = recovery.locator('#remote'), result = recovery.locator('#remote-result');
+      const hintColor = await result.evaluate(el => getComputedStyle(el).color);
+      await remote.fill('./backup');
+      await recovery.locator('#inspect-remote').click();
+      await recovery.locator('#remote-result.is-error').waitFor();
+      assert.match(await result.textContent(), /远端检查失败/);
+      const danger = await recovery.locator('#fatal-error strong').evaluate(el => getComputedStyle(el).color);
+      assert.notEqual(danger, hintColor);
+      assert.equal(await result.evaluate(el => getComputedStyle(el).color), danger);
+      await remote.fill('');
+      assert.equal(await result.evaluate(el => el.classList.contains('is-error')), false);
+      assert.equal(await result.evaluate(el => getComputedStyle(el).color), hintColor);
       await recovery.locator('label').filter({ has: recovery.locator('[name="sourceKind"][value="local"]') }).click();
       assert.equal(await recovery.locator('#local-source').isVisible(), true);
       assert.equal(await recovery.locator('#git-source').isVisible(), false);

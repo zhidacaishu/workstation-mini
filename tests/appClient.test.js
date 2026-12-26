@@ -148,6 +148,15 @@ function unloadEvent() {
   };
 }
 
+test('历史页在没有 matchMedia 的环境中仍能初始化导航并保留普通链接', async () => {
+  const script = await fs.readFile(path.join(__dirname, '../src/public/navigation.js'), 'utf8');
+  const window = element(), link = new URL('https://example.org/history?id=1');
+  const document = { querySelector: () => null, querySelectorAll: () => [link] };
+  vm.runInNewContext(script, { window, document, location: { pathname: '/history' } });
+  assert.equal(link.href, 'https://example.org/history?id=1');
+  assert.equal(typeof window.workstationNavigation.remember, 'function');
+});
+
 test('交互目标覆盖媒体元素及嵌套原生/ARIA 控件', async () => {
   const ui = await loadEditor(async () => { throw new Error('不应保存'); });
   const matchingTarget = expected => ({
@@ -619,7 +628,7 @@ async function loadBoard(fetch) {
   });
 
   return {
-    card, select, sourceItems, targetItems, sourceCount, targetCount,
+    document, card, select, sourceItems, targetItems, sourceCount, targetCount,
     change() {
       for (const handler of documentListeners.get('change') || []) handler({ target: select });
     }
@@ -655,6 +664,18 @@ test('看板状态成功后移动原卡片并更新两列计数', async () => {
   assert.equal(ui.targetCount.textContent, '1');
   assert.equal(ui.select.disabled, false);
   assert.equal(ui.select.focusCalls, 1);
+});
+
+test('看板移卡返回时保留已移到其他控件的焦点', async () => {
+  let resolve;
+  const ui = await loadBoard(() => new Promise(done => { resolve = done; }));
+  ui.card.contains = active => active === ui.select;
+  ui.change();
+  ui.document.activeElement = element();
+  resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, status: 'done' }) });
+  await flush();
+  assert.equal(ui.card.dataset.status, 'done');
+  assert.equal(ui.select.focusCalls || 0, 0);
 });
 
 test('看板状态请求失败时恢复选项并保留原卡片', async () => {

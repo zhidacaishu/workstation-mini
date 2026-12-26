@@ -161,7 +161,11 @@
   function syncPath() {
     if (!following()) return;
     const name = fileNameFrom(titleInput.value);
-    pathInput.value = name ? `${folder}/${name}.md` : '';
+    const path = name ? `${folder}/${name}.md` : '';
+    if (path === pathInput.value) return;
+    pathInput.value = path;
+    // 用 change 通知预览，避免触发下方手动编辑路径的 input 处理。
+    pathInput.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   // 用户亲手改了路径：从此不再跟着标题变，保存时也不自动避开重名。

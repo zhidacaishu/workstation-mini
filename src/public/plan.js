@@ -16,6 +16,15 @@
       }
       return false;
     },
+    revertOtherChanges(exceptForm) {
+      for (const [form, entry] of dates) {
+        if (form === exceptForm || entry.date.value === entry.baseline) continue;
+        entry.date.value = entry.baseline;
+        const panel = form.querySelector('.plan-task-reschedule');
+        if (panel) panel.open = false;
+        refreshDate(form, entry);
+      }
+    },
     hasPendingUpdate() {
       if (pendingUpdates > 0) return true;
       for (const form of dates.keys()) if (form.dataset.busy === '1') return true;

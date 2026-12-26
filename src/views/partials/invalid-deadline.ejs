@@ -1,0 +1,5 @@
+<%
+  const chars = Array.from(invalidDeadline);
+  const hint = '请使用有效日期（YYYY-MM-DD）';
+  const truncated = chars.length > 32;
+%><span class="<%= deadlineClass %> is-overdue" title="<%= truncated ? invalidDeadline + ' · ' + hint : hint %>">期限日期无效：<%= truncated ? chars.slice(0, 32).join('') + '…' : invalidDeadline %></span>

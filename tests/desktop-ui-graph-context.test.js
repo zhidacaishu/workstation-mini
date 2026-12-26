@@ -68,6 +68,26 @@ async function graphReady(page) {
   await page.waitForFunction(() => /\d/.test(document.querySelector('.graph-count')?.textContent || ''));
   assert.ok(await page.locator('canvas').evaluate(canvas => canvas.width > 0 && canvas.height > 0));
 }
+async function assertGraphBar(page, height) {
+  const heights = await page.locator('.graph-mode, .graph-search, .graph-toggle')
+    .evaluateAll(items => items.map(item => item.getBoundingClientRect().height));
+  assert.deepEqual(heights, [height, height, height], '标题、搜索框和设置按钮保持等高');
+}
+async function assertSearchClear(page, height) {
+  const search = page.locator('.graph-search input'), clear = page.locator('.graph-search-clear');
+  const count = page.locator('.graph-search-count');
+  assert.equal(await clear.isHidden(), true);
+  await search.fill('注意力机制');
+  assert.equal(await count.textContent(), '1 个');
+  assert.equal(await clear.isVisible(), true);
+  await assertGraphBar(page, height);
+  await clear.click();
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await count.textContent(), '');
+  assert.equal(await clear.isHidden(), true);
+  assert.equal(await search.evaluate(el => el === document.activeElement), true);
+  await assertGraphBar(page, height);
+}
 async function selectNode(page, title) {
   const search = page.getByRole('searchbox', { name: '搜索节点', exact: true });
   await search.fill(title); await search.press('Enter');
@@ -131,33 +151,20 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
     await page.getByRole('link', { name: '在关系图谱中查看' }).click();
     await graphReady(page);
     assert.equal(await page.getByRole('link', { name: '1 跳' }).getAttribute('aria-current'), 'page');
-    const localBar = await page.evaluate(() => ({
-      mode: document.querySelector('.graph-mode').getBoundingClientRect().height,
-      search: document.querySelector('.graph-search').getBoundingClientRect().height,
-      toggle: document.querySelector('.graph-toggle').getBoundingClientRect().height
-    }));
-    assert.ok(Math.abs(localBar.mode - localBar.search) <= 1 && Math.abs(localBar.mode - localBar.toggle) <= 1,
-      '局部图谱顶栏标题框、搜索框与设置按钮高度一致：' + JSON.stringify(localBar));
+    await assertGraphBar(page, 48);
+    const legend = page.locator('.graph-legend li');
+    const sections = ['研究项目', '收件箱', '学习笔记', '阅读笔记', '研究笔记'];
+    assert.deepEqual(await legend.allTextContents(), ['研究项目', '学习笔记', '阅读笔记', '研究笔记']);
+    assert.deepEqual(await page.locator('#graph-drawer .graph-sections button').allTextContents(), sections);
     const oneHop = await page.locator('.graph-count').textContent();
     await snap('context-local-' + scheme);
+    await assertSearchClear(page, 48);
     await page.getByRole('link', { name: '2 跳' }).click(); await graphReady(page);
     assert.notEqual(await page.locator('.graph-count').textContent(), oneHop);
     await page.getByRole('link', { name: '返回全局图谱' }).click(); await graphReady(page);
-    const globalBar = await page.evaluate(() => ({
-      mode: document.querySelector('.graph-mode').getBoundingClientRect().height,
-      search: document.querySelector('.graph-search').getBoundingClientRect().height,
-      toggle: document.querySelector('.graph-toggle').getBoundingClientRect().height
-    }));
-    assert.ok(Math.abs(globalBar.mode - globalBar.search) <= 1 && Math.abs(globalBar.mode - globalBar.toggle) <= 1,
-      '全局图谱顶栏标题框、搜索框与设置按钮高度一致：' + JSON.stringify(globalBar));
-    const legendState = await page.evaluate(() => {
-      const items = [...document.querySelectorAll('.graph-legend li')].map(li => li.textContent.trim());
-      const ringDots = document.querySelectorAll('.graph-legend .is-cards, .graph-legend .is-due').length;
-      return { items, ringDots };
-    });
-    assert.equal(legendState.ringDots, 0, '图例不再包含卡片外圈圆环');
-    assert.ok(!legendState.items.includes('有关联卡片') && !legendState.items.includes('有到期卡片'),
-      '图例不包含有关联卡片或有到期卡片：' + JSON.stringify(legendState));
+    await assertGraphBar(page, 48);
+    assert.deepEqual(await legend.allTextContents(), [...sections, '待建双链']);
+    assert.equal(await page.locator('.graph-legend .is-cards, .graph-legend .is-due').count(), 0);
     const toggle = page.locator('[aria-controls="graph-drawer"]');
     if (await toggle.getAttribute('aria-expanded') !== 'false') await toggle.click();
     await snap('context-global-' + scheme);
@@ -170,21 +177,41 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
       const initial = await count();
       for (const [label, difference] of [['待建双链', -1], ['孤立笔记', -1], ['月历备注', 1]]) {
         const field = page.getByRole('checkbox', { name: label });
-        await field.click(); assert.equal(await count(), initial + difference); await field.click();
+        await field.click();
+        assert.equal(await count(), initial + difference);
+        if (label === '待建双链') assert.deepEqual(await legend.allTextContents(), sections);
+        if (label === '月历备注') assert.deepEqual(await legend.allTextContents(), ['月历备注', ...sections, '待建双链']);
+        await field.click();
       }
+      const size = page.getByRole('slider', { name: '节点大小' });
+      const distance = page.getByRole('slider', { name: '连线距离' });
+      await size.press('ArrowRight');
+      await distance.press('ArrowRight');
+      await page.getByRole('checkbox', { name: '连线箭头' }).check();
       for (const chip of await page.locator('.graph-sections button').all()) await chip.click();
+      assert.equal(await count(), 0);
+      assert.deepEqual(await legend.allTextContents(), []);
+      assert.deepEqual(await page.locator('.graph-sections button[aria-pressed="false"]').allTextContents(), sections);
       await page.getByRole('heading', { name: '没有符合筛选的节点' }).waitFor();
       await page.getByRole('button', { name: '重置筛选' }).click();
       assert.equal(await count(), initial);
+      assert.deepEqual(await legend.allTextContents(), [...sections, '待建双链']);
+      assert.equal(await size.inputValue(), '1.01');
+      assert.equal(await distance.inputValue(), '89');
+      assert.equal(await page.getByRole('checkbox', { name: '连线箭头' }).isChecked(), true);
+      await page.getByRole('button', { name: '重置默认' }).click();
       // A temporarily unavailable index must offer retry, not leave a blank canvas.
       await page.route('**/api/graph', route => route.fulfill({ status: 503, body: '' }));
       await page.getByRole('button', { name: '刷新数据' }).click();
       await page.getByRole('button', { name: '重试', exact: true }).waitFor();
+      assert.match(await page.locator('.graph-message.is-banner').innerText(), /上次成功/);
       await page.unroute('**/api/graph');
       await page.getByRole('button', { name: '重试', exact: true }).click(); await graphReady(page);
+      await page.locator('.graph-message').waitFor({ state: 'hidden' });
       assert.equal(await count(), initial);
     }
     await tags.check(); assert.notEqual(await page.locator('.graph-count').textContent(), withoutTags);
+    assert.deepEqual(await legend.allTextContents(), [...sections, '标签', '待建双链']);
     if (scheme === 'light') {
       assert.equal(await page.locator('.graph-sections button', { hasText: '月历备注' }).count(), 0);
       await selectNode(page, '数学基础');
@@ -213,6 +240,7 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
     await toggle.click();
     await selectNode(page, '注意力机制');
     if (scheme === 'light') {
+      await snap('context-selected');
       const node = await researchPoint(page);
       // 确认画布上不再为有到期卡片的节点绘制琥珀色外圈圆环。
       const hasWarnRing = await page.locator('canvas').evaluate(canvas => {
@@ -228,6 +256,7 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
       assert.equal(hasWarnRing, false, '节点周围不应再绘制到期卡片外圈圆环');
       await page.mouse.move(node.x, node.y);
       assert.match(await page.getByRole('tooltip').innerText(), /注意力机制[\s\S]*到期 1 张/);
+      await snap('context-selected-hover');
       // Zoom anchored at the pointer keeps this node in place, and a drag never opens a note.
       await page.mouse.wheel(0, -120);
       await page.mouse.down(); await page.mouse.move(node.x + 50, node.y + 22, { steps: 3 });
@@ -263,26 +292,47 @@ test('笔记语境、定向复习与全局/局部图谱在亮暗主题和 360px 
     await page.evaluate(() => document.documentElement.classList.add('chrome-inset'));
     await assertRail(page, true);
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-    const narrowBar = await page.evaluate(() => {
-      const titleEl = document.querySelector('.graph-focus-title');
-      const original = titleEl.textContent;
-      titleEl.textContent = '超长研究笔记标题用于验证窄窗单行截断且顶栏严格等高';
-      const sizes = {
-        mode: document.querySelector('.graph-mode').getBoundingClientRect().height,
-        search: document.querySelector('.graph-search').getBoundingClientRect().height,
-        toggle: document.querySelector('.graph-toggle').getBoundingClientRect().height
-      };
-      titleEl.textContent = original;
-      return sizes;
-    });
-    assert.ok(Math.abs(narrowBar.mode - 44) <= 1
-      && Math.abs(narrowBar.search - 44) <= 1
-      && Math.abs(narrowBar.toggle - 44) <= 1,
-      '360px 窄窗局部图谱长标题下三块顶栏控件仍保持 44px 等高：' + JSON.stringify(narrowBar));
+    const title = page.locator('.graph-focus-title'), original = await title.textContent();
+    await title.evaluate(el => { el.textContent = '超长研究笔记标题用于验证窄窗单行截断且顶栏严格等高'; });
+    await assertSearchClear(page, 44);
+    await title.evaluate((el, text) => { el.textContent = text; }, original);
     await snap('context-narrow-' + scheme);
     await toggle.click();
     const box = await page.locator('#graph-drawer').boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 361 && box.y + box.height <= 620);
+    await selectNode(page, '注意力机制');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false', '定位时临时收起设置');
+    await page.locator('.graph-legend summary').click();
+    const accessible = await page.evaluate(() => {
+      const [selection, legend, tools] = ['.graph-selection', '.graph-legend', '.graph-tools']
+        .map(selector => document.querySelector(selector).getBoundingClientRect());
+      const controls = document.querySelectorAll('.graph-selection :is(a, button), .graph-legend summary, [data-node-list], .graph-tools button');
+      return selection.bottom <= legend.top && legend.bottom <= tools.top && [...controls].every(el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      });
+    });
+    assert.equal(accessible, true, '展开图例、工具栏和选中条互不遮挡');
+    // 等待 details 完成布局，ResizeObserver 才能读到选中条最终高度。
+    await page.locator('.graph-legend[open]').evaluate(el => new Promise(resolve => {
+      const observer = new ResizeObserver(() => { observer.disconnect(); resolve(); });
+      observer.observe(el);
+    }));
+    const point = await researchPoint(page);
+    const bar = await page.locator('.graph-selection').evaluate(el => el.getBoundingClientRect().top);
+    await snap('context-legend-' + scheme);
+    assert.ok(point.y + 18 < bar, '展开图例后，定位节点应完整露在选中条上方 ' + JSON.stringify({ point, bar }));
+    await page.locator('[data-node-list]').click();
+    assert.equal(await page.locator('.graph-directory input').inputValue(), '注意力机制');
+    assert.equal(await page.locator('.graph-directory tbody tr').count(), 1);
+    await snap('context-directory-' + scheme);
+    await page.locator('[data-list-close]').click();
+    await toggle.click();
+    await page.keyboard.press('Escape');
+    assert.equal(await toggle.evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.locator('.graph-selection').isVisible(), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.graph-selection').isVisible(), false);
   }
   assert.deepEqual(errors, []);
 });
@@ -300,7 +350,16 @@ test('图谱搜索回车优先选中同名笔记，即使待建节点连接更�
     await search.fill(term);
     await search.press('Enter');
     assert.equal(await page.locator('.graph-search-count').textContent(), '2 个');
-    assert.equal(await page.locator('.graph-selection a').first().getAttribute('href'), '/note/research/a.md');
+    const first = page.locator('.graph-selection a').first();
+    assert.equal(await first.getAttribute('href'), '/note/research/a.md');
+    await search.press('Enter');
+    assert.match(await first.getAttribute('href'), /^\/new\?path=/);
+    await search.press('Enter');
+    assert.equal(await first.getAttribute('href'), '/note/research/a.md');
+    await search.press('Escape');
+    assert.equal(await search.inputValue(), '');
+    assert.equal(await page.locator('.graph-search-clear').isHidden(), true);
+    assert.equal(await page.locator('.graph-selection').isVisible(), true);
   }
 });
 
@@ -321,5 +380,163 @@ test('只读笔记与图谱均可定向复习，不提供卡片编辑和待建�
   assert.equal(await page.locator('.graph-selection a[href^="/note/"]').count(), 1);
   await selectNode(page, '待建对照组');
   assert.equal(await page.locator('.graph-selection a[href^="/new"]').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+// 默认不画箭头，按描边时的线段数记录合批连线，填充的菱形则是标签节点。
+async function recordGraphPaint(page) {
+  await page.addInitScript(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    for (const name of ['fillRect', 'beginPath', 'lineTo', 'arc', 'stroke', 'fill', 'fillText']) {
+      const method = proto[name];
+      proto[name] = function (...args) {
+        if (this.canvas.matches('.graph-canvas')) {
+          if (name === 'fillRect') this.canvas.paint = { nodes: [], titles: [], edges: [] };
+          const frame = this.canvas.paint;
+          if (name === 'beginPath') frame.segments = 0;
+          if (name === 'lineTo') frame.segments++;
+          if (name === 'arc') frame.nodes.push({ x: args[0], y: args[1], r: args[2], strokes: 0 });
+          if (name === 'stroke') {
+            if (frame.nodes.length) frame.nodes.at(-1).strokes++;
+            for (let i = 0; i < frame.segments; i++) frame.edges.push({ alpha: this.globalAlpha, color: this.strokeStyle });
+          }
+          if (name === 'fill') {
+            if (frame.segments) frame.nodes.push({ strokes: 0 });
+            Object.assign(frame.nodes.at(-1), { alpha: this.globalAlpha, color: this.fillStyle });
+          }
+          if (name === 'fillText') frame.titles.push({ text: args[0], alpha: this.globalAlpha, font: this.font, color: this.fillStyle });
+        }
+        return method.apply(this, args);
+      };
+    }
+  });
+  const canvas = page.locator('.graph-canvas');
+  return async function paint(expected, titles) {
+    const frame = await canvas.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const style = getComputedStyle(el), { x, y } = el.getBoundingClientRect();
+      return { ...el.paint, x, y, research: style.getPropertyValue('--graph-research').trim(), inbox: style.getPropertyValue('--graph-inbox').trim(),
+        text: style.getPropertyValue('--text').trim(), edge: style.getPropertyValue('--graph-edge').trim(),
+        clean: (style.outlineStyle === 'none' || style.outlineWidth === '0px') && style.boxShadow === 'none' };
+    });
+    assert.equal(frame.clean, true);
+    assert.equal(frame.nodes.length, expected);
+    assert.ok(frame.nodes.every(node => node.strokes === 0));
+    assert.deepEqual(frame.titles.filter(item => /600 12px/.test(item.font)).map(item => item.text).sort(), [...titles].sort());
+    for (const text of titles) {
+      const title = frame.titles.find(item => item.text === text);
+      assert.equal(title?.alpha, 1, text);
+      assert.equal(title.color, frame.text);
+    }
+    return frame;
+  };
+}
+
+async function assertOverlayCache(page) {
+  const counts = await page.evaluate(async () => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await document.fonts.ready;
+    await frame(); await frame();
+    const panel = document.querySelector('.graph-mode'), canvas = document.querySelector('.graph-canvas');
+    const measure = panel.getBoundingClientRect;
+    let reads = 0;
+    panel.getBoundingClientRect = function () { reads++; return measure.call(this); };
+    try {
+      const paints = new Set();
+      for (const tool of ['minus', 'plus', 'minus', 'plus']) {
+        document.querySelector(`[data-graph-tool="${tool}"]`).click();
+        await frame();
+        paints.add(canvas.paint);
+      }
+      const duringZoom = reads;
+      document.querySelector('.graph-legend summary').click();
+      await frame(); await frame();
+      return { paints: paints.size, duringZoom, afterToggle: reads };
+    } finally {
+      delete panel.getBoundingClientRect;
+    }
+  });
+  assert.equal(counts.paints, 4);
+  assert.equal(counts.duringZoom, 0, '连续缩放复用浮层位置');
+  assert.ok(counts.afterToggle > 0, '图例开合后重新测量浮层');
+}
+
+test('图谱实心节点在各焦点下只画一层，悬停别处保留选中节点，画布无焦点框', { timeout: 30000 }, async t => {
+  const { page, visit, errors } = await launch(t, false, {
+    [target]: ['甲笔记', '独立笔记', []],
+    'reading/b.md': ['乙笔记', '另一篇独立笔记', []]
+  });
+  await page.setViewportSize({ width: 1180, height: 760 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const paint = await recordGraphPaint(page), canvas = page.locator('.graph-canvas');
+  await visit('/graph'); await graphReady(page);
+  assert.deepEqual(await page.locator('.graph-legend li').allTextContents(), ['阅读笔记', '研究笔记']);
+  await canvas.focus();
+  const frame = await paint(2, []);
+  const a = frame.nodes.find(n => n.color === frame.research);
+  const b = frame.nodes.find(n => n !== a);
+  await page.mouse.move(frame.x + a.x, frame.y + a.y);
+  await paint(2, ['甲笔记']);
+  await page.mouse.click(frame.x + a.x, frame.y + a.y);
+  await paint(2, ['甲笔记']);
+  await page.mouse.move(frame.x + b.x, frame.y + b.y);
+  const both = await paint(2, ['甲笔记', '乙笔记']);
+  assert.ok(both.nodes.every(n => n.alpha === 1));
+  assert.equal(await page.locator('.graph-selection strong').innerText(), '甲笔记');
+  await page.locator('.graph-selection button').click();
+  await paint(2, []);
+  await page.locator('.graph-search input').fill('甲笔记');
+  await paint(2, ['甲笔记']);
+  await visit(local); await graphReady(page);
+  await paint(1, ['甲笔记']);
+  assert.deepEqual(errors, []);
+});
+
+test('局部图谱两跳和三跳默认全亮，仅强调中心标题，搜索清空后恢复', { timeout: 30000 }, async t => {
+  const { page, visit, snap, errors } = await launch(t, false, {
+    [target]: ['中心笔记', '[[b]]', []],
+    'reading/b.md': ['一跳笔记', '[[c]]', ['相关主题']],
+    'learning/c.md': ['二跳笔记', '[[d]]', []],
+    'inbox/d.md': ['三跳笔记', '链尾', []],
+    'outside.md': ['无关笔记', '不在局部图中', []]
+  });
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const paint = await recordGraphPaint(page);
+  await page.mouse.move(1, 1);
+  for (const depth of [2, 3]) {
+    await visit('/graph?focus=' + encodeURIComponent(target) + '&depth=' + depth);
+    await graphReady(page);
+    const frame = await paint(depth + 1, ['中心笔记']);
+    assert.equal(frame.titles.length, depth + 1);
+    assert.ok(frame.nodes.every(n => n.alpha === 1));
+    assert.equal(frame.edges.length, depth);
+    assert.ok(frame.edges.every(e => e.alpha === 1 && e.color === frame.edge));
+    const sections = ['学习笔记', '阅读笔记', '研究笔记'];
+    if (depth === 3) {
+      sections.unshift('收件箱');
+      // 链首和链尾的度数相同，半径只差中心节点的强调量。
+      const center = frame.nodes.find(n => n.color === frame.research), end = frame.nodes.find(n => n.color === frame.inbox);
+      assert.ok(Math.abs(center.r - end.r - 1.5) < 0.01);
+    }
+    assert.deepEqual(await page.locator('.graph-legend li').allTextContents(), sections);
+    await snap('context-local-depth-' + depth);
+  }
+  await page.locator('.graph-search input').fill('三跳笔记');
+  const searching = await paint(4, ['中心笔记', '三跳笔记']);
+  assert.ok(searching.nodes.some(n => n.alpha < 1));
+  assert.equal(searching.edges.filter(e => e.color !== searching.edge).length, 1);
+  await page.locator('.graph-search-clear').click();
+  const restored = await paint(4, ['中心笔记']);
+  assert.ok(restored.nodes.every(n => n.alpha === 1));
+  assert.ok(restored.edges.every(e => e.alpha === 1 && e.color === restored.edge));
+  await assertOverlayCache(page);
+  await page.locator('.graph-toggle').click();
+  await page.getByRole('checkbox', { name: '标签节点' }).check();
+  const tagged = await paint(5, ['中心笔记']);
+  assert.equal(tagged.edges.length, 4);
+  assert.ok(tagged.edges.every(e => e.alpha === 1 && e.color === tagged.edge));
+  assert.ok(tagged.nodes.every(n => n.alpha === 1));
+  assert.deepEqual(await page.locator('.graph-legend li').allTextContents(), ['收件箱', '学习笔记', '阅读笔记', '研究笔记', '标签']);
   assert.deepEqual(errors, []);
 });

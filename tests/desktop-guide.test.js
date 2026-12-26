@@ -155,6 +155,7 @@ test('界面导览、上手清单与上手指南：首次显示、进度、跳�
     assert.equal(await page.locator('[data-nav="guide"]').getAttribute('aria-current'), 'page');
     await page.locator('[data-onboarding-show]').click();
     await page.waitForSelector('[data-onboarding-restore]', { state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'start-title');
     assert.equal((await page.evaluate(() => window.workstationDesktop.getGuide())).checklist, 'shown');
 
     // Git 一节：按真实路径生成命令，可以一键复制；打开设置不替用户开启同步。

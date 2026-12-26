@@ -966,3 +966,15 @@ test('存在独立 pushurl 时原样点更新远端需明确确认；移除并�
   assert.match(splitPushUi.confirmCalls[0][1], /https:\/\/github\.com\/a\/origin-push\.git/);
   assert.match(splitPushUi.confirmCalls[0][1], /远端 team（https:\/\/github\.com\/a\/team\.git）/);
 });
+
+test('设置窗口远端地址输入法确认选词时不触发保存', async () => {
+  const ui = await loadSettings(makeData());
+  let clicks = 0;
+  ui.gitSaveRemote.disabled = false;
+  ui.gitSaveRemote.click = () => clicks++;
+  await ui.gitRemoteUrl.dispatch('keydown', { key: 'Enter', isComposing: true });
+  await ui.gitRemoteUrl.dispatch('keydown', { key: 'Enter', keyCode: 229 });
+  assert.equal(clicks, 0);
+  await ui.gitRemoteUrl.dispatch('keydown', { key: 'Enter' });
+  assert.equal(clicks, 1);
+});
