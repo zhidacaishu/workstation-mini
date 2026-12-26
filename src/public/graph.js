@@ -331,13 +331,22 @@
   }
   // Index screen-space rectangles in tiles. Test the actual bounds within a tile:
   // two close labels need not collide just because they touched the same tile.
-  const labelGrid = new Map();
+  // 每格只存链表头，0 表示空。slots 连续存放矩形编号和下一项下标，
+  // 只在容量不够时扩容。相交检测仅返回布尔值，不改变标题尝试和绘制顺序。
+  const tileSize = 16;
+  let cols = 0, rows = 0;
+  let grid = new Int32Array(0);
+  let slots = new Int32Array(1024), nextSlot = 1;
   let labelCap = 256;
   let boxLeft = new Float64Array(labelCap), boxRight = new Float64Array(labelCap);
   let boxTop = new Float64Array(labelCap), boxBottom = new Float64Array(labelCap);
   let boxCount = 0;
   function resetLabelGrid() {
-    labelGrid.clear();
+    cols = Math.floor(width / tileSize) + 1;
+    rows = Math.floor(height / tileSize) + 1;
+    if (grid.length !== cols * rows) grid = new Int32Array(cols * rows);
+    else grid.fill(0);
+    nextSlot = 1;
     boxCount = 0;
   }
   function reserveBox(left, right, top, bottom) {
@@ -348,24 +357,30 @@
     }
     const id = boxCount++;
     boxLeft[id] = left; boxRight[id] = right; boxTop[id] = top; boxBottom[id] = bottom;
-    const r0 = Math.floor(top / 32), r1 = Math.floor(bottom / 32);
-    const c0 = Math.floor(left / 32), c1 = Math.floor(right / 32);
+    const r0 = Math.max(0, Math.floor(top / tileSize)), r1 = Math.min(rows - 1, Math.floor(bottom / tileSize));
+    const c0 = Math.max(0, Math.floor(left / tileSize)), c1 = Math.min(cols - 1, Math.floor(right / tileSize));
     for (let row = r0; row <= r1; row++) {
       for (let col = c0; col <= c1; col++) {
-        const key = row * 65536 + col, bucket = labelGrid.get(key);
-        if (bucket) bucket.push(id); else labelGrid.set(key, [id]);
+        const key = row * cols + col;
+        if (nextSlot + 1 >= slots.length) {
+          const grown = new Int32Array(slots.length * 2);
+          grown.set(slots);
+          slots = grown;
+        }
+        slots[nextSlot] = id;
+        slots[nextSlot + 1] = grid[key];
+        grid[key] = nextSlot;
+        nextSlot += 2;
       }
     }
   }
   function overlapsBox(left, right, top, bottom, skipFrom = 0, skipTo = 0) {
-    const r0 = Math.floor(top / 32), r1 = Math.floor(bottom / 32);
-    const c0 = Math.floor(left / 32), c1 = Math.floor(right / 32);
+    const r0 = Math.floor(top / tileSize), r1 = Math.floor(bottom / tileSize);
+    const c0 = Math.floor(left / tileSize), c1 = Math.floor(right / tileSize);
     for (let row = r0; row <= r1; row++) {
       for (let col = c0; col <= c1; col++) {
-        const bucket = labelGrid.get(row * 65536 + col);
-        if (!bucket) continue;
-        for (let i = 0; i < bucket.length; i++) {
-          const id = bucket[i];
+        for (let i = grid[row * cols + col]; i; i = slots[i + 1]) {
+          const id = slots[i];
           if (id >= skipFrom && id < skipTo) continue;
           if (left < boxRight[id] && right > boxLeft[id] && top < boxBottom[id] && bottom > boxTop[id]) return true;
         }
@@ -373,10 +388,9 @@
     }
     return false;
   }
-  const labelDone = new Set();
   const candX = new Float64Array(8), candY = new Float64Array(8);
   function labels(emphasized, adjacent, panels) {
-    resetLabelGrid(); labelDone.clear();
+    resetLabelGrid();
     const font = `12px ${theme['font-sans']}`;
     for (const box of panels) reserveBox(box.left, box.right, box.top, box.bottom);
     ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.lineJoin = 'round';
@@ -391,14 +405,10 @@
     const ordinaryStart = boxCount;
     for (const n of nodes.values()) if (!emphasized.has(n)) reserveNode(n);
     const ordinaryEnd = boxCount;
-    function place(n, priority) {
-      if (!n || labelDone.has(n.id)) return;
-      // 排名列表中每个节点恰好出现一次，只需记住提前放置过的节点。
-      if (priority) labelDone.add(n.id);
+    function place(n, priority, highlighted) {
       const alpha = priority ? 1 : clamp((scale + Math.min(0.9, Math.sqrt(n.degree || 0)/5) - options.labelThreshold) / 0.42, 0, 1);
       if (alpha < 0.05 || n.sx < 0 || n.sx > width || n.sy < 0 || n.sy > height) return;
       const text = n.shortTitle ??= n.title.length > 22 ? [...n.title].slice(0,21).join('') + '…' : n.title;
-      const highlighted = emphasized.has(n);
       const widthKey = highlighted ? 'boldWidth' : 'labelWidth';
       const half = (n[widthKey] ??= ctx.measureText(text).width) / 2 + 2;
       const gap = n.sr + (priority ? 8 : 5);
@@ -412,7 +422,8 @@
       candX[6] = sx + half; candY[6] = sy - gap - 15;
       candX[7] = sx - half; candY[7] = sy - gap - 15;
       // 高亮标题先避让全部节点。在密集区域优先保证标题可读，仍避让浮层、其他标题和高亮节点。
-      for (let pass = 0; pass < (highlighted ? 2 : 1); pass++) {
+      const passes = highlighted && ordinaryStart !== ordinaryEnd ? 2 : 1;
+      for (let pass = 0; pass < passes; pass++) {
         for (let i = 0; i < (highlighted ? 16 : 8); i++) {
           const x = highlighted ? clamp(i < 8 ? candX[i] : sx, half, width - half) : candX[i];
           const offset = (Math.floor(i / 2) - 3) * 16;
@@ -427,11 +438,41 @@
       }
     }
     ctx.fillStyle = theme.text; ctx.font = '600 ' + font;
-    for (const n of emphasized) place(n,true);
+    for (const n of emphasized) place(n, true, true);
     ctx.fillStyle = theme.label; ctx.font = font;
-    for (const id of adjacent) place(nodes.get(id),true);
-    for (const n of ranked) place(n,false);
+    if (emphasized.size === nodes.size) return;
+    for (const id of adjacent) {
+      const n = nodes.get(id);
+      if (n && !emphasized.has(n)) place(n, true, false);
+    }
+    for (const n of ranked) {
+      if (!emphasized.has(n) && !adjacent.has(n.id)) place(n, false, false);
+    }
   }
+
+  // 物理推演只改变坐标。只有交互对象或搜索结果变化时才重新查邻居和连线。
+  // rebuild 也会替换 matches，始终只保留当前这组高亮。
+  let highlights;
+  function currentHighlights() {
+    const dragged = drag?.moved && drag.node;
+    if (highlights && highlights.dragged === dragged && highlights.hovered === hovered
+      && highlights.selected === selected && highlights.matches === matches) return highlights;
+    const active = new Set([dragged, hovered, selected].filter(Boolean));
+    for (const n of matches) active.add(n);
+    for (const e of edges) e.highlight = active.has(e.a) ? e.a : active.has(e.b) ? e.b : null;
+    // 局部中心始终醒目，只有交互节点会淡化其他分支或给连线上色。
+    const focusNode = nodes.get(focus);
+    const emphasized = focusNode ? new Set(active).add(focusNode) : active;
+    const adjacent = new Set();
+    if (emphasized.size < nodes.size) {
+      for (const n of active) {
+        for (const id of neighbors.get(n.id) || []) adjacent.add(id);
+      }
+    }
+    highlights = { dragged, hovered, selected, matches, active, emphasized, adjacent };
+    return highlights;
+  }
+
   function draw(now) {
     frame = 0; if (!ctx || !theme || !width || !height) return;
     scalePow = Math.pow(scale, 0.72);
@@ -465,15 +506,7 @@
       }
       ctx.fillStyle = dots; ctx.fillRect(0,0,width,height);
     }
-    const active = new Set([drag?.moved && drag.node, hovered, selected].filter(Boolean));
-    for (const n of matches) active.add(n);
-    // 局部中心始终醒目，只有交互节点会淡化其他分支或给连线上色。
-    const focusNode = nodes.get(focus);
-    const emphasized = focusNode ? new Set(active).add(focusNode) : active;
-    const adjacent = new Set();
-    for (const n of active) {
-      for (const id of neighbors.get(n.id) || []) adjacent.add(id);
-    }
+    const { active, emphasized, adjacent } = currentHighlights();
     for (const n of nodes.values()) {
       n.sx = tx + n.x * scale; n.sy = ty + n.y * scale; n.sr = visualRadius(n);
       if (emphasized.has(n)) n.opacity = 1;
@@ -481,7 +514,6 @@
     }
     let canBatchEdges = !active.size;
     for (const e of edges) {
-      e.highlight = active.has(e.a) ? e.a : active.has(e.b) ? e.b : null;
       fade(e, active.size && !e.highlight ? 0.18 : 1);
       if (e.opacity !== 1) canBatchEdges = false;
     }
@@ -684,7 +716,14 @@
     listPage = clamp(listPage,0,pages-1); tbody.replaceChildren();
     for (const n of entries.slice(listPage*size,(listPage+1)*size)) {
       const tr = create('tr'), cell = create('td'), btn = create('button',n.title);
-      btn.type = 'button'; btn.addEventListener('click', () => { directory.close(); centerOn(n); selection.querySelector('a,button')?.focus(); });
+      // 弹窗打开期间，刷新可能已替换整批节点。只用当前图谱的对象定位和高亮。
+      const id = n.id;
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        const current = nodes.get(id);
+        if (!current) { renderList(); directory.querySelector('input').focus(); return; }
+        directory.close(); centerOn(current); selection.querySelector('a,button')?.focus();
+      });
       cell.append(btn); tr.append(cell,create('td',sectionLabel(n)),create('td',n.type === 'note' ? `${n.inDegree} / ${n.outDegree}` : '—'),create('td',n.type === 'note' && snapshot.cardsAvailable ? `${n.cardCount} / ${n.dueCardCount}` : '—')); tbody.append(tr);
     }
     directory.querySelector('footer span').textContent = entries.length ? `${listPage+1} / ${pages}` : '无匹配节点';

@@ -1,5 +1,4 @@
 const path = require('node:path');
-const katex = require('katex');
 const { createRenderCache } = require('./renderCache');
 
 const { toLocalDate } = require('./templates');
@@ -167,9 +166,11 @@ const escapeHtml = value => {
 };
 const PREVIEW_MATH = /\$\$([^$]+?)\$\$|\$([^$\n]+?)\$/g;
 const previewKatexCache = createRenderCache({ limit: 1536, maxChars: 6_000_000, maxOutput: 32_768 });
+let katex;
 function previewFormula(tex) {
   const cached = previewKatexCache.get(tex);
   if (cached !== undefined) return cached;
+  katex ??= require('katex');
   let html;
   try {
     html = katex.renderToString(tex, { output: 'html', trust: false, throwOnError: false, strict: 'ignore', maxExpand: 1000, maxSize: 20 });
@@ -329,6 +330,38 @@ function createNavCounts({ config, db, now = () => new Date(), review: shared = 
   return { get };
 }
 
+// 列表一次可能有数千行。只拼接实际元素，避免标签间的缩进在每行生成 14 个文本节点。
+// cardPreview 返回已转义的 HTML，其他动态文本和属性在这里统一转义。
+function cardRows(cards, { deck, readOnly, returnTo }) {
+  const returnUrl = escapeHtml(returnTo);
+  const encodedReturnTo = escapeHtml(encodeURIComponent(returnTo));
+  const rows = [];
+  for (const card of cards) {
+    const front = cardPreview(card.front);
+    const back = cardPreview(card.type === 'cloze' ? card.question : card.back) || '（背面为空）';
+    const heading = readOnly
+      ? `<span class="card-row-front">${front}</span>`
+      : `<a class="card-row-front" href="/cards/edit?id=${escapeHtml(encodeURIComponent(card.id))}&returnTo=${encodedReturnTo}">${front}</a>`;
+    let action = '';
+    if (!readOnly) {
+      const label = card.suspended ? '恢复' : '暂停';
+      const text = String(card.front || '');
+      const plain = plainSnippet(text.includes('$') ? text.replace(/\$\$?([^$]+)\$\$?/g, '$1') : text);
+      action = '<form class="card-row-action" action="/cards/suspend" method="post">'
+        + `<input type="hidden" name="id" value="${escapeHtml(card.id)}">`
+        + `<input type="hidden" name="suspended" value="${card.suspended ? '0' : '1'}">`
+        + `<input type="hidden" name="returnTo" value="${returnUrl}">`
+        + `<button class="button small quiet" type="submit" aria-label="${label}复习：${escapeHtml(plain)}">${label}</button></form>`;
+    }
+    rows.push(`<li class="card-row${card.suspended ? ' is-suspended' : ''}">`
+      + `<div class="card-row-main">${heading}<span class="card-row-back">${back}</span></div>`
+      + (deck ? '' : `<span class="card-row-deck">${escapeHtml(card.deck)}</span>`)
+      + `<span class="card-state ${escapeHtml(card.status.tone)}">${escapeHtml(card.status.label)}</span>`
+      + action + '</li>');
+  }
+  return rows.join('');
+}
+
 // 侧栏图标的路径。导航本身、首次启动导览和上手指南共用同一套，
 // 说明里画出来的图标和侧栏上看到的一模一样。
 const NAV_ICONS = {
@@ -365,6 +398,7 @@ module.exports = {
   excerptHtml,
   backlinkExcerptHtml,
   cardPreview,
+  cardRows,
   dayDiff,
   addDays,
   SECTION_NAMES,

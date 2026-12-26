@@ -9,6 +9,8 @@ const { randomUUID, createHash } = require('node:crypto');
 const { enqueueFile } = require('./vault/note-queue');
 
 const REVIEWS_DIR = 'reviews';
+// 非标准日期可能按本地时区解析，即使原串以 Z 结尾（如中间有 NUL）。
+const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const VALID_RATINGS = new Set([Rating.Again, Rating.Hard, Rating.Good, Rating.Easy]);
 
 const RATING_LABELS = [
@@ -175,7 +177,12 @@ function parseLogFile(name, bytes, cached) {
   if (digest === cached?.hash) return cached;
   const text = bytes.toString('utf8', appended ? cached.size : 0);
   const { events, nextLine } = parseEventLines(name, text, appended ? cached.nextLine : 0);
-  return { hash: digest, size: bytes.length, nextLine, events: appended ? cached.events.concat(events) : events };
+  // 只从已经按字节核验过的前缀继承标记。改写、截断或补齐半行都会重新统计。
+  const hasUndo = (appended && cached.hasUndo) || events.some(event => event.undoOf);
+  const hasLegacy = (appended && cached.hasLegacy) || events.some(event => event.identityVersion !== 2);
+  const utcOnly = (!appended || cached.utcOnly) && events.every(event => UTC_TIMESTAMP.test(event.ts));
+  return { hash: digest, size: bytes.length, nextLine, hasUndo, hasLegacy, utcOnly,
+    events: appended ? cached.events.concat(events) : events };
 }
 
 function createEventCache(vaultDir) {
@@ -234,11 +241,17 @@ function createEventCache(vaultDir) {
     files = next;
     if (changed || !snapshot) {
       generation += 1;
-      const events = [];
+      let hasUndo = false, hasLegacy = false, utcOnly = true;
+      const chunks = [];
       for (const entry of files.values()) {
-        for (const event of entry.events) events.push(event);
+        chunks.push(entry.events);
+        hasUndo ||= entry.hasUndo;
+        hasLegacy ||= entry.hasLegacy;
+        utcOnly &&= entry.utcOnly;
       }
-      snapshot = { generation, events: activeEvents(events), allEvents: events };
+      // 批量复制各月日志，避免逐条 push 引起的数组扩容。极多文件时避免展开参数溢出。
+      const allEvents = chunks.length < 4096 ? [].concat(...chunks) : chunks.flat();
+      snapshot = { generation, hasLegacy, utcOnly, events: hasUndo ? activeEvents(allEvents) : allEvents.slice(), allEvents };
     }
     return snapshot;
   }
@@ -316,6 +329,10 @@ function reviewState(card, reviewCount) {
   return state;
 }
 
+// 写入前刚查过的 ID，只对那次查询的事件数组有效。换快照、迁移身份或
+// 下一次查询都会自然失效，不为每条历史评分另建永久索引。
+const absentEventId = new WeakMap();
+
 // 只接受原有有效事件全部不变、且仅多出一条的快照。各设备日志按文件名拼接，
 // 新评分可能插在数组中间。改写过的文件会重新解析，不能只比较对象引用。
 function replaySingleAddition(previous, events) {
@@ -331,12 +348,18 @@ function replaySingleAddition(previous, events) {
     added = item;
   }
   if (!added || !previous.cards.some(card => card.id === added.cardId)) return null;
-  // 去重跨卡片，时序只影响同一张卡。旧事件乱序、撤销或 ID 冲突时交给完整重放。
-  for (const item of previous.events) {
-    if (added.eventId && added.eventId === item.eventId) return null;
-    if (item.cardId === added.cardId && compareEvents(item, added) >= 0) return null;
-  }
   const before = previous.states.get(added.cardId);
+  // 去重跨卡片，时序只影响同一张卡。旧事件乱序、撤销或 ID 冲突时交给完整重放。
+  // 本地评分已在同一快照查重、且严格晚于该卡最后评分时，无需第二趟扫描。
+  // 导入的本地时间在切换时区后可能重新排序，不能只比较上次缓存的 UTC 时间。
+  // 毫秒相同仍需核对亚毫秒、来源文件和行号。
+  if (!added.eventId || absentEventId.get(previous.events) !== added.eventId
+    || (before && !(Date.parse(added.ts) > Date.parse(before.lastReview)))) {
+    for (const item of previous.events) {
+      if (added.eventId && added.eventId === item.eventId) return null;
+      if (item.cardId === added.cardId && compareEvents(item, added) >= 0) return null;
+    }
+  }
   const at = new Date(added.ts);
   const { card } = FSRS_SCHEDULER.next(before?.fsrs || createEmptyCard(at), at, added.rating);
   const states = new Map(previous.states);
@@ -441,8 +464,11 @@ function createReviewStore({ vaultDir, device, now = () => new Date() }) {
       if (normalized.eventId) {
         // 正常评分只查一次 ID，紧接着追加就会使整份快照失效。直接查首条匹配，
         // 包括被撤销的事件，避免每次为所有历史记录重新分配一张哈希表。
-        const { allEvents } = await cache.refresh();
-        const existing = allEvents.find(event => event.eventId === normalized.eventId);
+        const { allEvents, events, utcOnly } = await cache.refresh();
+        let existing;
+        for (let i = 0; i < allEvents.length; i++) {
+          if (allEvents[i].eventId === normalized.eventId) { existing = allEvents[i]; break; }
+        }
         if (existing) {
           if (existing.cardId !== normalized.cardId
             || existing.rating !== normalized.rating
@@ -457,6 +483,7 @@ function createReviewStore({ vaultDir, device, now = () => new Date() }) {
             duplicate: true
           };
         }
+        if (utcOnly) absentEventId.set(events, normalized.eventId);
       }
 
       await validate();
@@ -495,8 +522,21 @@ function createReviewStore({ vaultDir, device, now = () => new Date() }) {
   }
 
   const isLocalLog = name => /^\d{4}-\d{2}-/.test(name) && name.slice(8) === device + '.jsonl';
-  const latestLocal = snapshot => snapshot.events.filter(event => isLocalLog(event.source))
-    .sort((left, right) => left.source.localeCompare(right.source) || left.line - right.line).at(-1);
+  // 只找来源文件、物理行号最大的本机评分。避免撤销前的两次核验各自
+  // 复制并排序全部历史。即使调用方对返回的事件做过重排，结果也相同。
+  function latestLocal({ events }) {
+    let latest, source, local;
+    for (const event of events) {
+      if (source !== event.source) {
+        source = event.source;
+        local = isLocalLog(source);
+      }
+      if (!local) continue;
+      const order = latest && latest.source !== source ? latest.source.localeCompare(source) : 0;
+      if (!latest || order < 0 || (order === 0 && latest.line <= event.line)) latest = event;
+    }
+    return latest;
+  }
 
   /** 撤销也是追加事件：Git 合并或中止后仍能知道原评分已经作废。 */
   function undo(eventId) {

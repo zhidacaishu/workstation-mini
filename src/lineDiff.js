@@ -6,16 +6,18 @@ const CONTEXT_LINES = 3;
 
 function splitLines(text) {
   if (text == null || text === '') return [];
-  const lines = String(text).split(/\r\n|\n|\r/);
+  const source = String(text);
+  const lines = source.split(source.includes('\r') ? /\r\n|\n|\r/ : '\n');
   // 末尾的换行不算多出来的一行。
   if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
   return lines;
 }
 
-// 返回 [{ type: 'same' | 'del' | 'add', text }]；超过上限返回 null。
-function diffLines(fromText, toText, { maxEdits = MAX_EDITS } = {}) {
+// 两端相同的行只记录范围。历史和冲突页通常只需要其中几行上下文。
+function diffParts(fromText, toText, { maxEdits = MAX_EDITS } = {}) {
   const a = splitLines(fromText);
   const b = splitLines(toText);
+  if (Math.abs(a.length - b.length) > maxEdits) return null;
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
   let tail = 0;
@@ -23,7 +25,14 @@ function diffLines(fromText, toText, { maxEdits = MAX_EDITS } = {}) {
   const left = a.slice(head, a.length - tail);
   const right = b.slice(head, b.length - tail);
   const middle = myers(left, right, maxEdits);
-  if (!middle) return null;
+  return middle && { a, head, tail, middle };
+}
+
+// 返回 [{ type: 'same' | 'del' | 'add', text }]；超过上限返回 null。
+function diffLines(fromText, toText, options) {
+  const parts = diffParts(fromText, toText, options);
+  if (!parts) return null;
+  const { a, head, middle, tail } = parts;
   return [
     ...a.slice(0, head).map(text => ({ type: 'same', text })),
     ...middle,
@@ -71,37 +80,48 @@ function myers(a, b, maxEdits) {
 
 // 把逐行结果收成给人看的片段：改动前后各留 context 行，中间没变的大段折起来。
 // 行号是两边各自的行号（fromLine / toLine），没有的一边是 null。
-function buildHunks(ops, { context = CONTEXT_LINES } = {}) {
-  let fromLine = 0; let toLine = 0;
-  const rows = ops.map(op => {
-    if (op.type !== 'add') fromLine += 1;
-    if (op.type !== 'del') toLine += 1;
-    return { type: op.type, text: op.text, fromLine: op.type === 'add' ? null : fromLine, toLine: op.type === 'del' ? null : toLine };
-  });
-  const keep = new Uint8Array(rows.length);
-  rows.forEach((row, index) => {
-    if (row.type === 'same') return;
-    const end = Math.min(rows.length - 1, index + context);
-    for (let i = Math.max(0, index - context); i <= end; i += 1) keep[i] = 1;
-  });
-  const hunks = [];
-  let index = 0;
-  while (index < rows.length) {
-    const start = index;
-    const kept = keep[index];
-    while (index < rows.length && keep[index] === kept) index += 1;
-    if (kept) hunks.push({ type: 'lines', rows: rows.slice(start, index) });
-    else hunks.push({ type: 'skip', count: index - start });
+function buildHunks(ops, { context = CONTEXT_LINES } = {}, { a, head = 0, tail = 0 } = {}) {
+  const length = head + ops.length + tail;
+  const keep = new Uint8Array(length);
+  let added = 0, removed = 0;
+  for (let i = 0; i < ops.length; i++) {
+    const type = ops[i].type;
+    if (type === 'same') continue;
+    if (type === 'add') added++;
+    if (type === 'del') removed++;
+    const index = head + i;
+    const end = Math.min(length - 1, index + context);
+    for (let j = Math.max(0, index - context); j <= end; j++) keep[j] = 1;
   }
-  const added = rows.filter(row => row.type === 'add').length;
-  const removed = rows.filter(row => row.type === 'del').length;
+  const hunks = [];
+  let index = 0, fromLine = 0, toLine = 0;
+  while (index < length) {
+    if (!keep[index]) {
+      const start = index;
+      while (index < length && !keep[index]) index++;
+      const count = index - start;
+      hunks.push({ type: 'skip', count });
+      fromLine += count;
+      toLine += count;
+      continue;
+    }
+    const rows = [];
+    while (index < length && keep[index]) {
+      const op = ops[index - head];
+      const type = op ? op.type : 'same';
+      const text = op ? op.text : a[index < head ? index : a.length - (length - index)];
+      rows.push({ type, text, fromLine: type === 'add' ? null : ++fromLine, toLine: type === 'del' ? null : ++toLine });
+      index++;
+    }
+    hunks.push({ type: 'lines', rows });
+  }
   return { hunks, added, removed, changed: added + removed > 0 };
 }
 
 function compareText(fromText, toText, options) {
-  const ops = diffLines(fromText, toText, options);
-  if (!ops) return { tooLarge: true, hunks: [], added: 0, removed: 0, changed: true };
-  return { tooLarge: false, ...buildHunks(ops, options) };
+  const parts = diffParts(fromText, toText, options);
+  if (!parts) return { tooLarge: true, hunks: [], added: 0, removed: 0, changed: true };
+  return { tooLarge: false, ...buildHunks(parts.middle, options, parts) };
 }
 
 module.exports = { compareText, diffLines, buildHunks, splitLines, MAX_EDITS };

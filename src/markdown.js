@@ -1,7 +1,5 @@
 const posixPath = require('node:path').posix;
 const MarkdownIt = require('markdown-it');
-const hljs = require('highlight.js/lib/core');
-const katex = require('katex');
 const { createRenderCache } = require('./renderCache');
 const { installMathSyntax, maskMath } = require('./mathSyntax');
 
@@ -108,11 +106,14 @@ for (const [language, aliases] of Object.entries(HIGHLIGHT_ALIASES)) {
   for (const alias of aliases) ALIAS_TO_LANGUAGE.set(alias, language);
 }
 const loadedLanguages = new Set();
+// 首页、索引和纯文本笔记不需要载入排版和代码高亮引擎。
+let hljs, katex;
 
 function ensureHighlightLanguage(name) {
   const canonical = ALIAS_TO_LANGUAGE.get(name);
   if (!canonical) return false;
   if (loadedLanguages.has(canonical)) return true;
+  hljs ??= require('highlight.js/lib/core');
   loadedLanguages.add(canonical);
   for (const dep of HIGHLIGHT_DEPS[canonical] || []) ensureHighlightLanguage(dep);
   hljs.registerLanguage(canonical, require(`highlight.js/lib/languages/${canonical}`));
@@ -153,6 +154,7 @@ installMathSyntax(md, (content, displayMode, env) => {
     if (cached !== undefined) return cached;
   }
 
+  katex ??= require('katex');
   const source = displayMode ? '$$\n' + content.trim() + '\n$$' : '$' + content + '$';
   let html;
   let ok = false;
@@ -277,6 +279,23 @@ function dueLabel(date, today, done) {
   return { label, tone: '' };
 }
 
+function startsListItem(tokens, index) {
+  return tokens[index].type === 'inline' && tokens[index - 1].type === 'paragraph_open'
+    && tokens[index - 2].type === 'list_item_open';
+}
+
+// 索引只关心列表项的第一个段落。先让整篇完成块解析和引用定义收集，
+// 再只对候选段落执行与阅读页相同的行内规则（链接、代码、公式和日期）。
+md.core.ruler.before('inline', 'task_candidates', state => {
+  if (!state.env.collectTasks) return;
+  const tokens = state.tokens;
+  const candidates = [];
+  for (let i = 2; i < tokens.length; i++) {
+    if (startsListItem(tokens, i)) candidates.push(tokens[i - 2], tokens[i - 1], tokens[i]);
+  }
+  state.tokens = candidates;
+});
+
 md.core.ruler.push('task_items', state => {
   const tokens = state.tokens;
   let today = state.env.today || '';
@@ -286,26 +305,28 @@ md.core.ruler.push('task_items', state => {
   const lineOf = number => (sourceLines ||= state.src.split('\n'))[number - 1] ?? '';
   for (let index = 2; index < tokens.length; index += 1) {
     const inline = tokens[index];
-    if (inline.type !== 'inline' || tokens[index - 1].type !== 'paragraph_open' || tokens[index - 2].type !== 'list_item_open') continue;
+    if (!startsListItem(tokens, index)) continue;
     const children = inline.children || [];
     const first = children[0];
     const match = first?.type === 'text' ? first.content.match(TASK_PREFIX) : null;
     if (!match) continue;
-    if (!today) today = toLocalDate(new Date());
     const done = match[1].toLowerCase() === 'x';
-    first.content = first.content.slice(match[0].length);
-    tokens[index - 2].attrJoin('class', done ? 'task-item is-done' : 'task-item');
 
     const line = tokens[index - 2].map ? tokens[index - 2].map[0] + 1 : 0;
     const writable = line > 0 && TASK_LINE.test(lineOf(line));
-    if (writable && state.env.collectTasks) {
+    if (state.env.collectTasks) {
+      if (!writable) continue;
       const sourceLine = lineOf(line);
       const start = sourceLine.indexOf('[');
       const firstLineLength = inline.content.split('\n', 1)[0].length;
       const dates = children.filter(child => child.type === 'task_date' && child.meta.offset < firstLineLength)
         .map(child => ({ date: child.content, index: start + child.meta.offset }));
       state.env.collectTasks.push({ line, done, due: dates[0]?.date || null, ...(state.env.includeDates ? { dates } : {}) });
+      continue;
     }
+    if (!today) today = toLocalDate(new Date());
+    first.content = first.content.slice(match[0].length);
+    tokens[index - 2].attrJoin('class', done ? 'task-item is-done' : 'task-item');
     const box = new state.Token('html_inline', '', 0);
     if (writable && state.env.taskToggle) {
       const label = md.utils.escapeHtml((done ? '标记为未完成：' : '标记为完成：') + plainInlineText(children));
@@ -580,6 +601,13 @@ function listTaskItems(body, { includeDates = false } = {}) {
 
 // 只需要块结构，不解析行内格式。保留标题里的 Markdown 原文。
 function firstMarkdownHeading(body) {
+  // 首行就是普通 ATX 一级标题时，后面的块不会改变它。含竖线的首行
+  // 可能是表头，末尾 # 还需区分文字和闭合标记，均交回原来的块解析。
+  const first = body.match(/^ {0,3}#[ \t]([^|\r\n]*)(?:[\r\n]|$)/);
+  if (first) {
+    const title = first[1].trim();
+    if (title && !title.endsWith('#')) return title;
+  }
   const tokens = [];
   const normalized = body.includes('\r') ? body.replace(/\r\n?/g, '\n') : body;
   md.block.parse(normalized, md, {}, tokens);

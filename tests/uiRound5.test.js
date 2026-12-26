@@ -18,7 +18,7 @@ const { saveVersion, listRecords } = require('../src/vault/history');
 const { renderMarkdown } = require('../src/markdown');
 const { parseCloze, markClozeAnswers, renderClozeAnswer } = require('../src/cards');
 const ui = require('../src/viewHelpers');
-const { compareText, diffLines } = require('../src/lineDiff');
+const { compareText, diffLines, buildHunks } = require('../src/lineDiff');
 const { sniffImage } = require('../src/routes/editorRoutes');
 const { validateConflictChoices } = require('../electron/settings-validation');
 
@@ -152,6 +152,21 @@ test('逐行对比：只动了一行的大文件很快，差太多就放弃，�
 
   const other = Array.from({ length: 20000 }, (_, index) => `完全不同 ${index}`);
   assert.equal(compareText(big.join('\n'), other.join('\n')).tooLarge, true);
+});
+
+test('历史对比折叠首尾时保留新旧行号、换行语义和编辑上限', () => {
+  const before = 'a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\n';
+  const after = 'a\nb\nc\n新增\nd\ne\n替换\ng\nh';
+  for (const context of [0, 1, 2, 10]) {
+    const ops = diffLines(before, after);
+    assert.deepEqual(compareText(before, after, { context }), { tooLarge: false, ...buildHunks(ops, { context }) });
+  }
+  const { hunks, added, removed } = compareText(before, after, { context: 1 });
+  assert.deepEqual([added, removed, hunks[0].count, hunks.at(-1).count], [2, 1, 2, 1]);
+  assert.deepEqual(hunks[1].rows.at(-1), { type: 'same', text: 'g', fromLine: 7, toLine: 8 });
+  assert.deepEqual(compareText('a\rb\rc', 'a\nb\nc\n').hunks, [{ type: 'skip', count: 3 }]);
+  assert.equal(compareText('a\nb', 'a\nx\ny\nz', { maxEdits: 1 }).tooLarge, true);
+  assert.equal(compareText('a\nb', 'a\nx\ny\nb', { maxEdits: 2 }).tooLarge, false);
 });
 
 test('冲突选择的校验：只收三种取值和仓库内的相对路径', () => {

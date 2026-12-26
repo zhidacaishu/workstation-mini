@@ -33,13 +33,21 @@
         const changed = !created && Boolean(badge.title);
         badge.title = label;
         badge.removeAttribute('aria-label');
-        const comma = document.createElement('span');
-        comma.className = 'visually-hidden';
-        comma.textContent = '，';
-        const suffix = document.createElement('span');
-        suffix.className = 'visually-hidden';
-        suffix.textContent = ' 张到期';
-        badge.replaceChildren(comma, document.createTextNode(due > 99 ? '99+' : String(due)), suffix);
+        // 与服务端一致：两个读屏提示之间只有数字文本。连续评分仍更新
+        // 完整数量和动效，显示值同为 99+ 时无需重建节点、触发重新布局。
+        const count = due > 99 ? '99+' : String(due);
+        const number = badge.childNodes[1];
+        if (number?.nodeType === 3) {
+          if (number.data !== count) number.data = count;
+        } else {
+          const comma = document.createElement('span');
+          comma.className = 'visually-hidden';
+          comma.textContent = '，';
+          const suffix = document.createElement('span');
+          suffix.className = 'visually-hidden';
+          suffix.textContent = ' 张到期';
+          badge.replaceChildren(comma, document.createTextNode(count), suffix);
+        }
         if (created) window.workstationMotion?.enter?.(badge, { y: 0, scale: 0.84, easing: window.workstationMotion.EASE_SPRING });
         else if (changed) window.workstationMotion?.pulse?.(badge, { scale: 1.08 });
       }

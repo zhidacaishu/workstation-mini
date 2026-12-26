@@ -1,41 +1,55 @@
 const { tokenize, toMatchExpression } = require('./segment');
+const { detached, decodeUtf8, canTranscode } = require('./strings');
 
 const DEFAULT_LIMIT = 50;
 const SNIPPET_RADIUS = 40;
+const PREFIX_LENGTH = 1024;
 
 // SQLite LIKE 的通配符要转义，否则用户搜「100%」会变成「以 100 开头的任意内容」。
 function escapeLike(value) {
   return String(value).replace(/[\\%_]/g, character => `\\${character}`);
 }
 
-/**
- * 从原文里截一段包含查询词的片段。
- *
- * 不用 FTS5 的 snippet()：FTS 表里存的是分词后的 token 串，snippet 出来是
- * 「计量 经济 学的 工具」这样带空格的形式，读起来不像原文。
- */
+function snippetNeedles(query) {
+  return [query, ...tokenize(query)].filter(Boolean).map(needle => String(needle).toLowerCase());
+}
+
+/** 用原文做摘要，避免显示 FTS5 分词时插入的空格。 */
 function buildSnippet(bodyRaw, query, title = '') {
-  // 只移除与标题完全相同的首行一级标题；合并空白后就无法区分标题和正文前缀。
-  let source = String(bodyRaw || '');
+  return snippetFrom(String(bodyRaw || ''), snippetNeedles(query), title);
+}
+
+// 只读了开头时，null 表示尚不能确定摘要，需要取全文。不能提前用分词
+// 命中替代完整查询词，也不能把截断的标题当作真正的第一行。
+function snippetFrom(source, needles, title, partial = false) {
+  const long = source.length > PREFIX_LENGTH;
+  // 截断点可能恰好落在标题的 CR 和 LF 之间。
+  if (partial && source.endsWith('\r')) return null;
   const heading = source.match(/^\s*# [^\r\n]*(?:\r?\n|$)/);
   if (title && heading) {
+    if (partial && !heading[0].endsWith('\n')) return null;
     const headingTitle = heading[0].trim().replace(/^#\s+/, '').replace(/\s+#+\s*$/, '').trim();
     if (headingTitle === String(title).trim()) source = source.slice(heading[0].length);
   }
-  const body = source.replace(/\s+/g, ' ').trim();
-  if (!body) return '';
-
-  const needles = [query, ...tokenize(query)].filter(Boolean);
+  // 保留单个普通空格，长英文段落不必为每个单词分配一次替换结果。
+  const body = source.replace(/ \s+|[^\S ]\s*/g, ' ').trim();
+  const lower = needles.length ? body.toLowerCase() : '';
   let position = -1;
   for (const needle of needles) {
-    position = body.toLowerCase().indexOf(String(needle).toLowerCase());
-    if (position !== -1) break;
+    position = lower.indexOf(needle);
+    if (position !== -1 || partial) break;
   }
-  if (position === -1) return body.slice(0, SNIPPET_RADIUS * 2);
-
-  const start = Math.max(0, position - SNIPPET_RADIUS);
-  const end = Math.min(body.length, position + SNIPPET_RADIUS * 2);
-  return `${start > 0 ? '…' : ''}${body.slice(start, end)}${end < body.length ? '…' : ''}`;
+  // Σ 的小写形式受后文影响。其余情况只在匹配和右侧省略号都确定时使用前缀。
+  if (partial && (position < 0 || position + Math.max(needles[0].length, SNIPPET_RADIUS * 2) >= body.length
+    || body.includes('Σ'))) return null;
+  let snippet;
+  if (position < 0) snippet = body.slice(0, SNIPPET_RADIUS * 2);
+  else {
+    const start = Math.max(0, position - SNIPPET_RADIUS);
+    const end = Math.min(body.length, position + SNIPPET_RADIUS * 2);
+    snippet = (start > 0 ? '…' : '') + body.slice(start, end) + (end < body.length ? '…' : '');
+  }
+  return long ? detached(snippet) : snippet;
 }
 
 function buildFilterClause(filters, params, alias = 'notes') {
@@ -56,6 +70,8 @@ function buildFilterClause(filters, params, alias = 'notes') {
 }
 
 function createSearch(db) {
+  // CAST AS BLOB 按库的存储编码返回。非 UTF-8 库仍让 SQLite 直接返回全文。
+  const utf8 = db.raw.pragma('encoding', { simple: true }) === 'UTF-8';
   const prepared = new Map();
   function stmt(key, sql) {
     let cached = prepared.get(key);
@@ -91,44 +107,54 @@ function createSearch(db) {
     const clause = buildFilterClause(filters, params);
     const filterKey = (filters.section ? 1 : 0) | (filters.tag ? 2 : 0);
     const matchExpression = toMatchExpression(text);
+    const needles = snippetNeedles(text);
     // Intl.Segmenter 有时保留词内标点（如版本号中的点），unicode61 仍会丢掉它。
     const literalFirst = /[^\p{L}\p{N}\p{M}\s]/u.test(text);
+
+    // 先让 SQLite 对短摘要排序，避免将几十篇全文都留在临时表和 JS 堆中。
+    // 用字节长度检查前缀是否完整（SQLite 的文本 substr 会在 NUL 处停止）。
+    const bodyFields = utf8
+      ? `substr(notes.body_raw, 1, ${PREFIX_LENGTH}) AS body, octet_length(notes.body_raw) AS bytes`
+      : 'notes.body_raw AS body';
+    const fields = `notes.path, notes.title_raw AS title, notes.section, ${bodyFields}`;
 
     function fullTextRows() {
       if (!matchExpression) return [];
       return stmt(`fts:${filterKey}`, `
-        SELECT notes.path, notes.title_raw AS title, notes.section, notes.body_raw AS body,
+        SELECT ${fields},
                'fts' AS via, bm25(notes_fts) AS score
         FROM notes_fts
         JOIN notes ON notes.id = notes_fts.rowid
         WHERE notes_fts MATCH ?${clause}
         ORDER BY score
         LIMIT ?
-      `).all(matchExpression, ...params, limit);
+      `).iterate(matchExpression, ...params, limit);
     }
 
     function literalRows() {
       const pattern = `%${escapeLike(text)}%`;
       return stmt(`like:${filterKey}`, `
-        SELECT notes.path, notes.title_raw AS title, notes.section, notes.body_raw AS body, 'like' AS via
+        SELECT ${fields}, 'like' AS via
         FROM notes
         WHERE (notes.body_raw LIKE ? ESCAPE '\\' OR notes.title_raw LIKE ? ESCAPE '\\')${clause}
         ORDER BY (notes.title_raw LIKE ? ESCAPE '\\') DESC, notes.mtime_ms DESC, notes.path
         LIMIT ?
-      `).all(pattern, pattern, ...params, pattern, limit);
+      `).iterate(pattern, pattern, ...params, pattern, limit);
     }
 
     for (const findRows of literalFirst ? [literalRows, fullTextRows] : [fullTextRows, literalRows]) {
       for (const row of findRows()) {
         if (seen.has(row.path)) continue;
         seen.add(row.path);
-        results.push({
-          path: row.path,
-          title: row.title,
-          section: row.section,
-          snippet: buildSnippet(row.body, text, row.title),
-          via: row.via
-        });
+        const { path, title, section, via } = row;
+        let snippet = snippetFrom(row.body, needles, title, utf8 && Buffer.byteLength(row.body) !== row.bytes);
+        if (snippet === null) {
+          const body = canTranscode(row.bytes)
+            ? decodeUtf8(stmt('bytes', 'SELECT CAST(body_raw AS BLOB) AS bytes FROM notes WHERE path = ?').get(path).bytes)
+            : stmt('body', 'SELECT body_raw AS body FROM notes WHERE path = ?').get(path).body;
+          snippet = snippetFrom(body, needles, title);
+        }
+        results.push({ path, title, section, snippet, via });
         if (results.length >= limit) break;
       }
       if (results.length >= limit) break;

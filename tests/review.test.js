@@ -570,6 +570,28 @@ test('撤销事件跨月和重读生效，旧评分重试不会恢复它，也�
   } finally { await fs.rm(vault, { recursive: true, force: true }); }
 });
 
+test('本机最后评分只看本机来源和物理行序，忽略时钟回拨、异机同后缀和调用方重排', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  const event = (event_id, ts) => ({ card_id: 'a', rating: 3, event_id, ts });
+  writeLog(vaultDir, '2026-08-desk.jsonl', [event('earlier', '2026-09-01T00:00:00Z')]);
+  writeLog(vaultDir, '2026-09-desk.jsonl', [
+    event('first', '2026-09-20T00:00:00Z'), event('last', '2026-09-19T00:00:00Z')
+  ]);
+  writeLog(vaultDir, '2026-12-other-desk.jsonl', [event('foreign', '2026-12-01T00:00:00Z')]);
+  const store = review.createReviewStore({ vaultDir, device: 'desk' });
+  (await store.readEvents()).reverse();
+  assert.equal(await store.latestLocalEventId(), 'last');
+  await assert.rejects(store.undo('first'), { status: 409 });
+  await assert.rejects(store.undo('foreign'), { status: 409 });
+  await store.undo('last');
+  assert.equal(await store.latestLocalEventId(), 'first');
+  await store.undo('first');
+  assert.equal(await store.latestLocalEventId(), 'earlier');
+  await store.undo('earlier');
+  assert.equal(await store.latestLocalEventId(), null);
+});
+
 test('撤销响应丢失后的重试幂等成功，不追加第二个撤销，也不影响新评分', async () => {
   const vault = await makeVault();
   try {
@@ -632,6 +654,66 @@ test('连续评分、跨设备插入、改写和撤销后的状态及间隔与�
   await publish(event('later', 8, 'C'));
   await fs.appendFile(path.join(vaultDir, 'cards', 'deck.md'), '\n## C\nc\n');
   await compare();
+});
+
+test('评分查重只复用查询时的事件快照，时钟回拨、跨文件重复和撤销均与完整重放一致', async t => {
+  const vaultDir = await makeVault();
+  t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(vaultDir, 'cards', 'deck.md'), '## A\n一\n## B\n二\n');
+  let at = new Date('2026-10-10T12:00:00Z');
+  const service = createReviewService({ vaultDir, device: 'pc', now: () => at });
+  const compare = async () => {
+    const actual = await service.withStates();
+    const reference = review.replay(await review.readEvents(vaultDir), actual.map(card => card.id));
+    for (const card of actual) assert.deepEqual(card.state, reference.get(card.id) || review.newCardState(at));
+  };
+  await service.answer('deck/A', 3, 100, 'a');
+  const first = await service.readSnapshot();
+  at = new Date('2026-10-11T12:00:00Z');
+  await service.answer('deck/A', 4, 100, 'b');
+  await compare();
+  at = new Date('2026-10-10T16:00:00Z');
+  await service.answer('deck/A', 1, 100, 'c');
+  await compare();
+  await service.undo('c');
+  await compare();
+  assert.equal((await service.answer('deck/A', 1, 100, 'c')).duplicate, true);
+  // 外部文件重复使用同一个 ID，且按时间排在首条本地评分之前。
+  writeLog(vaultDir, '2026-10-other.jsonl', [
+    { card_id: 'deck/B', card_id_version: 2, rating: 2, event_id: 'a', ts: '2026-10-01T00:00:00Z' }
+  ]);
+  await compare();
+  await assert.rejects(service.answer('deck/A', 3, 100, 'a'), { status: 409 });
+  assert.equal(first.withStates()[0].state.reviewCount, 1);
+  assert.equal(first.withStates()[1].state.reviewCount, 0);
+});
+
+test('无时区导入记录在切换时区后追加评分，顺序与完整重放一致', async t => {
+  const zone = process.env.TZ;
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+  const local = '2026-12-21T12:00:00';
+  for (const ts of [local, local + '\0Z']) {
+    const vaultDir = await makeVault();
+    t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
+    process.env.TZ = 'Asia/Shanghai';
+    await fs.writeFile(path.join(vaultDir, 'cards', 'd.md'), '## x\n答案\n');
+    writeLog(vaultDir, 'import.jsonl', [
+      { event_id: 'old', card_id: 'd/x', card_id_version: 2, ts, rating: 3 }
+    ]);
+    const config = { vaultDir, device: 'pc', now: () => new Date('2026-12-21T06:00:00Z') };
+    const service = createReviewService(config);
+    const [initial] = await service.withStates();
+    if (ts === local) assert.equal(initial.state.lastReview, '2026-12-21T04:00:00.000Z');
+    process.env.TZ = 'America/Los_Angeles';
+    await service.answer('d/x', 1, 23, 'next-answer');
+    const [actual] = await service.withStates();
+    const [fresh] = await createReviewService(config).withStates();
+    if (ts === local) assert.equal(actual.state.lastReview, '2026-12-21T20:00:00.000Z');
+    assert.deepEqual(actual.state, fresh.state);
+  }
 });
 
 test('卡组改写只在评分与新旧身份都不变时复用重放，概况和笔记关联仍随卡组更新', async t => {

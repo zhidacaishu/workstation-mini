@@ -1,8 +1,4 @@
-// V8 的子串和拼接串可能引用整篇原文。只在入缓存时复制实际需要的
-// UTF-16 码元，保留代理项（包括被预览长度上限截开的字符）。
-function detached(text) {
-  return Buffer.from(text, 'utf16le').toString('utf16le');
-}
+const { detached } = require('./strings');
 
 function createRenderCache({ limit, maxChars, maxOutput }) {
   const entries = new Map();

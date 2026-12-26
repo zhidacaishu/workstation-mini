@@ -492,6 +492,45 @@ test('图谱实心节点在各焦点下只画一层，悬停别处保留选中�
   assert.deepEqual(errors, []);
 });
 
+test('图谱刷新期间打开节点列表，刷新后选择的节点只绘制一个标题', { timeout: 30000 }, async t => {
+  const { page, visit, errors } = await launch(t, false, {
+    [target]: ['甲笔记', '独立笔记', []],
+    'reading/b.md': ['乙笔记', '另一篇独立笔记', []]
+  });
+  await page.setViewportSize({ width: 1180, height: 760 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const paint = await recordGraphPaint(page);
+  await visit('/graph'); await graphReady(page);
+  await paint(2, []);
+  const entry = page.locator('.graph-directory tbody button', { hasText: '甲笔记' });
+  async function chooseAfterRefresh(remove) {
+    const { promise, resolve } = Promise.withResolvers();
+    const graph = remove && await page.evaluate(async () => (await fetch('/api/graph')).json());
+    if (remove) graph.nodes = graph.nodes.filter(node => node.id !== target);
+    await page.route('**/api/graph', async route => {
+      await promise;
+      return remove ? route.fulfill({ json: graph }) : route.continue();
+    }, { times: 1 });
+    try {
+      await page.locator('[data-graph-tool="refresh"]').click();
+      await page.locator('[data-node-list]').click();
+      await entry.waitFor();
+    } finally { resolve(); }
+    await page.waitForFunction(() => !document.querySelector('[data-graph-tool="refresh"]').disabled);
+    await entry.click();
+  }
+  await chooseAfterRefresh(false);
+  assert.equal(await page.locator('.graph-selection strong').innerText(), '甲笔记');
+  const frame = await paint(2, ['甲笔记']);
+  assert.equal(frame.titles.filter(title => title.text === '甲笔记').length, 1);
+  await chooseAfterRefresh(true);
+  assert.equal(await page.locator('.graph-selection').isVisible(), false);
+  assert.deepEqual(await page.locator('.graph-directory tbody button').allTextContents(), ['乙笔记']);
+  assert.equal(await page.locator('.graph-directory input').evaluate(el => el === document.activeElement), true);
+  await paint(1, []);
+  assert.deepEqual(errors, []);
+});
+
 test('局部图谱两跳和三跳默认全亮，仅强调中心标题，搜索清空后恢复', { timeout: 30000 }, async t => {
   const { page, visit, snap, errors } = await launch(t, false, {
     [target]: ['中心笔记', '[[b]]', []],

@@ -20,7 +20,7 @@ async function buildGraphData({ db, reviewService, now = () => new Date() }) {
       cardCount: 0, activeCardCount: 0, dueCardCount: 0, fragileCardCount: 0 });
   }
   // Use the exact same filename ambiguity rules as the reader, without a second SQL scan.
-  const resolve = buildResolver([...nodes.keys()]);
+  const resolve = buildResolver(nodes.keys());
   const pathsFor = reviewService?.cardNotePaths || cardNotePaths;
   for (const card of cards || []) {
     for (const id of pathsFor(card, resolve)) {
@@ -51,15 +51,19 @@ async function buildGraphData({ db, reviewService, now = () => new Date() }) {
     }
     const to = nodes.get(resolved);
     if (!to) continue;
-    const key = JSON.stringify(source < resolved ? [source, resolved] : [resolved, source]);
-    const prior = pairs.get(key);
+    // 无向边按端点对象查重，不为每条边复制路径并序列化。
+    const left = source < resolved ? from : to;
+    const right = left === from ? to : from;
+    let targets = pairs.get(left);
+    if (!targets) pairs.set(left, (targets = new Map()));
+    const prior = targets.get(right);
     if (prior) {
       // A basename and an explicit path may both resolve to the same endpoint.
       if (prior.source === source || prior.bidirectional) continue;
       prior.bidirectional = true;
     } else {
       const edge = { type: 'link', source, target: resolved, bidirectional: false };
-      pairs.set(key, edge);
+      targets.set(right, edge);
       edges.push(edge);
       from.degree++;
       to.degree++;

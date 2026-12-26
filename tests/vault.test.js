@@ -12,6 +12,31 @@ async function makeVault() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'ws-vault-'));
 }
 
+test('保存校验与阅读使用同一版本，保留 BOM、跨块多字节和非法 UTF-8 的解码规则', async t => {
+  const root = await makeVault();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = 'source.md';
+  const absolute = path.join(root, file);
+  const boundary = Buffer.alloc(512 * 1024 - 1, 65);
+  const next = '\uFEFF---\r\ntags: [实验, 色彩]\r\n---\r\n# 恢复 📌\r\n正文\n';
+  for (const bytes of [
+    Buffer.from(next), Buffer.alloc(0), Buffer.from('---js\ninvalid\n---\n'),
+    Buffer.concat([boundary, Buffer.from('📌\n结尾')]),
+    Buffer.concat([boundary, Buffer.from([0xe2, 0xff, 0x61, 0xef, 0xbb])])
+  ]) {
+    await fs.writeFile(absolute, bytes);
+    const before = await note.readNote(root, file, { tolerateInvalid: true });
+    const version = await note.readNoteVersion(root, file);
+    assert.equal(version.hash, before.hash);
+    assert.equal(version.raw, before.raw);
+    assert.equal(version.mode, before.mode);
+    await assert.rejects(note.writeNote(root, file, { raw: next }, { expectedHash: 'stale' }), { status: 409 });
+    assert.deepEqual(await fs.readFile(absolute), bytes);
+    const saved = await note.writeNote(root, file, { raw: next }, { expectedHash: before.hash });
+    assert.deepEqual(saved, note.parseNote(file, next, await fs.stat(absolute)));
+  }
+});
+
 test('isSafeRelativePath 挡住目录穿越与绝对路径', () => {
   for (const unsafe of [
     '../secrets.md',
@@ -482,6 +507,15 @@ test('标题跳过代码和公式块，仍保留一级标题原文', () => {
   assert.equal(note.resolveTitle({}, body, 'notes/a.md'), '真正的 **标题**');
   assert.equal(note.resolveTitle({}, '#\n\n# 正文标题', 'name.md'), '正文标题');
   assert.equal(note.resolveTitle({}, '    # 代码\n\n~~~\n# 仍是代码', 'a.md'), 'a');
+});
+
+test('首行一级标题区分表头、闭合井号和空标题，兼容 CR、CRLF 及制表符', () => {
+  const title = body => note.resolveTitle({}, body, 'name.md');
+  assert.equal(title('   #\t**研究**\t\r下一行\r# 第二节'), '**研究**');
+  assert.equal(title('# 第一列 | 第二列\r\n--- | ---\r\na | b\r\n\r\n# 标题'), '标题');
+  assert.equal(title('# C#\n内容'), 'C#');
+  assert.equal(title('# C# ###\n内容'), 'C#');
+  assert.equal(title('#   ##\n\n# 非空标题'), '非空标题');
 });
 
 test('行首的三反引号行内代码不误判成未闭合代码块，后续双链仍可解析；CRLF 代码围栏同样生效', () => {

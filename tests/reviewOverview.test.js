@@ -27,6 +27,25 @@ function dayOf(overview, date) {
   return null;
 }
 
+test('交错的设备日志只取当天第一次评分，微秒、来源和行号仍能打破平局', () => {
+  const events = [];
+  for (let i = 0; i < MIN_RETENTION_SAMPLE; i++) {
+    const cardId = '组\n' + i;
+    const same = review(cardId, TODAY, 3);
+    const earlier = { ...same, rating: 1 };
+    if (i % 3 === 0) same.ts = same.ts.replace('000Z', '000001Z');
+    else if (i % 3 === 1) earlier.source = '2026-12-a.jsonl';
+    else earlier.line--;
+    events.push(same, earlier, review(cardId, '2024-01-01'));
+  }
+  // 只在今天第一次学习的新卡，即使一天多次也不计入记住率。
+  events.push(review('新', TODAY, 1), review('新', TODAY, 3, 1));
+  const recent = buildReviewOverview({ events, today: TODAY }).recent;
+  assert.deepEqual(recent.retention, { rate: 0, sample: MIN_RETENTION_SAMPLE });
+  assert.equal(recent.todayCards, MIN_RETENTION_SAMPLE + 1);
+  assert.deepEqual(buildReviewOverview({ events: events.toReversed(), today: TODAY }).recent, recent);
+});
+
 test('热力图按本机日期、周一在上排 26 周，同一张卡一天只算一次，今天之后的格子留空', () => {
   const overview = buildReviewOverview({
     today: TODAY,

@@ -93,7 +93,7 @@ function createReviewService({ vaultDir, device, db, now = () => new Date() }) {
       return replayed;
     }
     if (replayed.generation !== log.generation || replayed.cards !== cards) {
-      const events = migrateEvents(log.events, cards);
+      const events = log.hasLegacy === false ? log.events : migrateEvents(log.events, cards);
       const updated = replayed.cards === cards && replaySingleAddition(replayed, events);
       replayed = {
         generation: log.generation,

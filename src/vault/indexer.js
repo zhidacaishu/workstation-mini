@@ -224,7 +224,7 @@ function createIndexer({
     };
   }
 
-  async function readRecord(relativePath, opened) {
+  async function readRecord(relativePath, opened, previous) {
     const indexedAt = now();
     let raw;
     try {
@@ -236,11 +236,17 @@ function createIndexer({
 
     try {
       const note = parseNote(relativePath, raw, opened.stats);
+      const stamp = fileStamp(opened.entries.at(-1));
+      // 保存后的监听事件、Git 刷新 mtime 或强制重读都可能拿到同一份内容。
+      // 保留解析校验和读后路径核验，只跳过不会提交的分词、双链和待办。
+      if (previous && note.hash === previous.hash) {
+        return { hash: note.hash, size: note.size, mtimeMs: note.mtimeMs, fileStamp: stamp, indexedAt };
+      }
       const visibleBody = stripMachineDirectives(note.body);
       const links = parseWikilinks(visibleBody);
       return {
         ...note,
-        fileStamp: fileStamp(opened.entries.at(-1)),
+        fileStamp: stamp,
         titleTokens: tokenizeToText(note.title),
         bodyTokens: tokenizeToText([note.title, note.tags.join(' '), visibleBody].join('\n')),
         links: dedupeLinks(links),
@@ -281,7 +287,7 @@ function createIndexer({
       }
       opened = await openVerifiedFile(fsOps, paths);
       if (!opened) return { kind: 'missing' };
-      record = await readRecord(relativePath, opened);
+      record = await readRecord(relativePath, opened, previous);
       const currentEntries = await inspectRelativePath(fsOps, paths);
       if (!currentEntries || !sameEntries(opened.entries, currentEntries)) return { kind: 'missing' };
     } catch (error) {

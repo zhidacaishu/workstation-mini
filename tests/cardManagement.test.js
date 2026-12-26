@@ -10,7 +10,7 @@ const { loadConfig } = require('../src/config');
 const { openDatabase } = require('../src/db');
 const { createIndexer } = require('../src/vault/indexer');
 const { createSearch } = require('../src/search');
-const { appendCard, updateCard, deleteCard } = require('../src/cards');
+const { appendCard, updateCard, deleteCard, restoreDeck } = require('../src/cards');
 const { readNote } = require('../src/vault/note');
 
 async function setup(t, { readOnly = false } = {}) {
@@ -146,6 +146,26 @@ test('卡片列表的预览把公式排出来，文字照常转义', () => {
 const { createReviewService } = require('../src/reviewService');
 const { loadAllCards, splitCards, resolveDeckPath } = require('../src/cards');
 
+test('列表行保留公式、挖空、表单和只读状态，逐项转义文本及属性', () => {
+  const { cardRows } = require('../src/viewHelpers');
+  const card = { id: 'deck/题目" &<>', front: '题 "甲" $x$ <b>', back: '答案', type: 'cloze',
+    question: '问题 <标记>', suspended: true, deck: '卡组 <A>', status: { tone: 'is-suspended', label: '已暂停' } };
+  const returnTo = '/cards?deck=A%26B';
+  const html = cardRows([card], { deck: '', returnTo, readOnly: false });
+  assert.match(html, /class="katex"/);
+  assert.ok(html.includes('href="/cards/edit?id=' + encodeURIComponent(card.id) + '&returnTo=' + encodeURIComponent(returnTo) + '"'));
+  assert.ok(html.includes('name="id" value="deck/题目&quot; &amp;&lt;&gt;"'));
+  assert.ok(html.includes('name="returnTo" value="' + returnTo + '"'));
+  assert.ok(html.includes('name="suspended" value="0"'));
+  assert.ok(html.includes('aria-label="恢复复习：题 &quot;甲&quot; x &lt;b&gt;"'));
+  assert.match(html, /问题 &lt;标记&gt;/);
+  assert.match(html, /卡组 &lt;A&gt;/);
+  assert.doesNotMatch(html, /<b>|<标记>|<A>|答案/);
+  const readOnly = cardRows([card], { deck: card.deck, returnTo, readOnly: true });
+  assert.match(readOnly, /<span class="card-row-front">/);
+  assert.doesNotMatch(readOnly, /<form|<button|<a |card-row-deck/);
+});
+
 async function vaultWithReviews(t) {
   const vaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-card-ids-'));
   t.after(() => fs.rm(vaultDir, { recursive: true, force: true }));
@@ -263,6 +283,23 @@ test('删卡前的卡组版本记为「删除」，在历史页能看到并恢�
   assert.match(await read(vaultDir, 'ml.md'), /## 要删的卡/);
 });
 
+test('删除占用同名卡 ID 的另一份卡组原卡时，逐张保留关联卡组的身份和原文', async t => {
+  const { vaultDir, hash } = await vaultWithReviews(t);
+  await fs.mkdir(path.join(vaultDir, 'cards'));
+  const moved = '## 移走的原卡\n<!-- workstation:card:v1 {"id":"a/X"} -->\n原文\n';
+  const peer = '## X\r\n\r\n    一\r\n## X\r\n<!-- workstation:card:v1 {"suspended":true} -->\r\n二\r\n## X\r\n三';
+  await fs.writeFile(path.join(vaultDir, 'cards/b.md'), moved);
+  await fs.writeFile(path.join(vaultDir, 'cards/a.md'), peer);
+  const identities = async () => (await loadAllCards(vaultDir)).filter(card => card.path === 'cards/a.md')
+    .map(({ id, legacyId, back, suspended }) => [id, legacyId, back, suspended]);
+  const before = await identities();
+  await deleteCard(vaultDir, { id: 'a/X', expectedHash: await hash('b.md') });
+  assert.deepEqual(await identities(), before);
+  const raw = await read(vaultDir, 'a.md');
+  assert.equal(raw.replace(/<!-- workstation:card:v1 .*? -->\r\n/g, ''), peer.replace(/<!-- workstation:card:v1 .*? -->\r\n/g, ''));
+  assert.equal((raw.match(/"id":/g) || []).length, 3);
+});
+
 test('三个固定 ID 副本及显式后缀全局唯一，按 ID 编辑正确卡片', async t => {
   const { vaultDir, review, counts, hash } = await vaultWithReviews(t);
   await fs.mkdir(path.join(vaultDir, 'cards'));
@@ -292,6 +329,49 @@ test('大量同名卡删除和移动后剩余身份保持不变', async t => {
   assert.deepEqual((await loadAllCards(vaultDir)).map(c => c.id), original.slice(1).map(c => c.id));
   await updateCard(vaultDir, { id: original[1].id, deckFile: 'target', expectedHash: await hash('same.md') });
   assert.deepEqual((await loadAllCards(vaultDir)).map(c => c.id).sort(), original.slice(1).map(c => c.id).sort());
+});
+
+test('删除同名卡只固定身份漂移的行，保留显式后缀、暂停、缩进和 CRLF', async t => {
+  const { vaultDir, hash } = await vaultWithReviews(t);
+  await fs.mkdir(path.join(vaultDir, 'cards'));
+  const file = path.join(vaultDir, 'cards/same.md');
+  const heading = '## X #\r\n';
+  const prefix = '---\r\ndeck: 例题\r\n---\r\n';
+  const fixed = '## X-3\r\n\r\n显式后缀\r\n\r\n## Y\r\n不动';
+  const content = Array.from({ length: 32 }, (_, i) => '    ' + i + '\r\n\r\n');
+  const paused = '<!-- workstation:card:v1 {"suspended":true} -->\r\n';
+  await fs.writeFile(file, prefix + heading + '删除\r\n\r\n'
+    + content.map((back, i) => heading + (i === 5 ? paused : '') + back).join('') + fixed);
+  const before = await loadAllCards(vaultDir);
+  await deleteCard(vaultDir, { id: before[0].id, expectedHash: await hash('same.md') });
+  const expected = content.map((back, i) => {
+    const id = 'same/X-' + (i ? i + 3 : 2);
+    const meta = { id, legacy: id, ...(i === 5 && { suspended: true }) };
+    return heading + '<!-- workstation:card:v1 ' + JSON.stringify(meta) + ' -->\r\n' + back;
+  });
+  assert.equal(await fs.readFile(file, 'utf8'), prefix + expected.join('') + fixed);
+  const identities = cards => cards.map(card => [card.id, card.legacyId, card.suspended, card.back]);
+  assert.deepEqual(identities(await loadAllCards(vaultDir)), identities(before.slice(1)));
+});
+
+test('同名卡之间夹着无关卡片时，只给需要保留身份的卡片补元数据', async t => {
+  const { vaultDir, hash } = await vaultWithReviews(t);
+  await fs.mkdir(path.join(vaultDir, 'cards'));
+  const file = path.join(vaultDir, 'cards/same.md');
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const heading = i % 2 ? '间隔 ' + i : '题目';
+    return '## ' + heading + '\n\n    回答 ' + i + '\n\n';
+  });
+  await fs.writeFile(file, rows.join(''));
+  const before = await loadAllCards(vaultDir);
+  await deleteCard(vaultDir, { id: before[0].id, expectedHash: await hash('same.md') });
+  const expected = rows.map((raw, i) => {
+    if (i === 0) return '';
+    if (i % 2) return raw;
+    const { id, legacyId } = before[i];
+    return raw.replace('\n', '\n<!-- workstation:card:v1 ' + JSON.stringify({ id, legacy: legacyId }) + ' -->\n');
+  }).join('');
+  assert.equal(await fs.readFile(file, 'utf8'), expected);
 });
 
 test('目标卡组的代码围栏未闭合时，拒绝追加和移动并保留两份原文', async t => {
@@ -454,6 +534,25 @@ test('整组恢复时已移走的活卡保留身份与评分', async t => {
   assert.equal(cards.find(card => card.back === 'changed').id, 'z/Q');
   assert.equal(cards.find(card => card.back === 'changed').state.reviewCount, 1);
   assert.equal(cards.find(card => card.back === 'first').state.reviewCount, 0);
+});
+
+test('恢复整组时一次避开已用 ID、旧身份和显式后缀，保留暂停状态与原始缩进', async t => {
+  const { vaultDir } = await setup(t);
+  await fs.mkdir(path.join(vaultDir, 'cards'));
+  const moved = '## 已移走\n<!-- workstation:card:v1 {"id":"old/X","legacy":"old/legacy"} -->\n活卡\n';
+  await fs.writeFile(path.join(vaultDir, 'cards/other.md'), moved);
+  const snapshot = ['---', 'deck: 旧卡组', '---', '## X', '', '    缩进', '', '## X-2', '显式后缀',
+    '## Y', '<!-- workstation:card:v1 {"legacy":"old/legacy","suspended":true} -->', '', '第三张'].join('\r\n');
+  await restoreDeck(vaultDir, 'cards/old.md', snapshot, 'missing');
+  assert.equal(await read(vaultDir, 'other.md'), moved);
+  const saved = await read(vaultDir, 'old.md');
+  assert.equal(saved, snapshot
+    .replace('## X\r\n', '## X\r\n<!-- workstation:card:v1 {"id":"old/X-3","legacy":"old/X-3"} -->\r\n')
+    .replace('"legacy":"old/legacy"', '"id":"old/Y","legacy":"old/legacy-2"'));
+  const restored = (await loadAllCards(vaultDir)).filter(card => card.path === 'cards/old.md');
+  assert.deepEqual(restored.map(card => [card.id, card.legacyId, card.suspended]), [
+    ['old/X-3', 'old/X-3', false], ['old/X-2', 'old/X-2', false], ['old/Y', 'old/legacy-2', true]
+  ]);
 });
 
 test('改正面时背面里别的机器注释行保留在文件里，界面上照旧不显示', async t => {

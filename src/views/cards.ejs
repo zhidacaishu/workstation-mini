@@ -1,11 +1,4 @@
 <%- include('partials/head', { cardCreation: true }) %>
-<%
-  const plain = value => {
-    const str = String(value || '');
-    return ui.plainSnippet(str.includes('$') ? str.replace(/\$\$?([^$]+)\$\$?/g, '$1') : str);
-  };
-  const encodedReturnTo = encodeURIComponent(returnTo);
-%>
 <div class="narrow cards-page">
 
 <header class="page-head">
@@ -35,30 +28,7 @@
     <p>还没有卡片。</p>
   </section>
 <% } else { %>
-  <ul class="panel card-list">
-    <% cards.forEach(card => { %>
-      <li class="card-row<%= card.suspended ? ' is-suspended' : '' %>">
-        <div class="card-row-main">
-          <% if (readOnly) { %>
-            <span class="card-row-front"><%- ui.cardPreview(card.front) %></span>
-          <% } else { %>
-            <a class="card-row-front" href="/cards/edit?id=<%= encodeURIComponent(card.id) %>&returnTo=<%= encodedReturnTo %>"><%- ui.cardPreview(card.front) %></a>
-          <% } %>
-          <span class="card-row-back"><%- ui.cardPreview(card.type === 'cloze' ? card.question : card.back) || '（背面为空）' %></span>
-        </div>
-        <% if (!deck) { %><span class="card-row-deck"><%= card.deck %></span><% } %>
-        <span class="card-state <%= card.status.tone %>"><%= card.status.label %></span>
-        <% if (!readOnly) { %>
-          <form class="card-row-action" action="/cards/suspend" method="post">
-            <input type="hidden" name="id" value="<%= card.id %>">
-            <input type="hidden" name="suspended" value="<%= card.suspended ? '0' : '1' %>">
-            <input type="hidden" name="returnTo" value="<%= returnTo %>">
-            <button class="button small quiet" type="submit" aria-label="<%= card.suspended ? '恢复复习' : '暂停复习' %>：<%= plain(card.front) %>"><%= card.suspended ? '恢复' : '暂停' %></button>
-          </form>
-        <% } %>
-      </li>
-    <% }) %>
-  </ul>
+  <ul class="panel card-list"><%- ui.cardRows(cards, { deck, readOnly, returnTo }) %></ul>
 <% } %>
 
 </div>

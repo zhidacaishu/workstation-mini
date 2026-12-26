@@ -546,6 +546,34 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.waitForURL('**/note/sample.md');
       assert.match(await fs.readFile(path.join(vault, 'notes', 'sample.md'), 'utf8'), /切页保存验证/);
     });
+    await check('复习角标跨过 99 时更新实际数量和读屏文本，相同显示值不重建节点', async () => {
+      let due = 102;
+      const filter = '**/api/review-counts';
+      const reply = route => route.fulfill({ json: { due, fresh: 0, nextDue: null } });
+      await page.route(filter, reply);
+      try {
+        await visit('/decks');
+        const badge = page.locator('[data-nav="review"] .nav-badge');
+        const refresh = () => page.evaluate(() => window.workstationReviewCounts.refresh());
+        await refresh();
+        assert.equal(await badge.textContent(), '，99+ 张到期');
+        const number = await badge.evaluateHandle(el => el.childNodes[1]);
+        due = 101;
+        await refresh();
+        assert.equal(await badge.getAttribute('title'), '101 张到期');
+        assert.ok(await badge.evaluate((el, node) => el.childNodes[1] === node, number));
+        due = 99;
+        await refresh();
+        assert.equal(await badge.textContent(), '，99 张到期');
+        assert.equal(await badge.locator('.visually-hidden').count(), 2);
+        await number.dispose();
+        due = 0;
+        await refresh();
+        assert.equal(await badge.count(), 0);
+      } finally {
+        await page.unroute(filter, reply);
+      }
+    });
     await check('鼠标显示答案后数字快捷键仍可评分，评分按钮完成复习', async () => {
       await visit('/review?deck=' + encodeURIComponent('交互卡组'));
       await page.locator('#review-reveal').focus();

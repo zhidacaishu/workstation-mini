@@ -1,8 +1,10 @@
 const crypto = require('node:crypto');
+const { isUtf8 } = require('node:buffer');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const matter = require('gray-matter');
 const { isValidDateString } = require('../dates');
+const { decodeUtf8 } = require('../strings');
 
 const yaml = matter.engines.yaml;
 
@@ -424,28 +426,45 @@ function unsafeFileChanged() {
   return error;
 }
 
-async function readNote(vaultDir, relativePath, { tolerateInvalid = false } = {}) {
+async function readVerifiedSource(vaultDir, relativePath, encoding) {
   const absolute = await ensureSafeFilePath(vaultDir, relativePath);
   const before = await fsp.lstat(absolute, { bigint: true });
   const handle = await fsp.open(absolute, 'r');
   try {
     const [raw, stats, identity] = await Promise.all([
-      handle.readFile('utf8'),
+      handle.readFile(encoding),
       handle.stat(),
       handle.stat({ bigint: true })
     ]);
     await ensureSafeTargetParent(vaultDir, absolute);
     const after = await fsp.lstat(absolute, { bigint: true });
     if (!sameEntry(before, identity) || !sameEntry(identity, after)) throw unsafeFileChanged();
-    try {
-      return { ...parseNote(relativePath, raw, stats), mode: stats.mode & 0o777 };
-    } catch (error) {
-      if (!tolerateInvalid) throw error;
-      return { path: toPosix(relativePath), raw, hash: hashContent(raw), title: basename(relativePath), mode: stats.mode & 0o777, parseError: error.message };
-    }
+    return { raw, stats, mode: stats.mode & 0o777 };
   } finally {
     await handle.close();
   }
+}
+
+async function readNote(vaultDir, relativePath, { tolerateInvalid = false } = {}) {
+  const { raw, stats, mode } = await readVerifiedSource(vaultDir, relativePath, 'utf8');
+  try {
+    return { ...parseNote(relativePath, raw, stats), mode };
+  } catch (error) {
+    if (!tolerateInvalid) throw error;
+    return { path: toPosix(relativePath), raw, hash: hashContent(raw), title: basename(relativePath), mode, parseError: error.message };
+  }
+}
+
+// 发布前和交换后均重读完整文件，核对文件身份、内容和权限。校验时不必
+// 解析 YAML、标题或构造正文，只有保存历史/冲突副本才需要解码。损坏的
+// UTF-8 仍按 readNote 的替换字符语义计算版本，不能改用原始字节的哈希。
+async function readNoteVersion(vaultDir, relativePath) {
+  const { raw: bytes, mode } = await readVerifiedSource(vaultDir, relativePath);
+  if (!isUtf8(bytes)) {
+    const raw = bytes.toString('utf8');
+    return { hash: hashContent(raw), mode, raw };
+  }
+  return { hash: hashContent(bytes), mode, get raw() { return decodeUtf8(bytes); } };
 }
 
 /** 写完先 fsync 再关：只靠 rename 的话，断电后可能留下一个改了名的空文件。 */
@@ -501,7 +520,8 @@ async function writeNote(vaultDir, relativePath, { data = {}, body = '', raw } =
     : String(raw);
 
   // A failed validation must never replace the original file.
-  try { parseNote(relativePath, content); } catch (cause) {
+  let validated;
+  try { validated = parseNote(relativePath, content); } catch (cause) {
     const error = new Error(`笔记格式不合法：${cause.message}`);
     error.status = 400;
     throw error;
@@ -510,10 +530,13 @@ async function writeNote(vaultDir, relativePath, { data = {}, body = '', raw } =
   let previous;
   if (!exclusive) {
     try {
-      previous = await readNote(vaultDir, relativePath, { tolerateInvalid: true });
+      previous = await readNoteVersion(vaultDir, relativePath);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (expectedHash !== undefined && previous?.hash !== expectedHash) throw conflict();
-    if (previous && previous.raw !== content) await saveVersion(vaultDir, relativePath, previous.raw, versionReason);
+    if (previous) {
+      const original = previous.raw;
+      if (original !== content) await saveVersion(vaultDir, relativePath, original, versionReason);
+    }
   }
 
   const temporary = temporarySibling(absolute);
@@ -527,7 +550,8 @@ async function writeNote(vaultDir, relativePath, { data = {}, body = '', raw } =
     }
     await ensureSafeFilePath(vaultDir, relativePath);
 
-    return parseNote(relativePath, content, await fsp.stat(absolute));
+    const stats = await fsp.stat(absolute);
+    return { ...validated, size: stats.size, mtimeMs: Math.floor(stats.mtimeMs) };
   } finally {
     await fsp.rm(temporary, { force: true });
   }
@@ -606,6 +630,7 @@ module.exports = {
   resolveTitle,
   parseNote,
   readNote,
+  readNoteVersion,
   writeNote,
   deleteNote,
   listNotes

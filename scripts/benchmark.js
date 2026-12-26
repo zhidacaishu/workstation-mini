@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const { monitorEventLoopDelay } = require('node:perf_hooks');
 
-const notes = 2000, cards = 3000, events = 12000;
+const denseGraph = process.argv.includes('--dense-graph');
+const notes = denseGraph ? 6000 : 2000, cards = 3000, events = 12000;
 const fullQueue = process.argv.includes('--queue') || process.argv.includes('--session');
 const cardId = i => 'deck' + Math.floor(i / 100) + '/问题 ' + i;
 const round = n => Math.round(n * 100) / 100;
@@ -155,9 +156,22 @@ function cpuSample(before, after, metric, scale) {
 function appMetrics(instance) {
   return instance.evaluate(({ app }) => {
     const rows = app.getAppMetrics();
-    return { cpu: rows.map(r => ({ pid: r.pid, creationTime: r.creationTime, seconds: r.cpu.cumulativeCPUUsage })),
+    return { cpu: rows.map(r => ({ pid: r.pid, creationTime: r.creationTime, type: r.type, seconds: r.cpu.cumulativeCPUUsage })),
       main: process.memoryUsage().rss / 1048576, workingSet: rows.reduce((sum, r) => sum + r.memory.workingSetSize, 0) / 1024 };
   });
+}
+
+function idleSample(a, b, durationMs, byType = process.argv.includes('--idle')) {
+  const total = cpuSample(a.cpu, b.cpu, 'idleCpuPct', 100000 / durationMs);
+  if (!byType || total.cpuSampleError) return total;
+  const byTypeMs = {};
+  for (const type of new Set(a.cpu.map(row => row.type))) {
+    const group = row => row.type === type;
+    const sample = cpuSample(a.cpu.filter(group), b.cpu.filter(group), 'ms', 1000);
+    if (sample.cpuSampleError) return { ...total, cpuSampleError: '采样期间进程类型变化' };
+    byTypeMs[type] = sample.ms;
+  }
+  return { ...total, durationMs: round(durationMs), byTypeMs };
 }
 
 async function desktopBench(vaultDir, userData) {
@@ -178,10 +192,21 @@ async function desktopBench(vaultDir, userData) {
       const a = await metrics();
       const idleStart = performance.now();
       await delay(cold ? 1000 : 32000);
-      const b = await metrics();
+      let b = await metrics();
       console.log(JSON.stringify({ cold, sidebarMs, readyMs, mainMiB: round(b.main), workingSetMiB: round(b.workingSet),
-        ...cpuSample(a.cpu, b.cpu, 'idleCpuPct', 100000 / (performance.now() - idleStart)) }));
+        ...idleSample(a, b, performance.now() - idleStart) }));
       if (cold) continue;
+      if (process.argv.includes('--idle')) {
+        // 延长重启后的观察，覆盖多轮 30 秒对账、60 秒到期检查和自然 GC。
+        for (let i = 2; i <= 6; i++) {
+          const t = performance.now();
+          await delay(32000);
+          const sample = await metrics();
+          console.log(JSON.stringify({ idleWindow: i, mainMiB: round(sample.main), workingSetMiB: round(sample.workingSet),
+            ...idleSample(b, sample, performance.now() - t) }));
+          b = sample; // 评分只计最后一个空闲窗口结束后的 CPU 时间。
+        }
+      }
       const answers = await page.evaluate(async ids => {
         const elapsed = [];
         for (const cardId of ids) {
@@ -340,7 +365,13 @@ async function graphBench(page, instance) {
   await page.locator('.graph-search input').press('Enter');
   await page.waitForSelector('.graph-selection');
   await page.locator('[data-graph-tool="fit"]').click();
-  await delay(2500);
+  if (denseGraph) {
+    // 额外覆盖所有节点同时高亮、连线及标题密集避让的场景。
+    await delay(7200);
+    await page.locator('.graph-search input').fill('模型');
+    await page.waitForFunction(n => document.querySelector('.graph-search-count').textContent === n + ' 个', notes);
+    await delay(650);
+  } else await delay(2500);
   const before = await appMetrics(instance);
   const sample = await page.evaluate(async () => {
     const times = [], frames = [];
@@ -405,6 +436,98 @@ async function pagesBench(page, instance) {
 }
 
 // 大列表与通知生命周期。通过真实页面触发事件，用 Chromium 计数器检查回收后的 DOM。
+async function cardListBench(page, instance) {
+  const client = await page.context().newCDPSession(page);
+  await client.send('Performance.enable');
+  for (const [route, count] of [['/cards?deck=deck1', 100], ['/cards', cards]]) {
+    const before = await appMetrics(instance);
+    const start = performance.now();
+    await page.goto(new URL(route, page.url()).href);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    const readyMs = round(performance.now() - start);
+    const after = await appMetrics(instance);
+    const perf = Object.fromEntries((await client.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
+    assert.equal(await page.locator('.card-row').count(), count);
+    const bytes = await page.evaluate(() => performance.getEntriesByType('navigation')[0].decodedBodySize);
+    await delay(350);
+    await client.send('HeapProfiler.collectGarbage');
+    const dom = await client.send('Memory.getDOMCounters');
+    const heap = await client.send('Runtime.getHeapUsage');
+    const { intervals, scrollPx } = await page.evaluate(async () => {
+      const intervals = [];
+      const distance = document.documentElement.scrollHeight - innerHeight;
+      if (distance <= 0) throw new Error('列表没有可滚动的内容');
+      // 连续发起平滑滚动会相互取消。基准逐帧指定位置，并在下一帧验证实际位移。
+      const move = top => scrollTo({ top, left: 0, behavior: 'instant' });
+      move(0);
+      let last = await new Promise(requestAnimationFrame);
+      for (let i = 1; i <= 120; i++) {
+        const target = distance * i / 120;
+        move(target);
+        const t = await new Promise(requestAnimationFrame);
+        if (Math.abs(scrollY - target) > 1) throw new Error('列表滚动未到达目标位置');
+        intervals.push(t - last);
+        last = t;
+      }
+      const scrollPx = scrollY;
+      if (Math.abs(scrollPx - (document.documentElement.scrollHeight - innerHeight)) > 1) throw new Error('未到达列表底部');
+      move(0);
+      return { intervals, scrollPx };
+    });
+    console.log(JSON.stringify({ route, count, readyMs, bytes, ...cpuSample(before.cpu, after.cpu, 'cpuMs', 1000),
+      layoutMs: round(perf.LayoutDuration * 1000), styleMs: round(perf.RecalcStyleDuration * 1000),
+      ...dom, heapMiB: mib(heap.usedSize), embedderMiB: mib(heap.embedderHeapUsedSize), scrollPx, scrollMs: distribution(intervals) }));
+  }
+}
+
+// 单独检查反复换页后的资源生命周期。显式回收仅用于此诊断，不插入启动、空闲和帧计时。
+async function navigationMemoryBench(page, instance) {
+  const client = await page.context().newCDPSession(page);
+  async function sample(cycles) {
+    await delay(600);
+    const { mainPrivateMiB, mainHeapMiB, resources } = await instance.evaluate(async () => {
+      const { Session } = process.getBuiltinModule('node:inspector');
+      const session = new Session();
+      session.connect();
+      try {
+        const { promisify } = process.getBuiltinModule('node:util');
+        await promisify(session.post.bind(session))('HeapProfiler.collectGarbage');
+      } finally { session.disconnect(); }
+      const heap = process.memoryUsage().heapUsed;
+      const memory = await process.getProcessMemoryInfo();
+      const resources = {};
+      for (const name of process.getActiveResourcesInfo()) resources[name] = (resources[name] || 0) + 1;
+      return { mainPrivateMiB: memory.private / 1024, mainHeapMiB: heap / 1048576, resources };
+    });
+    await client.send('HeapProfiler.collectGarbage');
+    const dom = await client.send('Memory.getDOMCounters');
+    const heap = await client.send('Runtime.getHeapUsage');
+    const { workingSet } = await appMetrics(instance);
+    console.log(JSON.stringify({ cycles, mainPrivateMiB: round(mainPrivateMiB), mainHeapMiB: round(mainHeapMiB),
+      resources, ...dom, rendererHeapMiB: mib(heap.usedSize), embedderMiB: mib(heap.embedderHeapUsedSize),
+      workingSetMiB: round(workingSet) }));
+  }
+  await sample(0);
+  for (let i = 1; i <= 10; i++) {
+    for (const route of ['/cards', '/plan?view=list', '/note/research/n11.md', '/review', '/graph', '/']) {
+      const response = await page.goto(new URL(route, page.url()).href);
+      assert.equal(response.status(), 200, route);
+      if (route === '/cards') assert.equal(await page.locator('.card-row').count(), cards);
+      if (route === '/graph') {
+        await page.waitForFunction(n => Number(document.querySelector('[data-graph]')?.dataset.nodeCount) >= n, notes);
+      }
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+    }
+    if ([1, 5, 10].includes(i)) await sample(i);
+  }
+}
+
 async function uiBench(vaultDir, userData) {
   const { _electron } = require('playwright-core');
   const { desktopLaunchOptions, waitForApi } = require('../tests/desktop-test-utils');
@@ -414,7 +537,9 @@ async function uiBench(vaultDir, userData) {
     await page.waitForSelector('.workspace-sidebar');
     await waitForApi(page, '/api/index-status', s => s.phase === 'ready' && s.notes === notes);
     if (process.argv.includes('--pages')) return await pagesBench(page, instance);
-    if (process.argv.includes('--graph')) return await graphBench(page, instance);
+    if (process.argv.includes('--memory')) return await navigationMemoryBench(page, instance);
+    if (process.argv.includes('--graph') || denseGraph) return await graphBench(page, instance);
+    if (process.argv.includes('--lists')) return await cardListBench(page, instance);
     if (process.argv.includes('--review') || fullQueue) return await reviewBench(page, instance);
     const client = await page.context().newCDPSession(page);
     const memory = async () => {
@@ -470,7 +595,7 @@ async function main() {
     // 让初始文件脱离粗粒度时间戳的两秒复核窗口，避免测量顺序改变缓存命中率。
     await delay(2100);
     const userData = path.join(root, 'user');
-    if (['--desktop', '--ui', '--review', '--graph', '--pages'].some(mode => process.argv.includes(mode)) || fullQueue) {
+    if (['--desktop', '--ui', '--review', '--graph', '--pages', '--lists', '--memory'].some(mode => process.argv.includes(mode)) || fullQueue || denseGraph) {
       initSettings(vault, userData);
       if (process.argv.includes('--desktop')) await desktopBench(vault, userData);
       else await uiBench(vault, userData);
@@ -480,4 +605,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { cpuSample };
+module.exports = { cpuSample, idleSample };

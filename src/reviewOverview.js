@@ -54,21 +54,23 @@ function buildReviewOverview({
   const recentStart = addDays(today, -(recentDays - 1));
   const windowStart = recentStart < start ? recentStart : start;
 
-  // 每张卡最早的一次复习是新卡第一次学习，不算「记没记住」。
+  // 只需每张卡的最早时间和每天的第一条，不必复制并排序全部历史。
+  // 同一毫秒必落在同一本地日期，日内仍由 compareEvents 比较亚毫秒、设备和行号。
   const firstEver = new Map();
-  // 日期 → 当天复习过的卡（同一张卡一天复习几次只算一张）；（卡, 日期）→ 当天第一次复习。
   const cardsByDay = new Map();
-  const firstOfDay = new Map();
-  for (const event of [...events].sort(compareEvents)) {
-    const date = localDateOf(event.ts);
-    if (!date) continue;
-    if (!firstEver.has(event.cardId)) firstEver.set(event.cardId, event);
+  for (const event of events) {
+    const at = new Date(event.ts);
+    const time = at.getTime();
+    if (Number.isNaN(time)) continue;
+    const earliest = firstEver.get(event.cardId);
+    if (earliest === undefined || time < earliest) firstEver.set(event.cardId, time);
+    const date = toLocalDate(at);
     if (date < windowStart || date > today) continue;
     let day = cardsByDay.get(date);
-    if (!day) cardsByDay.set(date, (day = new Set()));
-    day.add(event.cardId);
-    const key = `${event.cardId}\n${date}`;
-    if (!firstOfDay.has(key)) firstOfDay.set(key, event);
+    if (!day) cardsByDay.set(date, (day = new Map()));
+    const previous = day.get(event.cardId);
+    // 较早的日期只参与热力图去重，记住率窗口内才需要判定先后。
+    if (!previous || (date >= recentStart && compareEvents(event, previous) < 0)) day.set(event.cardId, event);
   }
   const countOn = date => cardsByDay.get(date)?.size || 0;
 
@@ -115,10 +117,13 @@ function buildReviewOverview({
   // 记住率：近 30 天里每张卡每天的第一次复习，答的不是「忘了」就算记得；新卡第一次学习不算。
   let sample = 0;
   let recalled = 0;
-  for (const event of firstOfDay.values()) {
-    if (localDateOf(event.ts) < recentStart || firstEver.get(event.cardId) === event) continue;
-    sample += 1;
-    if (event.rating !== Rating.Again) recalled += 1;
+  for (const [date, day] of cardsByDay) {
+    if (date < recentStart) continue;
+    for (const event of day.values()) {
+      if (firstEver.get(event.cardId) === Date.parse(event.ts)) continue;
+      sample += 1;
+      if (event.rating !== Rating.Again) recalled += 1;
+    }
   }
 
   // 接下来几天每天到期多少张：从明天算起，今天的量在「今天需要处理」里已经有了。

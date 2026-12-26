@@ -44,7 +44,7 @@ async function installExclusive(source, target) {
 }
 
 async function readIfPresent(root, relative) {
-  try { return await require('./note').readNote(root, relative, { tolerateInvalid: true }); }
+  try { return await require('./note').readNoteVersion(root, relative); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
@@ -193,7 +193,7 @@ async function publishNote(root, relative, temporary, previous, replaceNative = 
 
 async function deleteNote(root, relative, { expectedHash } = {}) {
   const changed = () => Object.assign(new Error('笔记已在别处修改，请刷新后再删除。'), { status: 409 });
-  const previous = await require('./note').readNote(root, relative, { tolerateInvalid: true });
+  const previous = await require('./note').readNoteVersion(root, relative);
   if (expectedHash !== undefined && previous.hash !== expectedHash) throw changed();
   await saveVersion(root, relative, previous.raw, 'delete');
 

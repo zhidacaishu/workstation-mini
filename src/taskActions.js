@@ -5,6 +5,7 @@ const { isValidDateString } = require('./dates');
 const { readNote, writeNote } = require('./vault/note');
 const { enqueueNote } = require('./vault/note-queue');
 const { httpError } = require('./routes/http');
+const { detached } = require('./strings');
 
 // 短期保存每次待办写入前的原始 Markdown 行，供撤销按原文精确还原（包括多个日期及原位置）。
 const MAX_UNDO_ENTRIES = 64;
@@ -54,7 +55,8 @@ async function updateTask(notesDir, { path, line, expectedHash, done, due }) {
     parts[(line - 1) * 2] = target;
     const raw = note.raw.slice(0, note.raw.length - note.body.length) + parts.join('');
     const result = await writeNote(notesDir, path, { raw }, { expectedHash: note.hash });
-    const undoToken = rememberUndo({ notesDir, path, line, afterHash: result.hash, originalLine });
+    // split 得到的短行可能仍引用整篇笔记，64 个撤销项只需常驻 64 行。
+    const undoToken = rememberUndo({ notesDir, path, line, afterHash: result.hash, originalLine: detached(originalLine) });
     return { hash: result.hash, undoToken };
   });
 }

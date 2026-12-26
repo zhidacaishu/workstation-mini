@@ -234,7 +234,10 @@ function parseCloze(text) {
  * 比用行号（插一行就全乱）或随机 ID（人看不懂日志）都好。
  */
 function cardId(cardPath, front) {
-  const deckPath = stripExtension(toPosix(cardPath).replace(/^cards\//, ''));
+  return idInDeck(deckFileOf(cardPath), front);
+}
+
+function idInDeck(deckPath, front) {
   const text = String(front).trim().replace(/\s+/g, ' ');
   return text.includes('/') ? `v2:${JSON.stringify([deckPath, text])}` : `${deckPath}/${text}`;
 }
@@ -250,27 +253,32 @@ function cardId(cardPath, front) {
  * 其余规则和以前一样：同名的按出现顺序加 -2、-3，并且先把所有显式出现过的名字
  * 预留掉，后缀只落在没人占的位置上 —— 必须确定性，两台机器才能算出同一套 ID。
  */
-function assignIds(bases, fixed, taken = new Set()) {
-  const reserved = new Set([...bases, ...taken]);
-  const used = new Set(taken);
+function assignIds(bases, fixed, taken) {
+  // taken 只读。恢复卡组时会为每张已移走的卡单独查询同一份占用表。
+  if (taken && !(taken instanceof Set)) taken = new Set(taken);
+  const used = new Set();
+  const occupied = id => used.has(id) || taken?.has(id);
   const result = new Array(bases.length);
-  const nextSuffix = new Map();
+  let reserved, nextSuffix;
   bases.forEach((base, index) => {
-    if (fixed[index] && !used.has(base)) {
+    if (fixed[index] && !occupied(base)) {
       result[index] = base;
       used.add(base);
     }
   });
   bases.forEach((base, index) => {
     if (result[index]) return;
-    if (!used.has(base)) {
+    if (!occupied(base)) {
       result[index] = base;
       used.add(base);
       return;
     }
+    // 只有发生冲突、需要尝试后缀时才额外索引全部显式名称。
+    reserved ??= new Set(bases);
+    nextSuffix ??= new Map();
     let suffix = nextSuffix.get(base) || 2;
     let id;
-    do { id = `${base}-${suffix++}`; } while (reserved.has(id) || used.has(id));
+    do { id = `${base}-${suffix++}`; } while (reserved.has(id) || occupied(id));
     nextSuffix.set(base, suffix);
     result[index] = id;
     used.add(id);
@@ -325,8 +333,9 @@ function parseCardFile(cardPath, raw, { taken, sourceHash } = {}) {
   const parsed = parseFrontmatter(raw);
   const data = parsed.data || {};
   const cards = splitCards(parsed.content);
+  const deck = deckFileOf(cardPath);
   const ids = assignIds(
-    cards.map(card => card.meta.id || cardId(cardPath, card.idFront ?? card.front)),
+    cards.map(card => card.meta.id || idInDeck(deck, card.idFront ?? card.front)),
     cards.map(card => Boolean(card.meta.id)),
     taken
   );
@@ -344,12 +353,15 @@ async function listCardFiles(vaultDir, { onUnreadable = null } = {}) {
 
 function allocateDeckIds(files) {
   // 所有文件共用一次身份分配，固定身份优先；后缀也全局预留。
-  const entries = files.flatMap(({ file, blocks }) => blocks.map(block => ({ file, block })));
-  const ids = assignIds(
-    entries.map(({ file, block }) => block.meta.id || cardId(file, block.idFront ?? block.front)),
-    entries.map(({ block }) => Boolean(block.meta.id))
-  );
-  return { entries, ids };
+  const bases = [], fixed = [];
+  for (const { file, blocks } of files) {
+    const deck = deckFileOf(file);
+    for (const block of blocks) {
+      bases.push(block.meta.id || idInDeck(deck, block.idFront ?? block.front));
+      fixed.push(Boolean(block.meta.id));
+    }
+  }
+  return assignIds(bases, fixed);
 }
 
 /**
@@ -389,11 +401,14 @@ async function loadDeckState(vaultDir, { onError = () => {} } = {}) {
     if (item.ok) files.push(item.entry);
     else onError({ path: item.file, message: item.message });
   }
-  const { entries, ids } = allocateDeckIds(files);
+  const ids = allocateDeckIds(files);
   const takenFor = file => {
     const set = new Set();
-    for (let i = 0; i < ids.length; i += 1) {
-      if (entries[i].file !== file) set.add(ids[i]);
+    let offset = 0;
+    for (const deck of files) {
+      const end = offset + deck.blocks.length;
+      if (deck.file !== file) for (let i = offset; i < end; i++) set.add(ids[i]);
+      offset = end;
     }
     return set;
   };
@@ -531,16 +546,19 @@ function deckParts(raw) {
  * 只改元数据行：暂停、恢复、固定 id 都走这里。标题和背面一个字节都不动 ——
  * 按解析结果整张重写会吃掉背面开头的缩进，`## C# #` 这种标题的 id 也会变。
  */
-function setCardMeta(raw, index, meta) {
-  const { prefix, lines, blocks, cr } = deckParts(raw);
+function applyCardMeta({ lines, blocks, cr }, index, meta) {
   const block = blocks[index];
   const rendered = renderMetaLine(meta, block.back);
   if (block.metaLine >= 0) {
     if (rendered) lines[block.metaLine] = rendered + cr;
     else lines.splice(block.metaLine, 1);
   } else if (rendered) {
-    lines.splice(block.start + 1, 0, rendered + cr);
+    // 固定多个身份时把新行接到标题后，后续卡片仍可按原始行号定位。
+    lines[block.start] += '\n' + rendered + cr;
   }
+}
+
+function joinDeck({ prefix, lines }) {
   return prefix + lines.join('\n');
 }
 
@@ -588,11 +606,32 @@ function preserveIds(cardPath, raw, taken, expected) {
   for (let round = 0; round <= expected.length; round += 1) {
     const cards = parseCardFile(cardPath, current, { taken });
     if (cards.length !== expected.length) throw httpFailure(409, '无法识别预期的卡片，请检查卡组中未闭合的代码块。');
-    const drift = expected.findIndex((want, index) => cards[index].id !== want.id || cards[index].legacyId !== want.legacyId);
-    if (drift < 0) return current;
-    const blocks = deckParts(current).blocks;
-    const want = expected[drift];
-    current = setCardMeta(current, drift, { ...blocks[drift].meta, id: want.id, legacy: want.legacyId });
+    const stable = i => cards[i].id === expected[i].id && cards[i].legacyId === expected[i].legacyId;
+    let drift = 0;
+    while (drift < cards.length && stable(drift)) drift++;
+    if (drift === cards.length) return current;
+    const parts = deckParts(current);
+    const first = parts.blocks[drift];
+    // 删掉同名卡后，连续的自动后缀会向前错一位。固定一张会让下一张
+    // 继承同一个空位。中间身份未变的其他题目不写元数据。仅合并两种
+    // 身份都能逐项验证的链，下一轮重新解析全文，核对所有卡的身份。
+    const shifted = cards[drift].id !== expected[drift].id ? 'id' : 'legacyId';
+    const automatic = block => !block.meta.id && !block.meta.legacy && block.idFront === first.idFront;
+    for (let i = drift; ; ) {
+      const block = parts.blocks[i];
+      const want = expected[i];
+      applyCardMeta(parts, i, { ...block.meta, id: want.id, legacy: want.legacyId });
+      if (!automatic(block)) break;
+      let j = i + 1;
+      while (j < cards.length && stable(j)) j++;
+      const next = cards[j];
+      if (!next || !automatic(parts.blocks[j])
+        || next[shifted] !== want[shifted] || expected[j][shifted] === cards[drift][shifted]
+        || (cards[i].id !== want.id && next.id !== want.id)
+        || (cards[i].legacyId !== want.legacyId && next.legacyId !== want.legacyId)) break;
+      i = j;
+    }
+    current = joinDeck(parts);
   }
   throw httpFailure(409, '卡组里的卡片 ID 无法保持稳定，请检查重复的卡片后重试。');
 }
@@ -607,39 +646,53 @@ async function locateCard(vaultDir, id) {
 // 老资料库里还会有未固定的后缀。用变更后的全库重新分配一次，只把会漂移的
 // 其他文件中的旧身份固定下来。先写这些元数据，中断重试时原卡仍在。
 async function protectPeerIds(vaultDir, state, replacements) {
-  const planned = new Map(state.files.map(deck => [deck.file, { ...deck, blocks: deck.blocks.map(block => ({ ...block })) }]));
+  const planned = new Map(state.files.map(deck => [deck.file, { ...deck, cards: [] }]));
+  let changedIds = false;
   for (const [file, raw] of replacements) {
-    planned.set(file, { file, raw, blocks: splitCards(parseFrontmatter(raw).content) });
+    const previous = planned.get(file)?.blocks;
+    const blocks = splitCards(parseFrontmatter(raw).content);
+    // 暂停、只改背面等操作通常不改变全库分配的任何输入。仍按最终文本
+    // 逐项核对，若文件、顺序、标题或固定身份变化，照常做全库冲突检查。
+    if (!previous || previous.length !== blocks.length || blocks.some((block, i) =>
+      block.idFront !== previous[i].idFront || block.meta.id !== previous[i].meta.id)) changedIds = true;
+    planned.set(file, { file, raw, blocks });
   }
-  const peers = new Map();
+  if (!changedIds) return;
   for (const card of state.cards) {
-    if (!replacements.has(card.path)) peers.set(planned.get(card.path).blocks[card.blockIndex], card);
+    if (!replacements.has(card.path)) planned.get(card.path).cards[card.blockIndex] = card;
   }
   const files = [...planned.values()].sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
   const changed = new Set();
   for (;;) {
-    const { entries, ids } = allocateDeckIds(files);
-    let pinned = 0;
-    for (const [i, { file, block }] of entries.entries()) {
-      const want = peers.get(block);
-      if (!want || ids[i] === want.id || block.meta.id === want.id) continue;
-      block.meta = { ...block.meta, id: want.id, legacy: want.legacyId };
-      const peer = planned.get(file);
-      peer.raw = setCardMeta(peer.raw, want.blockIndex, block.meta);
-      changed.add(peer);
-      pinned++;
+    const ids = allocateDeckIds(files);
+    let cursor = 0, pinned = 0, conflict = false;
+    for (const peer of files) {
+      for (let i = 0; i < peer.blocks.length; i++) {
+        const id = ids[cursor++];
+        const want = peer.cards?.[i];
+        if (!want || id === want.id) continue;
+        if (peer.blocks[i].meta.id === want.id) { conflict = true; continue; }
+        // 只在第一次需要固定身份时拆出独立的行和卡片块，避免改动原始快照。
+        if (!peer.parts) {
+          peer.parts = deckParts(peer.raw);
+          peer.blocks = peer.parts.blocks;
+          changed.add(peer);
+        }
+        const block = peer.blocks[i];
+        block.meta = { ...block.meta, id: want.id, legacy: want.legacyId };
+        applyCardMeta(peer.parts, i, block.meta);
+        pinned++;
+      }
     }
     if (pinned === 0) {
-      if (entries.some(({ block }, i) => peers.has(block) && peers.get(block).id !== ids[i])) {
-        throw httpFailure(409, '卡组里的身份冲突，请检查重复的固定 ID。');
-      }
+      if (conflict) throw httpFailure(409, '卡组里的身份冲突，请检查重复的固定 ID。');
       break;
     }
   }
-  for (const { file, raw, hash } of changed) {
+  for (const { file, parts, hash } of changed) {
     await enqueueFile(vaultDir, file, async () => {
       if ((await readNote(vaultDir, file)).hash !== hash) throw httpFailure(409, '关联卡组已更改，请刷新后重试。');
-      await writeNote(vaultDir, file, { raw }, { expectedHash: hash });
+      await writeNote(vaultDir, file, { raw: joinDeck(parts) }, { expectedHash: hash });
     });
   }
 }
@@ -768,9 +821,13 @@ async function updateCardLocked(vaultDir, { id, expectedHash = '', front, back, 
 
     if (target === source) {
       const heading = nextFront === card.front ? stripCR(parts.lines[block.start]) : '';
-      const edited = nextFront === card.front && nextBack === card.back
-        ? setCardMeta(note.raw, index, meta)
-        : replaceCard(note.raw, index, renderCardLines({ front: nextFront, back: nextBack, meta, heading, directives: block.directives }));
+      let edited;
+      if (nextFront === card.front && nextBack === card.back) {
+        applyCardMeta(parts, index, meta);
+        edited = joinDeck(parts);
+      } else {
+        edited = replaceCard(note.raw, index, renderCardLines({ front: nextFront, back: nextBack, meta, heading, directives: block.directives }));
+      }
       const raw = preserveIds(source, edited, sourceTaken, keepIds);
       await protectPeerIds(vaultDir, state, new Map([[source, raw]]));
       const written = await writeNote(vaultDir, source, { raw }, { expectedHash: note.hash });
@@ -843,15 +900,18 @@ async function restoreDeck(vaultDir, file, snapshot, expectedHash) {
     const taken = state.takenFor(file);
     // 快照可能包含后来移往别处的卡；恢复出的副本不能接管仍在使用的 ID。
     const original = parseCardFile(file, snapshot);
-    const blocks = deckParts(snapshot).blocks;
+    const parts = deckParts(snapshot);
     const peers = state.cards.filter(card => card.path !== file);
     const legacyTaken = new Set(peers.map(card => card.legacyId));
-    const occupied = new Set([...taken, ...legacyTaken, ...original.flatMap(card => [card.id, card.legacyId])]);
+    const occupied = new Set([...taken, ...legacyTaken]);
+    for (const card of original) {
+      occupied.add(card.id);
+      occupied.add(card.legacyId);
+    }
     for (const event of await readEvents(vaultDir)) occupied.add(event.cardId);
-    let raw = snapshot;
     const expected = [];
     for (const card of original) {
-      const block = blocks[card.blockIndex];
+      const block = parts.blocks[card.blockIndex];
       let { id, legacyId } = card;
       if (taken.has(id)) {
         [id] = assignIds([id], [false], occupied);
@@ -863,10 +923,10 @@ async function restoreDeck(vaultDir, file, snapshot, expectedHash) {
       occupied.add(legacyId);
       expected.push({ id, legacyId });
       if (id !== card.id || legacyId !== card.legacyId) {
-        raw = setCardMeta(raw, card.blockIndex, { ...block.meta, id, legacy: legacyId });
+        applyCardMeta(parts, card.blockIndex, { ...block.meta, id, legacy: legacyId });
       }
     }
-    raw = preserveIds(file, raw, taken, expected);
+    const raw = preserveIds(file, joinDeck(parts), taken, expected);
     await protectPeerIds(vaultDir, state, new Map([[file, raw]]));
     try {
       await writeNote(vaultDir, file, { raw }, { exclusive: version === 'missing', expectedHash: version });
@@ -883,7 +943,7 @@ async function listDeckFiles(vaultDir) {
   for (const file of await listCardFiles(vaultDir, { onUnreadable: () => {} })) {
     const name = stripExtension(file.replace(/^cards\//, ''));
     let deck = name;
-    try { deck = String(parseFrontmatter((await readNote(vaultDir, file)).raw).data?.deck || name).trim(); } catch {}
+    try { deck = String((await readNote(vaultDir, file)).data.deck || name).trim(); } catch {}
     decks.push({ file: name, deck });
   }
   return decks;

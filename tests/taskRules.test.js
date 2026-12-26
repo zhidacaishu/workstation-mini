@@ -6,10 +6,30 @@ const path = require('node:path');
 
 const { extractTasks } = require('../src/tasks');
 const { renderMarkdown } = require('../src/markdown');
-const { updateTask } = require('../src/taskActions');
+const { updateTask, undoTask } = require('../src/taskActions');
 const { writeNote, readNote } = require('../src/vault/note');
 
 const toggles = html => [...html.matchAll(/data-task-line="(\d+)"/g)].map(match => Number(match[1]));
+
+test('提取列表时保留文末引用、嵌套和日期位置，渲染仍保留其他段落', () => {
+  const source = [
+    '正文 **加粗** 与 $x$，无关日期 @2025-01-01。', '',
+    '- [ ] [资料 @2026-01-01][ref] 与 `@2026-01-02` @2026-02-01',
+    '  续行不改 @2026-02-02', '  - [x] 子任务 @2026-03-01', '',
+    '~~~', '- [ ] 代码示例', '~~~', '',
+    '[ref]: https://example.org/'
+  ];
+  const body = source.join('\r\n');
+  const tasks = extractTasks(body, { includeDates: true });
+  assert.deepEqual(tasks.map(t => [t.line, t.done, t.due, t.dates]), [
+    [3, false, '2026-02-01', [{ date: '2026-02-01', index: source[2].indexOf('@2026-02-01') }]],
+    [5, true, '2026-03-01', [{ date: '2026-03-01', index: source[4].indexOf('@2026-03-01') }]]
+  ]);
+  const html = renderMarkdown(body, () => '', { taskToggle: true });
+  assert.match(html, /<strong>加粗<\/strong>/);
+  assert.match(html, /href="https:\/\/example.org\/"/);
+  assert.deepEqual(toggles(html), [3, 5]);
+});
 
 test('缩进代码块和 $$ 公式块里的 `- [ ]` 不算待办，阅读页也不渲染成勾选框', () => {
   const body = '格式示例：\n\n    - [ ] 这是代码 @2020-01-01\n\n$$\n- [ ] x\n$$\n\n- [ ] 真待办 @2026-11-01\n';
@@ -43,6 +63,19 @@ test('正文里有单独的 \\r 时，勾选改的就是点的那一行，原来
   const a = extractTasks(note.body).find(task => task.title === 'A');
   await updateTask(dir, { path: 'n.md', line: a.line, expectedHash: note.hash, done: true });
   assert.equal((await readNote(dir, 'n.md')).raw, raw.replace('- [ ] A', '- [x] A'));
+});
+
+test('长文待办撤销逐字还原原行、混合换行、表情和多个日期', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-undo-line-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const raw = '\uFEFF---\r\ntags: [复习]\r\n---\r\n# 检查\r\n\r\n- [ ] 核对 📌  @2026-12-10 与 @2026-12-11  \r'
+    + '\r\n正文'.repeat(2000) + '\n';
+  const { hash } = await writeNote(dir, 'n.md', { raw });
+  const changed = await updateTask(dir, { path: 'n.md', line: 3, expectedHash: hash, done: true, due: '' });
+  assert.notEqual(changed.hash, hash);
+  const restored = await undoTask(dir, { undoToken: changed.undoToken, expectedHash: changed.hash });
+  assert.equal(restored.hash, hash);
+  assert.equal(await fs.readFile(path.join(dir, 'n.md'), 'utf8'), raw);
 });
 
 test('改期和清空日期只改第一行可写的真实标记，其他 Markdown 原样保留', async t => {

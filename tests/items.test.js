@@ -62,6 +62,39 @@ test('任务索引跟随 Markdown 的勾选和删除，不保留第二份状态'
   assert.equal(ctx.db.listTasks().length, 0);
 });
 
+test('今日页明细与完整清单一致，包含跨年、同日并列、无期限及预测窗口外的最近三项', async t => {
+  const { notesDir, db, indexer } = await setup(t);
+  const now = () => new Date('2026-12-27T12:00:00');
+  const config = { notesDir, vaultDir: notesDir, device: 'pc' };
+  const aggregate = createAggregator({ config, db, now });
+  const all = createAggregator({ config, db: { ...db, listTodayTasks: undefined }, now });
+  assert.deepEqual(await aggregate.today(), await all.today());
+  await writeNote(notesDir, 'a.md', { body: [
+    '- [x] 做完 @2026-11-24', '- [ ] 未排期', '- [ ] 过期 @2026-12-23', '- [ ] 今天 @2026-12-27',
+    '- [ ] 远期 @2027-06-01', '- [ ] 下月 A @2027-02-01', '- [ ] 下月 B @2027-02-01'
+  ].join('\n') });
+  for (const name of ['Z', 'b', '答']) {
+    await writeNote(notesDir, name + '.md', { body: '- [ ] ' + name + ' @2027-02-01' });
+  }
+  await indexer.scan();
+  const snapshot = await aggregate.today();
+  assert.deepEqual(snapshot, await all.today());
+  assert.deepEqual(snapshot.tasks.upcoming, sortTasks(db.listTasks(), snapshot.date).slice(2, 5));
+  assert.equal(snapshot.tasks.open, 9);
+  assert.equal(snapshot.tasks.done, 1);
+  assert.equal(snapshot.tasks.dueNow.length, 2);
+  await writeNote(notesDir, 'week.md', { body: [
+    '- [ ] 一 @2026-12-28', '- [ ] 二 @2026-12-28', '- [ ] 三 @2026-12-28',
+    '- [ ] 年初 @2027-01-03', '- [ ] 更晚 @2027-01-04'
+  ].join('\n') });
+  await indexer.scan();
+  const next = await aggregate.today();
+  assert.deepEqual(next, await all.today());
+  assert.deepEqual(next.tasks.upcoming.map(task => task.title), ['一', '二', '三']);
+  assert.equal(next.overview.forecast.at(-1).deadlines[0].label, '年初');
+  assert.equal(next.tasks.total, 15);
+});
+
 test('只保留研究项目状态机，已移除的工作流不再有效', () => {
   assert.deepEqual(Object.keys(workflows.WORKFLOWS), ['experiment']);
   for (const status of ['planned', 'running', 'done', 'abandoned']) {
@@ -71,6 +104,19 @@ test('只保留研究项目状态机，已移除的工作流不再有效', () =>
   assert.equal(workflows.normalizeStatus('experiment', '乱写'), 'planned');
   assert.equal(workflows.normalizeStatus('experiment', 'running'), 'running');
   for (const key of ['submission', 'chapter', '不存在']) assert.equal(workflows.workflowOf(key), null);
+});
+
+test('单独查询关注项目与今日页相同，下一次查询会读取最新状态', async t => {
+  const { notesDir, db, indexer } = await setup(t);
+  const aggregate = createAggregator({ config: { notesDir, vaultDir: notesDir, device: 'pc' }, db });
+  for (const status of ['planned', 'running', 'done']) {
+    await writeNote(notesDir, 'experiments/a.md', { data: { title: '基线', status }, body: '' });
+    await indexer.scan({ paths: ['experiments/a.md'] });
+    const current = aggregate.attention();
+    assert.deepEqual(current, (await aggregate.today()).attention);
+    assert.equal(current.plannedProjects.length, status === 'planned' ? 1 : 0);
+    assert.equal(current.runningExperiments.length, status === 'running' ? 1 : 0);
+  }
 });
 
 test('项目按状态分列，普通阅读和投稿笔记不会变成其他工作流', async t => {

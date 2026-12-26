@@ -275,6 +275,30 @@ test('mtime 变了但内容没变时只更新 mtime —— git pull 会刷新 mt
   }
 });
 
+test('重复的保存通知仍重读原文，但同一内容不重复分词，后续更改正常入库', async t => {
+  let reads = 0;
+  const ctx = await setup({ readOpenedFile: handle => { reads++; return handle.readFile('utf8'); } });
+  t.after(() => ctx.cleanup());
+  const raw = '---\ntags: [研究]\n---\n# 实验\n[[b]]\n- [ ] 工作';
+  await writeNote(ctx.vaultDir, 'a.md', { raw });
+  await writeNote(ctx.vaultDir, 'b.md', { raw: '# 乙' });
+  await ctx.indexer.scan();
+  const before = snapshot(ctx.db);
+  reads = 0;
+  const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+  const paths = ['a.md'];
+  assert.equal((await ctx.indexer.scan({ paths })).unchanged, 1);
+  assert.equal(reads, 1);
+  assert.equal(segment.mock.callCount(), 0);
+  assert.deepEqual(snapshot(ctx.db), before);
+
+  await fs.writeFile(path.join(ctx.vaultDir, 'a.md'), raw.replace('工作', '进度'));
+  assert.equal((await ctx.indexer.scan({ paths })).updated, 1);
+  assert.ok(segment.mock.callCount() > 0);
+  assert.equal(ctx.db.listTasks()[0].title, '进度');
+  assert.equal(ctx.search.search('进度').results[0].path, 'a.md');
+});
+
 test('删掉笔记后索引同步移除，指向它的链接退回待建状态', async () => {
   const ctx = await setup();
   try {
@@ -615,6 +639,52 @@ test('带符号的查询把标题原文排在正文前，普通多词查询仍�
   const { results, usedFallback } = ctx.search.search('系统 search');
   assert.deepEqual(results.map(r => [r.path, r.via]), [['words.md', 'fts']]);
   assert.equal(usedFallback, false);
+});
+
+test('长文搜索与全文摘要一致，完整短语、超长标题、原文符号和前缀截断都不丢失', async t => {
+  const ctx = await setup();
+  t.after(ctx.cleanup);
+  const cases = [
+    ['first', '# 标题\n\nalpha beta ' + '中'.repeat(2000), 'alpha beta'],
+    ['later', 'alpha ' + '文 '.repeat(700) + 'alpha beta 正文', 'alpha beta'],
+    ['tail', '词 '.repeat(507) + 'alpha beta 成功', 'alpha beta'],
+    ['symbol', '🙂'.repeat(1022) + ' C++ 入门', 'C++'],
+    ['heading', '# alpha ' + 'x'.repeat(1500) + '\n\n标题之后的正文', 'alpha'],
+    ['crlf', '# alpha ' + 'x'.repeat(1015) + '\r\n标题之后的正文', 'alpha'],
+    ['zero', '零\0' + '文 '.repeat(800) + 'target 命中', 'target'],
+    ['mixed', '\uFEFF# 标题\n\n' + '研究\u00a0\t\r\n文字 📌 '.repeat(1600) + 'xYz 备忘\0后续', 'xyz'],
+    ['greek', '词'.repeat(4096) + ' ΙΣ και 其他', 'ΙΣ'],
+    ['ascii', 'a '.repeat(5000) + 'next final match', 'Final'],
+    ['spaces', ' '.repeat(1500) + '# 标题\n\nModel 结果', 'Model']
+  ];
+  for (const [name, raw] of cases) await fs.writeFile(path.join(ctx.vaultDir, name + '.md'), raw);
+  assert.equal((await ctx.indexer.scan()).added, cases.length);
+  for (const [name, raw, query] of cases) {
+    const row = ctx.search.search(query).results.find(item => item.path === name + '.md');
+    assert.ok(row, name);
+    assert.equal(row.snippet, ctx.search.buildSnippet(raw, query, row.title), name);
+  }
+});
+
+test('非 UTF-8 的存量索引仍由 SQLite 读取全文，保留长文末尾的非 ASCII 命中', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-utf16-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'index.db');
+  const Database = require('better-sqlite3');
+  const initial = new Database(file);
+  initial.exec("PRAGMA encoding='UTF-16le'; CREATE TABLE marker (value TEXT)");
+  initial.close();
+  const db = openDatabase(file);
+  try {
+    assert.equal(db.raw.pragma('encoding', { simple: true }), 'UTF-16le');
+    const body = '实验报告 '.repeat(2048) + '附录 target 命中 📌';
+    await fs.writeFile(path.join(dir, 'paper.md'), body);
+    await createIndexer({ db, vaultDir: dir }).scan();
+    const search = createSearch(db);
+    const { results } = search.search('target');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].snippet, search.buildSnippet(body, 'target'));
+  } finally { db.close(); }
 });
 
 test('空查询返回空结果而不是全部笔记', async () => {

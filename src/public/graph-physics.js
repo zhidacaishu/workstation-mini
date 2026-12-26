@@ -62,34 +62,37 @@
     const minDist2 = minDist * minDist;
     const px = new Float64Array(count), py = new Float64Array(count), pr = new Float64Array(count);
     const ax = new Float64Array(count), ay = new Float64Array(count);
-    const nodeNext = new Int32Array(count);
+    const nodeNext = new Int32Array(count), spatialOrder = new Int32Array(count);
 
     // 扁平类型数组四叉树池：每帧复写，零堆对象分配，消除 Barnes-Hut 推演期间的 GC 抖动。
-    let cap = Math.max(64, count * 4);
-    let qx = new Float64Array(cap), qy = new Float64Array(cap), qSize = new Float64Array(cap);
-    let qCx = new Float64Array(cap), qCy = new Float64Array(cap), qMaxR = new Float64Array(cap);
+    let cap = Math.max(64, count * 2);
+    // 求力时每访问一个格子都要读取质心、边长、边界和最大半径。
+    // 六个数连续存储，避免分别跳到六块数组，仍全部使用双精度。
+    const STRIDE = 6, CX = 0, CY = 1, SIZE = 2, X = 3, Y = 4, MAX_R = 5;
+    let geometry = new Float64Array(cap * STRIDE);
     let qMass = new Int32Array(cap), qFirst = new Int32Array(cap), qTail = new Int32Array(cap);
     let qChild = new Int32Array(cap * 4);
-    let visitStack = new Int32Array(Math.max(256, cap));
+    let qNext = new Int32Array(cap);
     let cellCount = 0;
 
     function growPool() {
       const nextCap = cap * 2;
-      const resizeF64 = src => { const dst = new Float64Array(nextCap); dst.set(src); return dst; };
+      const expanded = new Float64Array(nextCap * STRIDE);
+      expanded.set(geometry);
+      geometry = expanded;
       const resizeI32 = (src, scale = 1) => { const dst = new Int32Array(nextCap * scale); dst.set(src); return dst; };
-      qx = resizeF64(qx); qy = resizeF64(qy); qSize = resizeF64(qSize);
-      qCx = resizeF64(qCx); qCy = resizeF64(qCy); qMaxR = resizeF64(qMaxR);
       qMass = resizeI32(qMass); qFirst = resizeI32(qFirst); qTail = resizeI32(qTail);
       qChild = resizeI32(qChild, 4);
-      if (visitStack.length < nextCap) visitStack = new Int32Array(nextCap);
+      qNext = new Int32Array(nextCap);
       cap = nextCap;
     }
 
     function allocCell(x, y, size) {
       if (cellCount >= cap) growPool();
       const id = cellCount++;
-      qx[id] = x; qy[id] = y; qSize[id] = size;
-      qCx[id] = 0; qCy[id] = 0; qMaxR[id] = 0;
+      const g = id * STRIDE;
+      geometry[g + X] = x; geometry[g + Y] = y; geometry[g + SIZE] = size;
+      geometry[g + CX] = 0; geometry[g + CY] = 0; geometry[g + MAX_R] = 0;
       qMass[id] = 0; qFirst[id] = -1; qTail[id] = -1;
       const base = id * 4;
       qChild[base] = -1; qChild[base + 1] = -1; qChild[base + 2] = -1; qChild[base + 3] = -1;
@@ -100,21 +103,22 @@
       let q = rootId;
       const nx = px[nodeIndex], ny = py[nodeIndex], nr = pr[nodeIndex];
       for (;;) {
+        const g = q * STRIDE;
         const mass = qMass[q] + 1;
         qMass[q] = mass;
-        qCx[q] += (nx - qCx[q]) / mass;
-        qCy[q] += (ny - qCy[q]) / mass;
-        if (nr > qMaxR[q]) qMaxR[q] = nr;
+        geometry[g + CX] += (nx - geometry[g + CX]) / mass;
+        geometry[g + CY] += (ny - geometry[g + CY]) / mass;
+        if (nr > geometry[g + MAX_R]) geometry[g + MAX_R] = nr;
 
         const first = qFirst[q];
         if (first === -2) {
-          const half = qSize[q] * 0.5;
-          const right = nx >= qx[q] + half ? 1 : 0;
-          const bottom = ny >= qy[q] + half ? 1 : 0;
+          const half = geometry[g + SIZE] * 0.5;
+          const right = nx >= geometry[g + X] + half ? 1 : 0;
+          const bottom = ny >= geometry[g + Y] + half ? 1 : 0;
           const slot = q * 4 + right + bottom * 2;
           let child = qChild[slot];
           if (child === -1) {
-            child = allocCell(qx[q] + (right ? half : 0), qy[q] + (bottom ? half : 0), half);
+            child = allocCell(geometry[g + X] + (right ? half : 0), geometry[g + Y] + (bottom ? half : 0), half);
             qChild[slot] = child;
           }
           q = child;
@@ -127,7 +131,7 @@
           return;
         }
         // 同点或浮点精度耗尽时保留一个叶桶，不再递归平分（否则构树会栈溢出）。
-        if (qSize[q] < 1e-5 || (nx === px[first] && ny === py[first])) {
+        if (geometry[g + SIZE] < 1e-5 || (nx === px[first] && ny === py[first])) {
           nodeNext[qTail[q]] = nodeIndex;
           qTail[q] = nodeIndex;
           nodeNext[nodeIndex] = -1;
@@ -141,25 +145,25 @@
           const next = nodeNext[existing];
           nodeNext[existing] = -1;
           const ex = px[existing], ey = py[existing];
-          const half = qSize[q] * 0.5;
-          const right = ex >= qx[q] + half ? 1 : 0;
-          const bottom = ey >= qy[q] + half ? 1 : 0;
+          const half = geometry[g + SIZE] * 0.5;
+          const right = ex >= geometry[g + X] + half ? 1 : 0;
+          const bottom = ey >= geometry[g + Y] + half ? 1 : 0;
           const slot = q * 4 + right + bottom * 2;
           let child = qChild[slot];
           if (child === -1) {
-            child = allocCell(qx[q] + (right ? half : 0), qy[q] + (bottom ? half : 0), half);
+            child = allocCell(geometry[g + X] + (right ? half : 0), geometry[g + Y] + (bottom ? half : 0), half);
             qChild[slot] = child;
           }
           insertNode(child, existing);
           existing = next;
         }
-        const half = qSize[q] * 0.5;
-        const right = nx >= qx[q] + half ? 1 : 0;
-        const bottom = ny >= qy[q] + half ? 1 : 0;
+        const half = geometry[g + SIZE] * 0.5;
+        const right = nx >= geometry[g + X] + half ? 1 : 0;
+        const bottom = ny >= geometry[g + Y] + half ? 1 : 0;
         const slot = q * 4 + right + bottom * 2;
         let child = qChild[slot];
         if (child === -1) {
-          child = allocCell(qx[q] + (right ? half : 0), qy[q] + (bottom ? half : 0), half);
+          child = allocCell(geometry[g + X] + (right ? half : 0), geometry[g + Y] + (bottom ? half : 0), half);
           qChild[slot] = child;
         }
         q = child;
@@ -180,6 +184,21 @@
       const span = Math.max(1, maxX - minX, maxY - minY) + 1;
       const root = allocCell(minX, minY, span);
       for (let i = 0; i < count; i++) insertNode(root, i);
+
+      // 父格总比孩子先分配。每帧一次写好跳过子树后的下一个格子，
+      // 保持 0..3 的遍历和浮点累加顺序，每个节点求力无需再反复压栈。
+      qNext[root] = -1;
+      for (let q = 0; q < cellCount; q++) {
+        if (qFirst[q] !== -2) continue;
+        let next = qNext[q];
+        for (let i = 3; i >= 0; i--) {
+          const child = qChild[q * 4 + i];
+          if (child < 0) continue;
+          qNext[child] = next;
+          next = child;
+        }
+        qFirst[q] = ~next; // 叶格存第一个节点，分支格用负数存第一个孩子。
+      }
       return root;
     }
 
@@ -197,29 +216,34 @@
         px[i] = p.x; py[i] = p.y; pr[i] = p.r;
       }
       const root = buildTree();
-      if (visitStack.length < cellCount + 4) {
-        visitStack = new Int32Array(Math.max(visitStack.length * 2, cellCount + 4));
-      }
       // 将可能扩容的池数组绑定到局部变量，避免热循环中反复读取闭包槽位。
-      const lqx = qx, lqy = qy, lqSize = qSize;
-      const lqCx = qCx, lqCy = qCy, lqMaxR = qMaxR;
-      const lqMass = qMass, lqFirst = qFirst, lqChild = qChild;
-      const lStack = visitStack;
+      const cells = geometry;
+      const lqMass = qMass, lqFirst = qFirst, lqNext = qNext;
       const center = -options.centerStrength * 0.10 * alpha;
       const repelAlpha = alpha * options.repelStrength;
       const alphaOverlap = alpha * 0.42;
 
-      for (let i = 0; i < count; i++) {
+      // 同一叶区的节点相邻求力，提高缓存命中。各自只写 ax[i]/ay[i]，受力
+      // 只读同一帧的位置快照，单个节点的累加次序不变。
+      let cursor = 0;
+      for (let cell = root; cell !== -1;) {
+        const first = lqFirst[cell];
+        if (first < 0) { cell = ~first; continue; }
+        for (let j = first; j !== -1; j = nodeNext[j]) spatialOrder[cursor++] = j;
+        cell = lqNext[cell];
+      }
+      for (let at = 0; at < count; at++) {
+        const i = spatialOrder[at];
         const p = nodes[i];
         const nix = px[i], niy = py[i], nir = pr[i];
         let fx = nix * center, fy = niy * center;
-        if (root >= 0 && (!pinned(p.fx) || !pinned(p.fy))) {
-          let sp = 0;
-          lStack[sp++] = root;
-          while (sp > 0) {
-            const q = lStack[--sp];
+        if (!pinned(p.fx) || !pinned(p.fy)) {
+          let next = root;
+          while (next !== -1) {
+            const q = next;
+            next = lqNext[q];
             const first = lqFirst[q];
-            if (first !== -2) {
+            if (first >= 0) {
               for (let j = first; j !== -1; j = nodeNext[j]) {
                 if (i === j) continue;
                 let dx = nix - px[j], dy = niy - py[j];
@@ -237,15 +261,16 @@
               }
               continue;
             }
-            const dx = nix - lqCx[q], dy = niy - lqCy[q], d2 = dx * dx + dy * dy;
-            const size = lqSize[q];
+            const g = q * STRIDE;
+            const dx = nix - cells[g + CX], dy = niy - cells[g + CY], d2 = dx * dx + dy * dy;
+            const size = cells[g + SIZE];
             if (size * size < theta2 * d2) {
               // 只近似足够远的格子。与当前节点的碰撞圆相交的格子必须逐叶处理，
               // 同时保证当前节点不被它自己所在格子的总质量排斥。
-              const rx = lqx[q], ry = lqy[q];
+              const rx = cells[g + X], ry = cells[g + Y];
               const xGap = nix < rx ? rx - nix : (nix > rx + size ? nix - rx - size : 0);
               const yGap = niy < ry ? ry - niy : (niy > ry + size ? niy - ry - size : 0);
-              const rad = lqMaxR[q] + nir + padding;
+              const rad = cells[g + MAX_R] + nir + padding;
               if (xGap * xGap + yGap * yGap > rad * rad) {
                 const denom = d2 > minDist2 ? d2 : minDist2;
                 const f = repelAlpha * lqMass[q] / (denom * Math.sqrt(d2));
@@ -253,12 +278,7 @@
                 continue;
               }
             }
-            const base = q << 2;
-            // 倒序入栈以保持与 0..3 顺序遍历完全一致的浮点累加次序。
-            const c3 = lqChild[base + 3]; if (c3 !== -1) lStack[sp++] = c3;
-            const c2 = lqChild[base + 2]; if (c2 !== -1) lStack[sp++] = c2;
-            const c1 = lqChild[base + 1]; if (c1 !== -1) lStack[sp++] = c1;
-            const c0 = lqChild[base];     if (c0 !== -1) lStack[sp++] = c0;
+            next = ~first;
           }
         }
         ax[i] = fx; ay[i] = fy;

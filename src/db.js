@@ -236,6 +236,20 @@ function openDatabase(dbPath, { logger = console } = {}) {
       FROM tasks JOIN notes ON notes.path = tasks.path
       ORDER BY tasks.path, tasks.line
     `),
+    todayCounts: db.prepare(`
+      SELECT (SELECT count(*) FROM tasks) AS total,
+             (SELECT count(*) FROM tasks WHERE done = 0) AS open,
+             (SELECT max(due) FROM (
+                SELECT due FROM tasks WHERE done = 0 AND due > ? ORDER BY due LIMIT ?
+             )) AS upcomingEnd
+    `),
+    todayTasks: db.prepare(`
+      SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
+             notes.title_raw AS noteTitle, notes.section, notes.hash
+      FROM tasks JOIN notes ON notes.path = tasks.path
+      WHERE tasks.done = 0 AND tasks.due <= ?
+      ORDER BY tasks.path, tasks.line
+    `),
     countOverdueTasks: db.prepare(`SELECT count(*) FROM tasks WHERE done = 0 AND due IS NOT NULL AND due < ?`).pluck(),
     hasAnyTask: db.prepare(`SELECT 1 FROM tasks LIMIT 1`).pluck(),
     hasKnowledgeNote: db.prepare(`SELECT 1 FROM notes WHERE section != 'calendar' LIMIT 1`).pluck(),
@@ -461,6 +475,15 @@ function openDatabase(dbPath, { logger = console } = {}) {
       for (let i = 0; i < rows.length; i += 1) rows[i].done = rows[i].done === 1;
       return rows;
     },
+
+    // 今日页的总数与明细取同一快照。索引只用来确定日期范围，同一天的
+    // 待办全部保留，交给原排序比较路径、行号，不能在 SQL 中直接截断。
+    listTodayTasks: db.transaction((today, forecastEnd, upcomingLimit) => {
+      const { total, open, upcomingEnd } = statements.todayCounts.get(today, upcomingLimit);
+      const rows = statements.todayTasks.all(upcomingEnd > forecastEnd ? upcomingEnd : forecastEnd);
+      for (const row of rows) row.done = false;
+      return { total, open, rows };
+    }),
 
     /** 某个分区里带状态的条目，供 E6 看板使用。 */
     listItems(section) {

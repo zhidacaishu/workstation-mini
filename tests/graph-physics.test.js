@@ -49,6 +49,25 @@ test('Barnes–Hut 远簇的斥力接近成对精确解，不含测试节点自�
   assert.ok(Math.hypot(dx - p.x, dy - p.y) < 0.005 * Math.hypot(dx, dy));
 });
 
+test('极近点分布在多个象限时，四叉树扩容后仍逐个计算碰撞范围内的节点', () => {
+  const sources = Array.from({ length: 32 }, (_, i) => {
+    const k = Math.floor(i / 2);
+    return { id: i, fx: 4 * (k % 4) - 6 + (i % 2) * 0.0001, fy: 4 * Math.floor(k / 4) - 6, r: 1 };
+  });
+  const sim = createSimulation([...sources, { id: '中心', x: 0.25, y: 0, r: 8 }], [], { centerStrength: 0 });
+  sim.tick();
+  let x = 0.25, y = 0;
+  for (const { fx, fy } of sources) {
+    const dx = 0.25 - fx, dy = -fy;
+    const d = Math.hypot(dx, dy);
+    const f = (defaults.repelStrength / Math.max(64, d * d) + 0.42 * (12 - d)) / d;
+    x += dx * f * 0.5; y += dy * f * 0.5;
+  }
+  const center = byId(sim, '中心');
+  assert.ok(Math.hypot(center.x - x, center.y - y) < 1e-10);
+  assertFinite(sim.settle(10));
+});
+
 test('重合与极近点可确定性分开；软碰撞为不同半径和自定义软化距离留白', () => {
   const pair = [{ id: 'a', x: 0, y: 0, r: 22 }, { id: 'b', x: 0, y: 0, radius: 18 }];
   const sim = createSimulation(pair, [], { repelStrength: 50, minDist: 100 });
