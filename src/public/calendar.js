@@ -53,6 +53,8 @@
     const nextMonth = parts.calendar.dataset.month || '';
     const sameMonth = nextMonth === prevMonth;
     const newDay = parts.date;
+    const previousDay = calendar.querySelector('[aria-current="date"]')?.dataset.calendarDay;
+    const dayChanged = previousDay !== newDay;
     // 通常同月只有两个格子的选中态变化。保留网格、滚动位置和键盘焦点。
     for (const cell of calendar.querySelectorAll('[aria-current="date"], [data-calendar-day="' + newDay + '"]')) {
       const selected = cell.dataset.calendarDay === newDay;
@@ -70,7 +72,16 @@
         window.workstationMotion?.enter?.(grid, { x: dir * 10, y: 0 });
       }
     }
+    if (sameMonth && dayChanged) {
+      const number = workspace.querySelector('[aria-current="date"] .calday-num');
+      window.workstationMotion?.pulse?.(number, { scale: 1.09, duration: 180 });
+    }
     const header = document.querySelector('.plan-header');
+    // 同月切日时标题和月份按钮不动，保留键盘焦点。
+    if (sameMonth) {
+      const selector = '.plan-view-switch [aria-current="page"]';
+      header.querySelector(selector).href = parts.header.querySelector(selector).getAttribute('href');
+    }
     if (!header.isEqualNode(parts.header)) header.replaceWith(parts.header);
     const badge = document.querySelector('[data-nav="plan"]');
     if (!badge.isEqualNode(parts.badge)) badge.replaceChildren(...parts.badge.childNodes);
@@ -80,7 +91,11 @@
       }
     } else {
       workspace.querySelector('.plan-day-detail').replaceWith(parts.detail);
-      window.workstationMotion?.enter?.(parts.detail, { y: 5, duration: window.workstationMotion.DUR?.fast });
+      if (dayChanged) {
+        window.workstationMotion?.animate?.(parts.detail, [
+          { opacity: 0.72, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }
+        ], { duration: 150 });
+      }
     }
     if (!keepTasks) plan.refreshTasks();
     syncNoteControls();
@@ -155,7 +170,7 @@
 
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const link = event.target.closest('[data-calendar-day], .plan-month-nav a, .plan-view-switch [aria-current="page"]');
+    const link = event.target.closest('[data-calendar-day], .plan-month-nav a[href], .plan-view-switch [aria-current="page"]');
     if (!link || !renderedEntry) return;
     event.preventDefault();
     selectDate(link.href, false);

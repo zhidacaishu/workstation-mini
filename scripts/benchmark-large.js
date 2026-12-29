@@ -294,8 +294,14 @@ async function log(root, undoLog = false) {
   let index = 0;
   const now = () => new Date(Date.UTC(2026, 10, 15, 12, 0, index));
   const service = createReviewService({ vaultDir: root, device: 'pc', now });
+  global.gc();
+  const before = process.memoryUsage().heapUsed;
+  const start = performance.now();
   const initial = await service.readSnapshot();
+  const loadMs = round(performance.now() - start);
   assert.equal(initial.withStates()[0].state.reviewCount, 40);
+  global.gc();
+  console.log(JSON.stringify({ name: 'logLoad', loadMs, heapDeltaMiB: mib(process.memoryUsage().heapUsed - before) }));
   await measure('longLog', 40, async () => {
     const id = ids[index++];
     const saved = await service.answer(id, 3, 1000, 'answer-' + index);
@@ -370,7 +376,7 @@ async function overview() {
 }
 
 // 跟踪多年积累的已完成、无期限和远期待办。记录今日页实际使用的完整快照。
-async function today(root) {
+async function today(root, calendar = false) {
   const { openDatabase } = require('../src/db');
   const { createAggregator } = require('../src/aggregate');
   const db = openDatabase(':memory:');
@@ -388,6 +394,17 @@ async function today(root) {
         { batch: true });
       }
     });
+    if (calendar) {
+      const from = '2026-11-30', to = '2027-01-10';
+      const full = () => {
+        const tasks = db.listTasks();
+        return { rows: tasks.filter(t => t.due >= from && t.due <= to), undatedCount: tasks.filter(t => !t.due).length };
+      };
+      const select = () => db.listCalendarTasks ? db.listCalendarTasks(from, to) : full();
+      assert.deepEqual(select(), full());
+      await measure('calendarTasks', 20, select);
+      return;
+    }
     const aggregate = createAggregator({ config: { notesDir: root, vaultDir: root, device: 'pc' }, db, now });
     await measure('todayTasks', 20, async () => {
       const value = await aggregate.today();
@@ -427,7 +444,7 @@ function load() {
 
 const cases = {
   cards, interleaved: root => cards(root, true), restore, peer, index, tasks, undo, search,
-  late: () => search(null, true), diff, log, logUndo: root => log(root, true), overview, today, graphData, load
+  late: () => search(null, true), diff, log, logUndo: root => log(root, true), overview, today, calendar: root => today(root, true), graphData, load
 };
 async function main() {
   const mode = process.argv[2];

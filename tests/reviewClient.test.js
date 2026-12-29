@@ -609,3 +609,28 @@ test('第一张重试时继续作答，撤销目标仍是最后落盘的第二�
   ]);
   assert.equal(ui.elements.get('review-front').innerHTML, '第二张');
 });
+
+test('连续评分仅采用当前步骤的角标，前一步迟到时重新核验', async () => {
+  const first = deferred(), second = deferred();
+  const answers = [first, second];
+  const ui = await loadReview(url => {
+    assert.equal(url, '/review/answer');
+    return answers.shift().promise;
+  }, [CARD, { ...CARD, id: 'deck/b' }, { ...CARD, id: 'deck/c' }]);
+  const calls = [];
+  ui.window.workstationReviewCounts = {
+    refresh: () => calls.push('refresh'),
+    afterAnswer: counts => calls.push(counts.due)
+  };
+  ui.reveal();
+  const a = ui.rate(3);
+  ui.reveal();
+  const b = ui.rate(3);
+  first.resolve({ ok: true, json: async () => ({ counts: { due: 2, fresh: 0 } }) });
+  await a;
+  assert.deepEqual(calls, ['refresh']);
+  second.resolve({ ok: true, json: async () => ({ counts: { due: 1, fresh: 0 } }) });
+  await b;
+  assert.deepEqual(calls, ['refresh', 1]);
+  assert.equal(ui.elements.get('review-remaining').textContent, '1');
+});

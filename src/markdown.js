@@ -540,6 +540,21 @@ function readingTokens(visible, resolve, env, { title, readOnly, anchors = true 
   return tokens;
 }
 
+// 先整篇解析，再按顶层块输出。引用定义、列表结构和跨公式宏仍共享同一份上下文，
+// 编辑器可以比较前后两份渲染结果，保留没有变化的 DOM。
+function renderPreviewBlocks(body, resolve, { notePath, today }) {
+  const env = { notePath, images: true, today, taskToggle: false };
+  const tokens = readingTokens(stripMachineDirectives(body), resolve, env, { readOnly: true, anchors: false });
+  const blocks = [];
+  let start = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].level !== 0 || tokens[i].nesting > 0) continue;
+    blocks.push(md.renderer.render(tokens.slice(start, i + 1), md.options, env));
+    start = i + 1;
+  }
+  return blocks;
+}
+
 // 摘录取正文块的行区间，跳转则用真正获得 id 的元素。紧凑列表段落本身隐藏，
 // 继承 li 的锚点；表格单元格没有 map，用 tr 切摘录、用 table 的 id 跳转。
 function readingContextBlocks(visible, resolve, { notePath = '', title = '', readOnly = false } = {}) {
@@ -616,4 +631,4 @@ function firstMarkdownHeading(body) {
   return index < 0 ? '' : tokens[index + 1].content.trim();
 }
 
-module.exports = { firstMarkdownHeading, renderMarkdown, readingContextBlocks, replaceWikilinks, escapeMarkdownText, resolveResourceHref, listTaskItems };
+module.exports = { firstMarkdownHeading, renderMarkdown, renderPreviewBlocks, readingContextBlocks, replaceWikilinks, escapeMarkdownText, resolveResourceHref, listTaskItems };

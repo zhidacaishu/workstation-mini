@@ -298,6 +298,31 @@ test('POST /api/preview：和阅读页同一套渲染；属性区没写完时只
   } finally { await ctx.cleanup(); }
 });
 
+test('分块预览与整篇渲染一致，保留跨段引用、全局公式宏和嵌套结构', async () => {
+  const ctx = await setup({ notes: { 'inbox/引用.md': '# 已有笔记\n' } });
+  try {
+    const raw = [
+      '---\ntitle: 草稿\n---\n# 开头', '见 [[引用]] 与 [链接][目标]。', '$\\gdef\\sample{z}$',
+      '> 外层\n>\n> - 内层\n>   - [ ] 任务 @2026-01-01', '---',
+      '$$\n\\sample^2\n$$', '列一 | 列二\n---|---\n一 | 二', '```js\nconst x = 1;\n```',
+      '<script>危险</script>', '[目标]: https://example.org'
+    ].join('\n\n');
+    const preview = blocks => request(ctx.app).post('/api/preview')
+      .send({ path: 'research/草稿.md', raw, blocks }).expect(200);
+    const full = (await preview(false)).body.html;
+    const { blocks } = (await preview(true)).body;
+    assert.equal(blocks.join(''), full);
+    assert.equal(blocks.length, 9);
+    assert.match(blocks[1], /class="wikilink"/);
+    assert.match(blocks[1], /href="https:\/\/example.org/);
+    assert.match(blocks[3], /<blockquote>[\s\S]*task-box[\s\S]*<\/blockquote>/);
+    assert.match(blocks[5], /class="katex"/);
+    assert.doesNotMatch(blocks[8], /<script>/);
+    const empty = await request(ctx.app).post('/api/preview').send({ raw: '', blocks: true }).expect(200);
+    assert.deepEqual(empty.body, { blocks: [] });
+  } finally { await ctx.cleanup(); }
+});
+
 test('GET /api/link-suggest：文件名唯一时只给文件名，重名给完整路径，月历备注排后面', async () => {
   const ctx = await setup({ notes: {
     'inbox/排队论读书笔记.md': '# 排队论读书笔记\n',

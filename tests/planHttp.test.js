@@ -249,3 +249,124 @@ test('计划页显式选的日期照旧按所选的写', async t => {
   await request(app).post('/plan/tasks').type('form').send({ text: '下周的事', due: '2026-10-31', returnTo: '/plan?view=list' }).expect(302);
   assert.deepEqual(db.listTasks().map(task => [task.title, task.due]), [['下周的事', '2026-10-31']]);
 });
+
+test('月历只发送选中日备注，标记跟随外部改写和删除，始终读取最新保存凭据', async t => {
+  const { app, config } = await setup(t);
+  const dir = path.join(config.notesDir, 'calendar');
+  await fs.mkdir(dir, { recursive: true });
+  const file = day => path.join(dir, '2026-10-' + day + '.md');
+  const write = (day, text) => fs.writeFile(file(day), text);
+  const month = async () => (await request(app).get('/plan?view=calendar&date=' + TODAY).expect(200)).text;
+  const marked = html => [...html.matchAll(/aria-label="2026-10-(\d\d)，有备注/g)].map(match => match[1]);
+  await write(23, '邻日正文不应出现在月历里');
+  await write(24, '当天的正文');
+  await write(25, '---\ntitle: 仅有标题\n---\n  \n');
+  await write(26, '---\ntitle: [\n---\n');
+  await write(27, ' \n\t');
+  const first = await month();
+  assert.deepEqual(marked(first), ['23', '24', '26']);
+  assert.match(first, /当天的正文/);
+  assert.doesNotMatch(first, /邻日正文不应出现在月历里|仅有标题/);
+  await fs.rm(file(23));
+  await write(24, '修改的正文');
+  await write(25, '新增的正文');
+  await write(26, '\n');
+  const next = await month();
+  assert.deepEqual(marked(next), ['24', '25']);
+  assert.match(next, /修改的正文/);
+  assert.doesNotMatch(next, /新增的正文|当天的正文/);
+  const note = await readNote(config.notesDir, 'calendar/' + TODAY + '.md');
+  assert.equal(next.match(/name="expectedHash" value="([^"]+)"/)[1], note.hash);
+  assert.ok(!first.includes(note.hash));
+});
+
+test('慢读取跨过时间戳保护期，仍会复查同一时间刻度内改写的邻日备注，稳定后才复用标记', async t => {
+  const { app, config } = await setup(t);
+  const file = path.join(config.notesDir, 'calendar', '2026-10-23.md');
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, 'a');
+  const { lstat, open } = fs;
+  const stamp = await lstat(file, { bigint: true });
+  let now = Number(stamp.ctimeNs / 1000000n);
+  let reads = 0;
+  t.mock.method(Date, 'now', () => now);
+  // 模拟时间戳只有秒级精度的卷。外部等长改写没有改变文件签名。
+  t.mock.method(fs, 'lstat', async (name, options) => name === file && options?.bigint ? stamp : lstat(name, options));
+  t.mock.method(fs, 'open', async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name === file && ++reads === 1) {
+      const readFile = handle.readFile.bind(handle);
+      handle.readFile = async (...params) => {
+        const content = await readFile(...params);
+        await fs.writeFile(file, ' ');
+        now += 3000;
+        return content;
+      };
+    }
+    return handle;
+  });
+  const month = async () => (await request(app).get('/plan?view=calendar&date=' + TODAY).expect(200)).text;
+  assert.match(await month(), /2026-10-23，有备注/);
+  assert.doesNotMatch(await month(), /2026-10-23，有备注/);
+  assert.doesNotMatch(await month(), /2026-10-23，有备注/);
+  assert.equal(reads, 2);
+});
+
+test('月历只取选中六周的未完成待办，含首尾两日，顺序、来源及未排期数量与全量筛选一致', async t => {
+  const { config, db, indexer, app } = await setup(t);
+  const from = '2026-11-30', to = '2027-01-10';
+  for (const name of ['b', 'a']) {
+    await writeNote(config.notesDir, name + '.md', { body: [
+      '- [ ] 更早 @2026-11-29', '- [ ] 首日 @' + from, '- [ ] 同日第二项 @' + from, '- [ ] 末日 @' + to,
+      '- [ ] 更晚 @2027-01-11', '- [ ] 待安排', '- [x] 已完成', '- [x] 已完成的首日事项 @' + from
+    ].join('\n') });
+  }
+  await indexer.scan();
+  const rows = db.listTasks().filter(task => task.due >= from && task.due <= to);
+  assert.equal(rows.length, 6);
+  assert.deepEqual(db.listCalendarTasks(from, to), { rows, undatedCount: 2 });
+  const html = (await request(app).get('/plan?view=calendar&month=2026-12&date=' + from).expect(200)).text;
+  assert.match(html, /另有 2 项未安排日期/);
+  assert.match(html, /2026-11-30，4 个截止事项/);
+  assert.match(html, /2027-01-10，2 个截止事项/);
+  assert.doesNotMatch(html, /已完成的首日事项|更早|更晚/);
+});
+
+test('首尾年份的六周网格跨出四位年份时，仍能选中当月日期并看到待办和项目', async t => {
+  const { config, app, indexer } = await setup(t);
+  const dates = ['1000-01-01', '1000-01-23', '9999-12-01', '9999-12-31'];
+  await writeNote(config.notesDir, 'work.md', {
+    body: dates.map(date => `- [ ] 任务${date} @${date}`).join('\n')
+  });
+  for (const date of dates) {
+    await writeNote(config.notesDir, `experiments/${date}.md`, {
+      data: { title: '项目' + date, deadline: date, status: 'running' }, body: '项目正文'
+    });
+  }
+  await indexer.scan();
+  for (const date of dates) {
+    const { text } = await request(app).get('/plan?view=calendar&date=' + date).expect(200);
+    assert.equal(text.match(/class="calday[ "]/g).length, 42);
+    const days = [...text.matchAll(/data-calendar-day="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(days.length, date.startsWith('1000') ? 40 : 33);
+    assert.ok(days.every(day => /^\d{4}-\d{2}-\d{2}$/.test(day)));
+    assert.ok(text.includes(`aria-label="${date}，2 个截止事项" aria-current="date"`), date);
+    const detail = text.slice(text.indexOf('<aside class="plan-day-detail'));
+    assert.ok(detail.includes('任务' + date), date);
+    assert.ok(detail.includes('项目' + date), date);
+    assert.ok(detail.includes(`name="date" value="${date}"`), date);
+  }
+});
+
+test('仅支持 listTasks 的数据库也能读取月历的未完成待办和未排期数量', async t => {
+  const ctx = await setup(t);
+  await seedTasks(ctx);
+  const db = { ...ctx.db, listCalendarTasks: undefined };
+  const app = createApp(ctx.config, { db, indexer: ctx.indexer, now: () => NOW });
+  const route = '/plan?view=calendar&date=' + TODAY;
+  const expected = (await request(ctx.app).get(route).expect(200)).text;
+  const actual = (await request(app).get(route).expect(200)).text;
+  assert.equal(actual, expected);
+  assert.match(actual, /另有 1 项未安排日期/);
+  assert.doesNotMatch(actual, /已完成的任务/);
+});

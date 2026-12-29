@@ -55,8 +55,8 @@ function setup(results) {
   }
   const window = Object.assign(element(), { innerWidth: 1280, innerHeight: 800, matchMedia: () => ({ matches: false, addEventListener() {} }) });
   const context = {
-    window, document, Event, getComputedStyle: () => ({}),
-    fetch: async () => ({ ok: true, json: async () => ({ results }) }),
+    window, document, Event, AbortController, getComputedStyle: () => ({}),
+    fetch: typeof results === 'function' ? results : async () => ({ ok: true, json: async () => ({ results }) }),
     setTimeout, clearTimeout, URLSearchParams, encodeURIComponent
   };
   vm.runInNewContext(SCRIPT, context);
@@ -166,4 +166,50 @@ test('上下键选补全项不会被松键重算打断，回车写入选中的�
   const enter = c.key('Enter');
   assert.equal(enter.defaultPrevented, true);
   assert.equal(c.area.value, '见 [[排序算法]]');
+});
+
+test('连续输入会取消旧补全，等待时点击和回车都不能写入上一轮候选', async () => {
+  const requests = [];
+  const c = setup((url, { signal }) => new Promise(resolve => {
+    requests.push({ signal, finish: results => resolve({ ok: true, json: async () => ({ results }) }) });
+  }));
+  await c.type('见 [[排');
+  requests[0].finish(RESULTS);
+  await c.tick();
+  const list = c.popup();
+  assert.equal(list.hidden, false);
+  await c.type('序');
+  assert.equal(list.getAttribute('aria-busy'), 'true');
+  assert.equal(c.area.getAttribute('aria-activedescendant'), null);
+  assert.equal(c.key('Enter').defaultPrevented, false);
+  list.dispatchEvent({ type: 'mousedown', preventDefault() {}, target: { closest: () => list.children[0] } });
+  assert.equal(c.area.value, '见 [[排序');
+  await c.type('算');
+  assert.ok(requests[1].signal.aborted);
+  requests[1].finish(RESULTS);
+  await c.tick();
+  assert.equal(c.key('Enter').defaultPrevented, false);
+  requests[2].finish([RESULTS[1]]);
+  await c.tick();
+  assert.equal(list.getAttribute('aria-busy'), null);
+  assert.equal(c.key('Enter').defaultPrevented, true);
+  assert.equal(c.area.value, '见 [[排序算法]]');
+});
+
+test('关闭过的补全再次等待时，Esc 取消请求且迟到的响应不会重开', async () => {
+  const requests = [];
+  const c = setup((url, { signal }) => new Promise(resolve => {
+    requests.push({ signal, finish: () => resolve({ ok: true, json: async () => ({ results: RESULTS }) }) });
+  }));
+  await c.type('[[排');
+  requests[0].finish();
+  await c.tick();
+  c.key('Escape');
+  await c.type('序');
+  assert.equal(c.key('Escape').defaultPrevented, true);
+  assert.equal(requests[1].signal.aborted, true);
+  requests[1].finish();
+  await c.tick();
+  assert.equal(c.popup().hidden, true);
+  assert.equal(c.area.value, '[[排序');
 });

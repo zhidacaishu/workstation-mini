@@ -585,3 +585,56 @@ test('跨午夜只在今日页重新可见或聚焦时刷新，有未提交的�
     }
   }
 });
+
+test('评分角标取消旧轮询，按到期时间复核，在窗口隐藏或离开时停下', async () => {
+  const script = await fs.readFile(path.join(__dirname, '../src/public/review-counts.js'), 'utf8');
+  const handlers = {};
+  const addEventListener = (name, fn) => { handlers[name] = fn; };
+  const number = { nodeType: 3, data: '3' };
+  const badge = { title: '3 张到期', childNodes: [{}, number, {}], removeAttribute() {} };
+  const nav = { querySelector: () => badge };
+  const document = {
+    body: { dataset: { pagePath: '/review' } }, hidden: false, addEventListener,
+    querySelector: selector => selector === '[data-nav="review"]' ? nav : null
+  };
+  const window = { addEventListener };
+  const timers = new Map();
+  const requests = [];
+  const now = Date.UTC(2026, 11, 30);
+  vm.runInNewContext(script, {
+    document, window, AbortController, Date: class extends Date { static now() { return now; } },
+    setTimeout(fn, ms) { const id = {}; timers.set(id, ms); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    fetch(url, { signal }) {
+      assert.equal(url, '/api/review-counts');
+      return new Promise(resolve => requests.push({ resolve, signal }));
+    }
+  });
+  const stale = handlers.pageshow();
+  window.workstationReviewCounts.afterAnswer({ due: 2, fresh: 5, nextDue: new Date(now + 3400).toISOString() });
+  assert.equal(requests.length, 1, '已有评分结果时不另发请求');
+  assert.ok(requests[0].signal.aborted);
+  requests[0].resolve({ ok: true, json: async () => ({ due: 9, fresh: 0 }) });
+  await stale;
+  assert.equal(number.data, '2');
+  assert.deepEqual([...timers.values()], [3400]);
+  const retry = window.workstationReviewCounts.afterAnswer();
+  requests[1].resolve({ ok: false });
+  await retry;
+  assert.equal(number.data, '2');
+  assert.deepEqual([...timers.values()], [60000]);
+  document.hidden = true;
+  await handlers.visibilitychange();
+  assert.equal(timers.size, 0);
+  document.hidden = false;
+  const visible = handlers.visibilitychange();
+  requests[2].resolve({ ok: true, json: async () => ({ due: 4, fresh: 0 }) });
+  await visible;
+  assert.equal(number.data, '4');
+  const last = handlers.focus();
+  handlers.pagehide();
+  assert.ok(requests[3].signal.aborted);
+  requests[3].resolve({ ok: false });
+  await last;
+  assert.equal(timers.size, 0);
+});

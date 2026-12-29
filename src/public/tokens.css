@@ -192,8 +192,10 @@
   --knob: #ffffff;
   --shadow-knob: 0 1px 2px rgba(16, 24, 40, 0.24);
 
-  --font-sans: "Geist Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
-  --font-mono: "Geist Mono Variable", "Noto Sans SC Variable", ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+  /* 优先复用系统中文字体，避免每次换页都解码一批中文字体分片。缺字时仍有随包字体兜底。 */
+  --font-cjk: "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC Variable";
+  --font-sans: "Geist Variable", var(--font-cjk), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", var(--font-cjk), ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
 
   /* 动效系统：三个窗口与所有对话框共用同一套曲线与节奏。
      - standard：常规悬停、配色、聚焦与状态切换

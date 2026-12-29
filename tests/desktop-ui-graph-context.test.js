@@ -492,6 +492,98 @@ test('图谱实心节点在各焦点下只画一层，悬停别处保留选中�
   assert.deepEqual(errors, []);
 });
 
+async function largeReducedMotionGraph(page) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const nodes = Array.from({ length: 420 }, (_, i) => ({
+    id: 'research/' + i + '.md', type: 'note', title: '笔记' + i, section: 'research',
+    inDegree: 1, outDegree: 1, degree: 2
+  }));
+  const edges = nodes.map((node, i) => ({ source: node.id, target: nodes[(i + 1) % nodes.length].id, type: 'link' }));
+  await page.route('**/api/graph', route => route.fulfill({ json: {
+    nodes, edges, sections: [{ id: 'research', label: '研究' }], cardsAvailable: false
+  } }));
+}
+
+test('减少动态效果的大图在后台计算，重排中可以搜索、替换筛选、重新布局', { timeout: 30000 }, async t => {
+  const { page, visit, errors } = await launch(t, false, { [target]: ['中心', '正文', []] });
+  await largeReducedMotionGraph(page);
+  await visit('/graph');
+  await graphReady(page);
+  const graph = page.locator('[data-graph]');
+  await page.waitForFunction(() => !document.querySelector('[data-graph]').hasAttribute('aria-busy'));
+  const result = await graph.evaluate(el => {
+    const layout = el.querySelector('[data-graph-tool="layout"]');
+    const search = el.querySelector('.graph-search input');
+    const filter = el.querySelector('.graph-sections button');
+    layout.click();
+    const queued = el.getAttribute('aria-busy');
+    search.value = '笔记11';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    const count = el.querySelector('.graph-search-count').textContent;
+    filter.click();
+    const empty = [el.dataset.nodeCount, el.hasAttribute('aria-busy')];
+    filter.click();
+    layout.click();
+    return { queued, count, empty, restored: el.dataset.nodeCount };
+  });
+  assert.deepEqual(result, { queued: 'true', count: '11 个', empty: ['0', false], restored: '420' });
+  await page.waitForFunction(() => !document.querySelector('[data-graph]').hasAttribute('aria-busy'));
+  await page.locator('.graph-search input').press('Enter');
+  assert.equal(await page.locator('.graph-selection strong').innerText(), '笔记11');
+  assert.equal(await graph.getAttribute('data-edge-count'), '420');
+  assert.deepEqual(errors, []);
+});
+
+test('大图重排中按住再拖动仍跟随指针，换图后不保留旧坐标的悬浮提示', { timeout: 30000 }, async t => {
+  const { page, visit, errors } = await launch(t, false, { [target]: ['中心', '正文', []] });
+  await largeReducedMotionGraph(page);
+  await page.setViewportSize({ width: 1180, height: 760 });
+  const paint = await recordGraphPaint(page);
+  // 让布局任务恰好在按下和第一次移动之间执行，不依赖机器快慢。
+  await page.addInitScript(() => {
+    const pending = [], post = scheduler.postTask.bind(scheduler);
+    scheduler.postTask = (fn, options) => options?.priority === 'background' ? pending.push(fn) : post(fn, options);
+    window.flushLayout = () => {
+      if (!pending.length) throw new Error('没有排队的后台布局');
+      for (let i = 0; pending.length; i++) {
+        if (i > 400) throw new Error('布局任务未收敛');
+        pending.shift()();
+      }
+      scheduler.postTask = post;
+    };
+  });
+  const tip = page.locator('.graph-tooltip');
+  const hover = async () => {
+    await page.mouse.move(5, 5);
+    await visit('/graph');
+    await graphReady(page);
+    const frame = await paint(420, []);
+    const node = frame.nodes[145];
+    await page.mouse.move(frame.x + node.x, frame.y + node.y);
+    await tip.waitFor({ state: 'visible' });
+    return { frame, node, title: await tip.locator('strong').innerText() };
+  };
+  const { frame, node, title } = await hover();
+  await page.mouse.down();
+  await page.evaluate(() => window.flushLayout());
+  await page.mouse.move(frame.x + node.x + 12, frame.y + node.y);
+  const moved = (await paint(420, [title])).nodes[145];
+  await page.mouse.up();
+  const offset = Math.hypot(moved.x - node.x - 12, moved.y - node.y);
+  assert.ok(offset < 1, '节点偏离指针 ' + offset + ' px');
+  await page.waitForFunction(() => !document.querySelector('[data-graph]').hasAttribute('aria-busy'));
+  await hover();
+  await page.evaluate(() => window.flushLayout());
+  assert.equal(await tip.isHidden(), true);
+  const clicked = await hover();
+  await page.mouse.down();
+  await page.evaluate(() => window.flushLayout());
+  await page.mouse.up();
+  await page.waitForFunction(() => !document.querySelector('[data-graph]').hasAttribute('aria-busy'));
+  assert.equal(await page.locator('.graph-selection strong').innerText(), clicked.title);
+  assert.deepEqual(errors, []);
+});
+
 test('图谱刷新期间打开节点列表，刷新后选择的节点只绘制一个标题', { timeout: 30000 }, async t => {
   const { page, visit, errors } = await launch(t, false, {
     [target]: ['甲笔记', '独立笔记', []],

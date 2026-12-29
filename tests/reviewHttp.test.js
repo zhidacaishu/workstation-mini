@@ -197,6 +197,7 @@ test('连续两次选「忘了」，评分返回的间隔与恢复同一轮一�
   let previous = initial;
   for (const eventId of ['again-1', 'again-2']) {
     const { body } = await answer(eventId, 1);
+    assert.deepEqual(body.counts, (await request(ctx.app).get('/api/review-counts').expect(200)).body);
     const restored = await request(ctx.app).post('/api/review-round').send({ ids: [cardId] }).expect(200);
     const [card] = restored.body.cards;
     assert.deepEqual(body.intervals, card.intervals);
@@ -208,6 +209,8 @@ test('连续两次选「忘了」，评分返回的间隔与恢复同一轮一�
   current = new Date(FIXED_NOW.getTime() + 86400000);
   const retried = await answer('again-2', 1);
   assert.equal(retried.body.duplicate, true);
+  assert.deepEqual(retried.body.counts, (await request(ctx.app).get('/api/review-counts').expect(200)).body);
+  assert.equal(retried.body.counts.due, 1, '隔天重试取当前角标');
   assert.deepEqual(retried.body.intervals, previous.intervals, '重试沿用落盘时间');
 });
 
@@ -220,6 +223,7 @@ test('注入只返回全量卡片的复习服务时，恢复和评分仍按指�
   const app = createApp(ctx.config, { db: ctx.db, indexer: ctx.indexer, now, review });
   const cardId = 'demo/B';
   const { body } = await request(app).post('/review/answer').send({ cardId, rating: 3, eventId: 'score-b' }).expect(200);
+  assert.equal(body.counts, undefined);
   const updated = (await review.withStates()).find(card => card.id === cardId);
   const expected = previewIntervals(updated.state, FIXED_NOW);
   assert.deepEqual(body.intervals, expected.intervals);
@@ -228,6 +232,36 @@ test('注入只返回全量卡片的复习服务时，恢复和评分仍按指�
     for (const preview of [true, false]) {
       const restored = await request(app).post('/api/review-round').send({ ids, preview }).expect(200);
       assert.deepEqual(restored.body.cards.map(card => card.id), ids);
+    }
+  }
+});
+
+test('评分写入后兼容部分复习快照和异步计数，角标读取失败不影响保存确认', async t => {
+  const ctx = await setup({ cards: { 'demo.md': '## A\n答案 A\n\n## B\n答案 B\n' } });
+  t.after(ctx.cleanup);
+  const now = () => FIXED_NOW;
+  const service = createReviewService({ vaultDir: ctx.vaultDir, device: 'desktop', now });
+  const cardId = 'demo/B';
+  const cases = [
+    ['no-counts', snap => ({ withStates: snap.withStates })],
+    ['async-counts', snap => ({ ...snap, counts: async () => snap.counts() })],
+    ['unavailable-counts', snap => ({ ...snap, counts: () => { throw new Error('角标不可用'); } })],
+    ['no-states', snap => ({ counts: snap.counts })],
+    ['unavailable-snapshot', () => { throw new Error('快照不可用'); }]
+  ];
+  for (const [eventId, makeSnapshot] of cases) {
+    const review = { ...service, readSnapshot: async () => makeSnapshot(await service.readSnapshot()) };
+    const app = createApp(ctx.config, { db: ctx.db, indexer: ctx.indexer, now, review });
+    const response = await request(app).post('/review/answer').send({ cardId, rating: 3, eventId });
+    assert.equal(ctx.reviewLines().filter(line => line.event_id === eventId).length, 1, eventId);
+    assert.equal(response.status, 200, eventId);
+    assert.equal(response.body.ok, true, eventId);
+    const card = (await service.withStates()).find(item => item.id === cardId);
+    assert.deepEqual(response.body.intervals, previewIntervals(card.state, FIXED_NOW).intervals, eventId);
+    if (eventId === 'async-counts') {
+      assert.deepEqual(response.body.counts, (await request(app).get('/api/review-counts').expect(200)).body);
+    } else {
+      assert.equal(response.body.counts, undefined, eventId);
     }
   }
 });

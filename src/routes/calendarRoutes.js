@@ -1,4 +1,7 @@
 const express = require('express');
+const fsp = require('node:fs/promises');
+const { ensureSafeTargetParent, toAbsolute } = require('../vault/paths');
+const { fileStamp, mayShareTimestamp } = require('../vault/file-stamp');
 
 const { createAggregator } = require('../aggregate');
 const {
@@ -75,9 +78,64 @@ function planGroups({ filter, tasks, projects, today }) {
 
 const PLAN_VIEWS = new Set(['list', 'calendar']);
 
+function monthQuery(month) {
+  if (isValidMonthString(month)) return 'month=' + month;
+  // 9999 年可按日期访问。再往外没有合法日期，保留箭头位置并禁用它。
+  return isValidDateString(month + '-01') ? 'date=' + month + '-01' : null;
+}
+
 function createCalendarRoutes({ config, db, indexer, now = () => new Date(), review }) {
   const router = express.Router();
   const aggregate = createAggregator({ config, db, now, review });
+
+  // 只保留最近一屏的文件标记与有无备注。当天正文和保存用的 hash 始终重新读取。
+  let markers = new Map();
+  async function calendarNotes(dates, selected) {
+    const markedDays = new Set();
+    const next = new Map();
+    let selectedNote = null;
+    const { notesDir } = config;
+    // 42 个日期共享同一父目录。先校验它，再检查各日的文件签名。正文读取仍走 readNote 的完整校验。
+    try {
+      await ensureSafeTargetParent(notesDir, toAbsolute(notesDir, notePathFor(selected)));
+    } catch (error) {
+      if (error.code === 'ENOENT') return { selectedNote, markedDays };
+      throw error;
+    }
+    // 用开始读取的时间判断签名是否稳定，慢读取也可能跨过时间戳保护期。
+    const readAt = Date.now();
+    await Promise.all(dates.map(async date => {
+      const path = toAbsolute(notesDir, notePathFor(date));
+      let stats;
+      try {
+        stats = await fsp.lstat(path, { bigint: true });
+      } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      }
+      const stamp = fileStamp(stats);
+      let marker = markers.get(date);
+      if (date === selected || !stats.isFile() || marker?.stamp !== stamp) {
+        const note = await readDay(notesDir, date);
+        if (!note) return;
+        if (date === selected) selectedNote = note;
+        marker = { stamp, marked: Boolean(note.parseError || note.body.trim()) };
+      }
+      if (marker.marked) markedDays.add(date);
+      if (!mayShareTimestamp(stats, readAt)) next.set(date, marker);
+    }));
+    markers = next;
+    return { selectedNote, markedDays };
+  }
+
+  function calendarTasks(from, to) {
+    if (typeof db.listCalendarTasks === 'function') return db.listCalendarTasks(from, to);
+    const tasks = db.listTasks().filter(task => !task.done);
+    return {
+      rows: tasks.filter(task => task.due >= from && task.due <= to),
+      undatedCount: tasks.filter(task => !task.due).length
+    };
+  }
 
   async function renderPlan(req, res, { view, filter } = {}) {
     const today = toLocalDate(now());
@@ -91,68 +149,48 @@ function createCalendarRoutes({ config, db, indexer, now = () => new Date(), rev
     const requestedDate = isValidDateString(req.query.date) ? req.query.date : '';
     const month = isValidMonthString(req.query.month)
       ? req.query.month : (requestedDate || today).slice(0, 7);
-    const weeks = monthGridDates(month);
-    const from = weeks[0][0];
-    const to = weeks[weeks.length - 1][6];
+    // 三位或五位年份只能占位，不能生成链接或参与日期字符串的范围比较。
+    const weeks = monthGridDates(month).map(week => week.map(date => isValidDateString(date) ? date : null));
+    const dates = weeks.flat().filter(Boolean);
+    const from = dates[0];
+    const to = dates.at(-1);
     const selected = requestedDate && requestedDate >= from && requestedDate <= to
       ? requestedDate : today.startsWith(month) ? today : month + '-01';
-    const notes = new Map(await Promise.all((resolvedView === 'calendar' ? weeks.flat() : []).map(async date => (
-      [date, await readDay(config.notesDir, date)]
-    ))));
-
-    const allTasks = db.listTasks({ includeDone: true });
-    const openTasks = allTasks.filter(task => !task.done);
-    const dated = aggregate.datedEntries(today, { tasks: openTasks });
-    const projectEntries = dated.filter(entry => entry.source === '研究项目');
-    const projects = projectEntries.map(entry => ({
-      path: entry.path,
-      label: entry.label,
-      date: entry.date,
-      overdue: entry.overdue,
-      kind: 'project',
-      source: entry.source
-    }));
-    const entriesByDate = new Map();
-    for (const entry of dated.filter(item => item.date >= from && item.date <= to)) {
-      const kind = entry.source === '研究项目' ? 'project' : 'task';
-      const planEntry = { ...entry, kind };
-      if (!entriesByDate.has(entry.date)) entriesByDate.set(entry.date, []);
-      entriesByDate.get(entry.date).push(planEntry);
+    const common = { title: '计划', view: resolvedView, filter: resolvedFilter, today, month, selected };
+    if (resolvedView === 'list') {
+      const tasks = db.listTasks({ includeDone: resolvedFilter === 'done' });
+      const projects = resolvedFilter === 'deadlines' ? aggregate.datedEntries(today, { tasks: [] }) : [];
+      res.render('plan', {
+        ...common,
+        groups: planGroups({ filter: resolvedFilter, tasks, projects, today }),
+        added: req.query.added === '1'
+      });
+      return;
     }
 
-    const overdue = openTasks.filter(task => task.due && task.due < today);
-    const dueToday = openTasks.filter(task => task.due === today);
-    const undated = openTasks.filter(task => !task.due);
-
+    const { selectedNote, markedDays } = await calendarNotes(dates, selected);
+    const { rows, undatedCount } = calendarTasks(from, to);
+    const dated = aggregate.datedEntries(today, { tasks: rows });
+    const entriesByDate = new Map();
+    for (const entry of dated) {
+      if (entry.date < from || entry.date > to) continue;
+      if (!entriesByDate.has(entry.date)) entriesByDate.set(entry.date, []);
+      entriesByDate.get(entry.date).push({ ...entry, kind: entry.source === '研究项目' ? 'project' : 'task' });
+    }
     res.render('plan', {
-      title: '计划',
-      view: resolvedView,
-      filter: resolvedFilter,
-      today,
-      month,
-      selected,
+      ...common,
       selectedWeekday: weekdayOf(selected),
       weeks,
       weekdays: WEEKDAYS_MONDAY_FIRST,
-      notes,
+      markedDays,
       entriesByDate,
-      previousMonth: addMonths(month, -1),
-      nextMonth: addMonths(month, 1),
-      selectedNote: notes.get(selected),
+      previousMonth: monthQuery(addMonths(month, -1)),
+      nextMonth: monthQuery(addMonths(month, 1)),
+      selectedNote,
       selectedPath: notePathFor(selected),
-      selectedTasks: openTasks.filter(task => task.due === selected),
-      selectedProjects: projects.filter(project => project.date === selected),
-      undatedCount: undated.length,
-      counts: {
-        all: openTasks.length,
-        overdue: overdue.length,
-        today: dueToday.length,
-        undated: undated.length,
-        deadlines: openTasks.filter(task => task.due).length + projects.length,
-        done: allTasks.filter(task => task.done).length
-      },
-      groups: planGroups({ filter: resolvedFilter, tasks: allTasks, projects, today }),
-      added: req.query.added === '1'
+      selectedTasks: rows.filter(task => task.due === selected),
+      selectedProjects: (entriesByDate.get(selected) || []).filter(entry => entry.kind === 'project'),
+      undatedCount
     });
   }
 

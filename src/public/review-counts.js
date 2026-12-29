@@ -63,29 +63,52 @@
     if (totalChanged && !today.hidden) window.workstationMotion?.pulse?.(totalEl, { scale: 1.08 });
   }
 
-  async function refresh() {
+  function stop() {
     clearTimeout(timer);
     pending?.abort();
+    pending = null;
+  }
+
+  function schedule(nextDue) {
+    const remaining = Date.parse(nextDue) - Date.now();
+    const delay = Number.isFinite(remaining) ? Math.max(250, Math.min(60000, remaining)) : 60000;
+    timer = setTimeout(refresh, delay);
+  }
+
+  // 评分响应比评分前发出的轮询新。取消旧请求和它的计时器，仍在下张卡到期时复核。
+  function afterAnswer(counts) {
+    if (!Number.isInteger(counts?.due) || !Number.isInteger(counts.fresh)) return refresh();
+    stop();
+    if (document.hidden) return;
+    display(counts.due, counts.fresh);
+    schedule(counts.nextDue);
+  }
+
+  async function refresh() {
+    stop();
     if (document.hidden) return;
     const request = new AbortController();
     pending = request;
-    let delay = 60000;
+    let next;
     try {
       const response = await fetch('/api/review-counts', { signal: request.signal, cache: 'no-store' });
       if (!response.ok) return;
       const { due, fresh, nextDue } = await response.json();
       if (request.signal.aborted) return;
       display(due, fresh);
-      if (nextDue) delay = Math.max(250, Math.min(delay, Date.parse(nextDue) - Date.now()));
+      next = nextDue;
     } catch { /* 暂时无法读取时保留上次的数字，稍后重试。 */ }
     finally {
-      if (!request.signal.aborted && !document.hidden) timer = setTimeout(refresh, delay);
+      if (pending === request) {
+        pending = null;
+        if (!document.hidden) schedule(next);
+      }
     }
   }
 
-  window.workstationReviewCounts = { refresh };
+  window.workstationReviewCounts = { refresh, afterAnswer };
   window.addEventListener('pageshow', refresh);
   window.addEventListener('focus', refresh);
   document.addEventListener('visibilitychange', refresh);
-  window.addEventListener('pagehide', () => { clearTimeout(timer); pending?.abort(); });
+  window.addEventListener('pagehide', stop);
 })();

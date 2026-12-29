@@ -69,33 +69,43 @@ function isValidEvent(event) {
  * 坏行直接跳过而不是抛错：日志是追加式的，一次崩溃可能留下半行 JSON，
  * 不该让整个复习功能瘫掉。文件名会随事件带出来，用于排序去歧义。
  */
-function parseEventLines(file, raw, firstLine = 0) {
+function parseEventLines(file, raw, firstLine, cardIds) {
   const events = [];
-  const lines = raw.split('\n');
-  lines.forEach((line, index) => {
-    const text = line.trim();
-    if (!text) return;
+  let line = firstLine;
+  // 逐行扫描，不为完整日志同时分配所有分行字符串。坏行、空行同样参与物理行号。
+  for (let start = 0; start < raw.length; line++) {
+    const end = raw.indexOf('\n', start);
+    const text = raw.slice(start, end < 0 ? raw.length : end).trim();
+    start = end < 0 ? raw.length : end + 1;
+    if (!text) continue;
     let parsed;
     try {
       parsed = JSON.parse(text);
     } catch {
-      return;
+      continue;
     }
-    if (!isValidEvent(parsed)) return;
-    events.push({
+    if (!isValidEvent(parsed)) continue;
+    // 同一次读取的各月日志共享相同题目字符串。临时字典不随缓存跨请求保留。
+    let cardId = parsed.card_id;
+    if (typeof cardId === 'string') {
+      const existing = cardIds.get(cardId);
+      if (existing !== undefined) cardId = existing;
+      else if (cardIds.size < 20000) cardIds.set(cardId, cardId);
+    }
+    const event = {
       eventId: parsed.event_id || '',
-      ...(isUndoEvent(parsed) ? { undoOf: parsed.undo_event_id } : {}),
-      cardId: parsed.card_id,
+      cardId,
       identityVersion: parsed.card_id_version || 1,
       ts: parsed.ts,
       rating: Number(parsed.rating),
       elapsedMs: Number(parsed.elapsed_ms) || 0,
       source: file,
-      line: firstLine + index
-    });
-  });
-  // 空行和坏行也占行号，同一时刻的事件靠物理行号决定重放顺序。
-  return { events, nextLine: raw.endsWith('\n') ? firstLine + lines.length - 1 : null };
+      line
+    };
+    if (isUndoEvent(parsed)) event.undoOf = parsed.undo_event_id;
+    events.push(event);
+  }
+  return { events, nextLine: raw.endsWith('\n') ? line : null };
 }
 
 /**
@@ -144,9 +154,10 @@ function assertWritableLog(directory, file) {
 
 async function readEvents(vaultDir) {
   const events = [];
+  const cardIds = new Map();
   for (const file of await listLogFiles(vaultDir)) {
     const raw = await fsp.readFile(path.join(vaultDir, REVIEWS_DIR, file), 'utf8');
-    for (const event of parseEventLines(file, raw).events) events.push(event);
+    for (const event of parseEventLines(file, raw, 0, cardIds).events) events.push(event);
   }
   return activeEvents(events);
 }
@@ -163,7 +174,7 @@ const LOG_READ_CONCURRENCY = 16;
 
 // 依然读出并核验整个文件。仅当上次在换行处结束、且旧字节前缀完全匹配时
 // 才只解析追加部分。截断、补全半行、同步改写都重新解析，缓存不保留原文。
-function parseLogFile(name, bytes, cached) {
+function parseLogFile(name, bytes, cached, cardIds) {
   const hash = createHash('sha256');
   let appended = false;
   if (cached?.nextLine != null && bytes.length > cached.size) {
@@ -176,7 +187,7 @@ function parseLogFile(name, bytes, cached) {
   const digest = hash.digest('hex');
   if (digest === cached?.hash) return cached;
   const text = bytes.toString('utf8', appended ? cached.size : 0);
-  const { events, nextLine } = parseEventLines(name, text, appended ? cached.nextLine : 0);
+  const { events, nextLine } = parseEventLines(name, text, appended ? cached.nextLine : 0, cardIds);
   // 只从已经按字节核验过的前缀继承标记。改写、截断或补齐半行都会重新统计。
   const hasUndo = (appended && cached.hasUndo) || events.some(event => event.undoOf);
   const hasLegacy = (appended && cached.hasLegacy) || events.some(event => event.identityVersion !== 2);
@@ -195,6 +206,7 @@ function createEventCache(vaultDir) {
     const names = await listLogFiles(vaultDir);
     // 限制并发打开的文件描述符数量，避免日志按月累积到数百个时触发 EMFILE。
     const entries = new Array(names.length);
+    const cardIds = new Map();
     let cursor = 0;
     async function worker() {
       for (;;) {
@@ -221,7 +233,7 @@ function createEventCache(vaultDir) {
         // 上次读取可能和改写在同一时间刻度时，复核内容；签名稳定后恢复快路径。
         const recent = mayShareTimestamp(stats, Date.now());
         const bytes = await fsp.readFile(path.join(directory, name));
-        const parsed = parseLogFile(name, bytes, cached);
+        const parsed = parseLogFile(name, bytes, cached, cardIds);
         entries[index] = { name, entry: { ...parsed, key, recent } };
       }
     }

@@ -32,19 +32,30 @@
 
   const dayCell = target => (target instanceof Element ? target.closest('td[data-row]') : null);
 
+  // 提示框跟随格子，文字节点和进场动效只创建一次，连续经过格子不反复闪烁。
+  const value = document.createElement('strong');
+  const day = document.createElement('span');
+  tip.append(value, day);
+  let shown = null;
   function show(cell) {
-    const count = Number(cell.dataset.count) || 0;
-    const value = document.createElement('strong');
-    value.textContent = count ? `${count} 张` : '没有复习';
-    const day = document.createElement('span');
-    day.textContent = cell.dataset.day || '';
-    tip.replaceChildren(value, day);
-    tip.hidden = false;
+    const entering = tip.hidden;
+    if (shown !== cell) {
+      const count = Number(cell.dataset.count) || 0;
+      const label = count ? `${count} 张` : '没有复习';
+      if (value.textContent !== label) value.textContent = label;
+      day.textContent = cell.dataset.day || '';
+      shown = cell;
+    }
+    if (entering) tip.hidden = false;
     const box = panel.getBoundingClientRect();
     const rect = cell.getBoundingClientRect();
-    const left = rect.left + rect.width / 2 - box.left - tip.offsetWidth / 2;
-    tip.style.left = `${Math.max(8, Math.min(left, box.width - tip.offsetWidth - 8))}px`;
-    tip.style.top = `${rect.top - box.top - tip.offsetHeight - 6}px`;
+    const width = tip.offsetWidth, height = tip.offsetHeight;
+    const center = rect.left + rect.width / 2 - box.left;
+    const x = Math.max(8, Math.min(center - width / 2, box.width - width - 8));
+    const below = rect.top - height - 6 < (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0);
+    const y = (below ? rect.bottom + 6 : rect.top - height - 6) - box.top;
+    tip.style.translate = `${Math.round(x)}px ${Math.round(y)}px`;
+    if (entering) window.workstationMotion?.enter?.(tip, { y: below ? -3 : 3, duration: 120 });
   }
 
   function hide() {
@@ -55,7 +66,7 @@
   // 格子之间有几像素空隙：指针经过空隙时不收起提示，离开整张表才收起，免得一闪一闪。
   grid.addEventListener('pointerover', event => {
     const cell = dayCell(event.target);
-    if (cell) { keyboardCell = null; show(cell); }
+    if (cell) { keyboardCell = null; if (cell !== shown || tip.hidden) show(cell); }
   });
   grid.addEventListener('pointerleave', () => { if (!keyboardCell) hide(); });
   grid.addEventListener('focusin', event => {

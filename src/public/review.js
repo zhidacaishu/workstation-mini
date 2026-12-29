@@ -11,6 +11,8 @@
   const backEl = document.getElementById('review-back');
   const revealBtn = document.getElementById('review-reveal');
   const ratingsEl = document.getElementById('review-ratings');
+  const ratingButtons = [...ratingsEl.querySelectorAll('[data-rating]')];
+  const intervalSlots = ratingButtons.map(button => button.querySelector?.('[data-rating-interval]'));
   const remainingEl = document.getElementById('review-remaining');
   const deckEl = document.getElementById('review-deck');
   const doneEl = document.getElementById('review-done');
@@ -34,15 +36,7 @@
   let previousSteps = 0;
   const revisions = new Map();
 
-  let queue;
-  try {
-    queue = JSON.parse(decodeURIComponent(root.dataset.queue || '[]'));
-  } catch {
-    queue = [];
-  }
-  // 页面初始化后不再读取这份 URL 编码的 HTML 队列。
-  delete root.dataset.queue;
-
+  let queue = [];
   let index = 0;
   let revealed = false;
   let shownAt = Date.now();
@@ -92,9 +86,17 @@
   }
 
   async function start() {
-    const saved = round?.read();
     const requested = round && new URLSearchParams(window.location.search).get('round');
-    if (requested && requested === saved?.token && saved.deck === scope.deck && saved.note === scope.note && saved.mode === scope.mode) {
+    const saved = requested && round.read();
+    // 恢复时从资料库重新取剩余卡片，不再解码、保留随页面附带的完整新队列。
+    const resume = requested && requested === saved?.token && saved.deck === scope.deck
+      && saved.note === scope.note && saved.mode === scope.mode;
+    if (!resume) {
+      try { queue = JSON.parse(decodeURIComponent(root.dataset.queue || '[]')); }
+      catch { queue = []; }
+    }
+    delete root.dataset.queue;
+    if (resume) {
       restoring = true;
       root.hidden = true;
       emptyEl.hidden = true;
@@ -172,9 +174,10 @@
   }
 
   function showIntervals(card) {
-    for (const button of ratingsEl.querySelectorAll('[data-rating]')) {
-      const slot = button.querySelector?.('[data-rating-interval]');
-      if (slot) slot.textContent = card.intervals?.[Number(button.dataset.rating) - 1] || '';
+    for (let i = 0; i < ratingButtons.length; i++) {
+      const slot = intervalSlots[i];
+      const label = card.intervals?.[Number(ratingButtons[i].dataset.rating) - 1] || '';
+      if (slot && slot.textContent !== label) slot.textContent = label;
     }
   }
 
@@ -214,6 +217,8 @@
       return;
     }
 
+    // 在替换卡片之前量原来的阅读位置，避免刚写入的大段答案同步触发排版。
+    const cardTop = direction && document.querySelector('.reviewcard')?.getBoundingClientRect?.().top;
     root.hidden = false;
     doneEl.hidden = true;
 
@@ -227,7 +232,7 @@
     ratingsEl.hidden = true;
     revealBtn.hidden = false;
     showIntervals(card);
-    deckEl.textContent = card.deck || '';
+    if (deckEl.textContent !== (card.deck || '')) deckEl.textContent = card.deck || '';
     if (createEl) createEl.dataset.cardCreate = card.deckFile || '';
     if (relearnEl) relearnEl.hidden = !card.relearn;
     if (editEl) {
@@ -245,14 +250,16 @@
     }
     const nextRemaining = String(queue.length - index);
     const remainingChanged = remainingEl.textContent !== nextRemaining;
-    remainingEl.textContent = nextRemaining;
+    if (remainingChanged) remainingEl.textContent = nextRemaining;
     if (direction !== 0) {
-      const cardTop = document.querySelector('.reviewcard')?.getBoundingClientRect?.().top;
       if (cardTop < 0) window.scrollTo?.({ top: 0, behavior: 'instant' });
       const motion = window.workstationMotion;
       const fast = motion?.DUR?.fast || 150;
       const base = motion?.DUR?.base || 210;
-      motion?.enter?.(frontEl, { x: direction * 10, y: 0, duration: fast });
+      motion?.animate?.(frontEl, [
+        { opacity: 0.55, transform: `translateX(${direction * 8}px)` },
+        { opacity: 1, transform: 'none' }
+      ], { duration: fast }, 'visibility');
       motion?.enter?.(revealBtn, { y: 4, duration: fast });
       if (remainingChanged) motion?.pulse?.(remainingEl, { scale: 1.12, duration: base });
       if (relearnEl && card.relearn) motion?.pulse?.(relearnEl, { scale: 1.06, duration: base });
@@ -368,7 +375,7 @@
     const card = current();
     // 正在暂停这张卡时不评分：否则它会被记一次分，还被算成「本轮重学」。
     if (!card || !revealed || suspending || undoing) return;
-    roundTransitionSeq += 1;
+    const transition = ++roundTransitionSeq;
     clearSuspendToast();
 
     const payload = {
@@ -410,9 +417,11 @@
     try {
       const result = await entry.saved;
       if (result) {
-        updateRelearnIntervals(card.id, result);
+        if (entry.relearnAdded) updateRelearnIntervals(card.id, result);
         revisions.set(card.id, (revisions.get(card.id) || 0) + 1);
-        window.workstationReviewCounts?.refresh();
+        const counts = window.workstationReviewCounts;
+        if (counts?.afterAnswer && transition === roundTransitionSeq) counts.afterAnswer(result.counts);
+        else counts?.refresh();
         answered += 1;
         reviewedCards.set(card.id, (reviewedCards.get(card.id) || 0) + 1);
       } else {
@@ -439,7 +448,7 @@
     undoing = true;
     updateBusyState();
     updateUndo();
-    for (const button of ratingsEl.querySelectorAll('[data-rating]')) button.disabled = true;
+    for (const button of ratingButtons) button.disabled = true;
     if (suspendEl) suspendEl.disabled = true;
     try {
       const saved = await entry.saved;
@@ -485,7 +494,7 @@
     } finally {
       undoing = false;
       updateBusyState();
-      for (const button of ratingsEl.querySelectorAll('[data-rating]')) button.disabled = false;
+      for (const button of ratingButtons) button.disabled = false;
       if (suspendEl) suspendEl.disabled = false;
       updateUndo();
       checkpoint();
@@ -688,7 +697,7 @@
   suspendEl?.addEventListener('click', suspendCurrent);
 
   revealBtn.addEventListener('click', reveal);
-  for (const button of ratingsEl.querySelectorAll('[data-rating]')) {
+  for (const button of ratingButtons) {
     button.addEventListener('click', () => answer(Number(button.dataset.rating)));
   }
 
@@ -709,7 +718,7 @@
       reveal();
     } else if (['1', '2', '3', '4'].includes(event.key)) {
       event.preventDefault();
-      const button = [...ratingsEl.querySelectorAll('[data-rating]')].find(el => el.dataset?.rating === event.key);
+      const button = ratingButtons.find(el => el.dataset?.rating === event.key);
       if (button?.classList) {
         button.classList.add('is-key-active');
         setTimeout(() => button.classList.remove('is-key-active'), 110);

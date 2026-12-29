@@ -164,6 +164,11 @@ function openDatabase(dbPath, { logger = console } = {}) {
     db = initializeDatabase(dbPath);
   }
 
+  const taskSelect = `
+    SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
+           notes.title_raw AS noteTitle, notes.section, notes.hash
+    FROM tasks JOIN notes ON notes.path = tasks.path
+  `;
   const statements = {
     upsertNote: db.prepare(`
       INSERT INTO notes (path, section, title_raw, body_raw, data_json, hash, size, mtime_ms, file_stamp, indexed_at)
@@ -224,16 +229,12 @@ function openDatabase(dbPath, { logger = console } = {}) {
       WHERE links.from_path = ? ORDER BY links.to_target
     `),
     listTasksOpen: db.prepare(`
-      SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
-             notes.title_raw AS noteTitle, notes.section, notes.hash
-      FROM tasks JOIN notes ON notes.path = tasks.path
+      ${taskSelect}
       WHERE tasks.done = 0
       ORDER BY tasks.path, tasks.line
     `),
     listTasksAll: db.prepare(`
-      SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
-             notes.title_raw AS noteTitle, notes.section, notes.hash
-      FROM tasks JOIN notes ON notes.path = tasks.path
+      ${taskSelect}
       ORDER BY tasks.path, tasks.line
     `),
     todayCounts: db.prepare(`
@@ -244,12 +245,16 @@ function openDatabase(dbPath, { logger = console } = {}) {
              )) AS upcomingEnd
     `),
     todayTasks: db.prepare(`
-      SELECT tasks.path, tasks.line, tasks.done, tasks.title, tasks.due,
-             notes.title_raw AS noteTitle, notes.section, notes.hash
-      FROM tasks JOIN notes ON notes.path = tasks.path
+      ${taskSelect}
       WHERE tasks.done = 0 AND tasks.due <= ?
       ORDER BY tasks.path, tasks.line
     `),
+    calendarTasks: db.prepare(`
+      ${taskSelect}
+      WHERE tasks.done = 0 AND tasks.due BETWEEN ? AND ?
+      ORDER BY tasks.path, tasks.line
+    `),
+    undatedCount: db.prepare(`SELECT count(*) FROM tasks WHERE done = 0 AND (due IS NULL OR due = '')`).pluck(),
     countOverdueTasks: db.prepare(`SELECT count(*) FROM tasks WHERE done = 0 AND due IS NOT NULL AND due < ?`).pluck(),
     hasAnyTask: db.prepare(`SELECT 1 FROM tasks LIMIT 1`).pluck(),
     hasKnowledgeNote: db.prepare(`SELECT 1 FROM notes WHERE section != 'calendar' LIMIT 1`).pluck(),
@@ -475,6 +480,13 @@ function openDatabase(dbPath, { logger = console } = {}) {
       for (let i = 0; i < rows.length; i += 1) rows[i].done = rows[i].done === 1;
       return rows;
     },
+
+    // 月历只取当前六周的明细。未排期只需一个数，两次查询使用同一份索引快照。
+    listCalendarTasks: db.transaction((from, to) => {
+      const rows = statements.calendarTasks.all(from, to);
+      for (const row of rows) row.done = false;
+      return { rows, undatedCount: statements.undatedCount.get() };
+    }),
 
     // 今日页的总数与明细取同一快照。索引只用来确定日期范围，同一天的
     // 待办全部保留，交给原排序比较路径、行号，不能在 SQL 中直接截断。

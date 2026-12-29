@@ -330,6 +330,12 @@ function createNavCounts({ config, db, now = () => new Date(), review: shared = 
   return { get };
 }
 
+// 长列表按屏幕附近的几组排版。仍输出所有行，保留原生查找、键盘访问和表单状态。
+function* listBatches(items) {
+  const size = 24;
+  for (let i = 0; i < items.length; i += size) yield items.slice(i, i + size);
+}
+
 // 列表一次可能有数千行。只拼接实际元素，避免标签间的缩进在每行生成 14 个文本节点。
 // cardPreview 返回已转义的 HTML，其他动态文本和属性在这里统一转义。
 function cardRows(cards, { deck, readOnly, returnTo }) {
@@ -349,11 +355,10 @@ function cardRows(cards, { deck, readOnly, returnTo }) {
       const plain = plainSnippet(text.includes('$') ? text.replace(/\$\$?([^$]+)\$\$?/g, '$1') : text);
       action = '<form class="card-row-action" action="/cards/suspend" method="post">'
         + `<input type="hidden" name="id" value="${escapeHtml(card.id)}">`
-        + `<input type="hidden" name="suspended" value="${card.suspended ? '0' : '1'}">`
         + `<input type="hidden" name="returnTo" value="${returnUrl}">`
-        + `<button class="button small quiet" type="submit" aria-label="${label}复习：${escapeHtml(plain)}">${label}</button></form>`;
+        + `<button class="button small quiet" type="submit" name="suspended" value="${card.suspended ? '0' : '1'}" aria-label="${label}复习：${escapeHtml(plain)}">${label}</button></form>`;
     }
-    rows.push(`<li class="card-row${card.suspended ? ' is-suspended' : ''}">`
+    rows.push(`<li role="listitem" class="card-row${card.suspended ? ' is-suspended' : ''}">`
       + `<div class="card-row-main">${heading}<span class="card-row-back">${back}</span></div>`
       + (deck ? '' : `<span class="card-row-deck">${escapeHtml(card.deck)}</span>`)
       + `<span class="card-state ${escapeHtml(card.status.tone)}">${escapeHtml(card.status.label)}</span>`
@@ -399,6 +404,7 @@ module.exports = {
   backlinkExcerptHtml,
   cardPreview,
   cardRows,
+  listBatches,
   dayDiff,
   addDays,
   SECTION_NAMES,

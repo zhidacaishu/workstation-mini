@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const { monitorEventLoopDelay } = require('node:perf_hooks');
 
-const denseGraph = process.argv.includes('--dense-graph');
+const denseGraph = process.argv.includes('--dense-graph') || process.argv.includes('--static-graph');
+const calendarDays = process.argv.includes('--calendar') ? 42 : 0;
 const notes = denseGraph ? 6000 : 2000, cards = 3000, events = 12000;
 const fullQueue = process.argv.includes('--queue') || process.argv.includes('--session');
 const cardId = i => 'deck' + Math.floor(i / 100) + '/问题 ' + i;
@@ -20,12 +21,29 @@ function distribution(samples) {
 
 function seed(vault) {
   for (const dir of ['notes/research', 'cards', 'reviews']) fs.mkdirSync(path.join(vault, dir), { recursive: true });
-  for (let i = 0; i < notes; i++) {
+  if (calendarDays) {
+    fs.mkdirSync(path.join(vault, 'notes/calendar'));
+    for (let i = 0; i < calendarDays; i++) {
+      const date = new Date(Date.UTC(2026, 10, 30 + i)).toISOString().slice(0, 10);
+      const body = '# 日志 ' + date + '\n\n' + '会议纪要，讨论样本量、分组方式与预期误差。\n'.repeat(220);
+      fs.writeFileSync(path.join(vault, 'notes/calendar', date + '.md'), body);
+    }
+  }
+  for (let i = 0; i < notes - calendarDays; i++) {
     const body = '---\ntags: [实验, 方法' + i % 30 + ']\n---\n# 模型 ' + i + '\n\n'
       + '研究笔记，记录实验结果与误差分析。Model evaluation. '.repeat(6)
       + '\n\n关联 [[n' + (i + 1) % notes + ']] 和 [[n' + (i + 37) % notes + ']]\n'
       + (i % 5 === 0 ? '- [ ] 检查数据 ' + i + '\n' : '');
     fs.writeFileSync(path.join(vault, 'notes/research/n' + i + '.md'), body);
+  }
+  if (process.argv.includes('--editor')) {
+    const blocks = Array.from({ length: 120 }, (_, i) => [
+      '## 实验 ' + i,
+      '参考 [[n' + (i + 1) + ']]，测量误差与样本量。$x_i = \\frac{1}{n} \\sum_{k=1}^n y_k$',
+      '```js\nconst result = compute(' + i + ');\n```',
+      i === 60 ? '实验备注 0' : '固定条件，再重复三次。'
+    ].join('\n\n'));
+    fs.writeFileSync(path.join(vault, 'notes/research/n11.md'), '# 实验记录\n\n' + blocks.join('\n\n'));
   }
   for (let i = 0; i < cards; i += 100) {
     let deck = '';
@@ -85,6 +103,18 @@ async function serverBench(vaultDir) {
     const stats = await runtime.indexReady;
     assert.equal(stats.added, notes);
     console.log(JSON.stringify({ indexMs: round(performance.now() - start) }));
+    if (calendarDays) {
+      let bytes;
+      await measure('calendar', 20, async i => {
+        const date = '2026-12-' + String(i + 1).padStart(2, '0');
+        const html = await request('/plan?view=calendar&date=' + date);
+        assert.ok(html.includes('日志 ' + date));
+        assert.equal(html.split('，有备注').length - 1, calendarDays);
+        bytes = Buffer.byteLength(html);
+      });
+      console.log(JSON.stringify({ calendarDays, bytes }));
+      return;
+    }
     if (process.argv.includes('--workflows')) {
       // 单独运行，避免卡组写入和大页面改变原有场景的缓存、内存与输入。
       await measure('allCards', 6, async () => {
@@ -297,7 +327,8 @@ async function reviewBench(page, instance) {
     const client = await page.context().newCDPSession(page);
     await client.send('HeapProfiler.collectGarbage');
     const heap = await client.send('Runtime.getHeapUsage');
-    console.log(JSON.stringify({ count, readyMs, heapMiB: mib(heap.usedSize),
+    const bytes = await page.evaluate(() => performance.getEntriesByType('navigation')[0].decodedBodySize);
+    console.log(JSON.stringify({ count, readyMs, bytes, heapMiB: mib(heap.usedSize),
       embedderMiB: mib(heap.embedderHeapUsedSize), backingMiB: mib(heap.backingStorageSize) }));
     if (process.argv.includes('--session')) return sessionBench(page, client, instance);
     await page.evaluate(() => {
@@ -355,6 +386,42 @@ async function reviewBench(page, instance) {
     console.log(JSON.stringify({ remaining, revealMs: distribution(reveal) }));
   }
   console.log(JSON.stringify({ keyToFrameMs: distribution(frames), keyToSavedMs: distribution(saves) }));
+}
+
+// 减少动态效果时只呈现收敛后的图谱。记录重新布局至稳定的总耗时及最长帧间隔。
+async function staticGraphBench(page) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(new URL('/graph', page.url()).href);
+  await page.waitForFunction(n => {
+    const root = document.querySelector('[data-graph]');
+    return Number(root?.dataset.nodeCount) >= n && !root.hasAttribute('aria-busy');
+  }, notes);
+  await delay(350);
+  const sample = await page.evaluate(async () => {
+    const root = document.querySelector('[data-graph]');
+    const trigger = root.querySelector('[data-graph-tool="layout"]');
+    const frames = [], actions = [];
+    let longest = 0;
+    for (let i = 0; i < 3; i++) {
+      await new Promise(requestAnimationFrame);
+      const start = performance.now();
+      let last = start;
+      trigger.click();
+      const clickMs = performance.now() - start;
+      do {
+        await new Promise(requestAnimationFrame);
+        const now = performance.now();
+        frames.push(now - last);
+        longest = Math.max(longest, now - last);
+        last = now;
+      } while (root.hasAttribute('aria-busy'));
+      actions.push({ clickMs, settleMs: performance.now() - start });
+    }
+    return { actions, longest, frames };
+  });
+  console.log(JSON.stringify({ notes, clickMs: distribution(sample.actions.map(a => a.clickMs)),
+    settleMs: distribution(sample.actions.map(a => a.settleMs)), maxFrameMs: round(sample.longest),
+    frames: distribution(sample.frames) }));
 }
 
 // 选中一个节点后重新布局，覆盖普通图谱帧基准没有触发的高亮连线分支。
@@ -435,6 +502,65 @@ async function pagesBench(page, instance) {
     total: round(after.workingSet) }));
 }
 
+// 在长笔记中间改一行。取最后两帧，包含 220ms 输入防抖，另列渲染线程实际用时。
+async function editorBench(page) {
+  const client = await page.context().newCDPSession(page);
+  await client.send('Performance.enable');
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto(new URL('/edit/research/n11.md', page.url()).href);
+  const toggle = page.locator('[data-preview-toggle]');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await page.waitForFunction(() => document.querySelectorAll('#editor-preview .code-block').length === 120);
+  const metrics = async () => Object.fromEntries((await client.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
+  async function memory() {
+    await delay(450);
+    await client.send('HeapProfiler.collectGarbage');
+    const dom = await client.send('Memory.getDOMCounters');
+    const heap = await client.send('Runtime.getHeapUsage');
+    return { ...dom, heapMiB: mib(heap.usedSize), embedderMiB: mib(heap.embedderHeapUsedSize) };
+  }
+  const open = await memory();
+  const times = [], tasks = [], layout = [];
+  for (let i = 0; i < 10; i++) {
+    const before = await metrics();
+    const sample = await page.evaluate(async i => {
+      const area = document.querySelector('[data-md-editor]');
+      const pane = document.querySelector('#editor-preview');
+      const first = pane.querySelector('.code-block'), last = pane.lastElementChild;
+      const offset = area.value.indexOf('实验备注 ' + i);
+      if (offset === -1) throw new Error('未找到待改段落');
+      area.focus();
+      area.setSelectionRange(offset + 5, offset + 6);
+      const start = performance.now();
+      const changed = new Promise((resolve, reject) => {
+        const observer = new MutationObserver(() => {
+          if (!pane.textContent.includes('实验备注 ' + (i + 1))) return;
+          observer.disconnect();
+          clearTimeout(timeout);
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        });
+        const timeout = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error('预览未更新'));
+        }, 5000);
+        observer.observe(pane, { childList: true, subtree: true, characterData: true });
+      });
+      if (!document.execCommand('insertText', false, String(i + 1))) throw new Error('正文输入失败');
+      await changed;
+      return { ms: performance.now() - start, reused: first.isConnected && last.isConnected };
+    }, i);
+    const after = await metrics();
+    times.push(sample);
+    tasks.push((after.TaskDuration - before.TaskDuration) * 1000);
+    layout.push((after.LayoutDuration + after.RecalcStyleDuration - before.LayoutDuration - before.RecalcStyleDuration) * 1000);
+  }
+  const edited = await memory();
+  await toggle.click();
+  const closed = await memory();
+  console.log(JSON.stringify({ open, edited, closed, reused: times.filter(t => t.reused).length,
+    inputToFrameMs: distribution(times.map(t => t.ms)), taskMs: distribution(tasks), styleLayoutMs: distribution(layout) }));
+}
+
 // 大列表与通知生命周期。通过真实页面触发事件，用 Chromium 计数器检查回收后的 DOM。
 async function cardListBench(page, instance) {
   const client = await page.context().newCDPSession(page);
@@ -486,6 +612,7 @@ async function cardListBench(page, instance) {
 // 单独检查反复换页后的资源生命周期。显式回收仅用于此诊断，不插入启动、空闲和帧计时。
 async function navigationMemoryBench(page, instance) {
   const client = await page.context().newCDPSession(page);
+  const cyclesToRun = process.argv.includes('--long') ? 30 : 10;
   async function sample(cycles) {
     await delay(600);
     const { mainPrivateMiB, mainHeapMiB, resources } = await instance.evaluate(async () => {
@@ -505,13 +632,22 @@ async function navigationMemoryBench(page, instance) {
     await client.send('HeapProfiler.collectGarbage');
     const dom = await client.send('Memory.getDOMCounters');
     const heap = await client.send('Runtime.getHeapUsage');
-    const { workingSet } = await appMetrics(instance);
+    const cjkFontFiles = await page.evaluate(() => performance.getEntriesByType('resource')
+      .filter(entry => entry.name.includes('/static/fonts/noto-sans-sc/files/')).length);
+    const byType = await instance.evaluate(({ app }) => {
+      const result = {};
+      for (const { type, memory } of app.getAppMetrics()) {
+        result[type] = (result[type] || 0) + memory.workingSetSize / 1024;
+      }
+      return result;
+    });
+    const workingSet = Object.values(byType).reduce((sum, value) => sum + value, 0);
     console.log(JSON.stringify({ cycles, mainPrivateMiB: round(mainPrivateMiB), mainHeapMiB: round(mainHeapMiB),
-      resources, ...dom, rendererHeapMiB: mib(heap.usedSize), embedderMiB: mib(heap.embedderHeapUsedSize),
-      workingSetMiB: round(workingSet) }));
+      resources, ...dom, cjkFontFiles, rendererHeapMiB: mib(heap.usedSize), embedderMiB: mib(heap.embedderHeapUsedSize),
+      workingSetMiB: round(workingSet), byTypeMiB: Object.fromEntries(Object.entries(byType).map(([type, n]) => [type, round(n)])) }));
   }
   await sample(0);
-  for (let i = 1; i <= 10; i++) {
+  for (let i = 1; i <= cyclesToRun; i++) {
     for (const route of ['/cards', '/plan?view=list', '/note/research/n11.md', '/review', '/graph', '/']) {
       const response = await page.goto(new URL(route, page.url()).href);
       assert.equal(response.status(), 200, route);
@@ -524,7 +660,7 @@ async function navigationMemoryBench(page, instance) {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       });
     }
-    if ([1, 5, 10].includes(i)) await sample(i);
+    if ([1, 5, 10, 20, 30].includes(i)) await sample(i);
   }
 }
 
@@ -536,8 +672,10 @@ async function uiBench(vaultDir, userData) {
     const page = await instance.firstWindow();
     await page.waitForSelector('.workspace-sidebar');
     await waitForApi(page, '/api/index-status', s => s.phase === 'ready' && s.notes === notes);
+    if (process.argv.includes('--editor')) return await editorBench(page);
     if (process.argv.includes('--pages')) return await pagesBench(page, instance);
     if (process.argv.includes('--memory')) return await navigationMemoryBench(page, instance);
+    if (process.argv.includes('--static-graph')) return await staticGraphBench(page);
     if (process.argv.includes('--graph') || denseGraph) return await graphBench(page, instance);
     if (process.argv.includes('--lists')) return await cardListBench(page, instance);
     if (process.argv.includes('--review') || fullQueue) return await reviewBench(page, instance);
@@ -583,6 +721,7 @@ async function uiBench(vaultDir, userData) {
         retainedListeners: after.jsEventListeners - before.jsEventListeners }));
     }
   } finally {
+    if (process.argv.includes('--editor')) await instance.evaluate(({ app }) => app.exit(0)).catch(() => {});
     await instance.close();
   }
 }
@@ -595,7 +734,7 @@ async function main() {
     // 让初始文件脱离粗粒度时间戳的两秒复核窗口，避免测量顺序改变缓存命中率。
     await delay(2100);
     const userData = path.join(root, 'user');
-    if (['--desktop', '--ui', '--review', '--graph', '--pages', '--lists', '--memory'].some(mode => process.argv.includes(mode)) || fullQueue || denseGraph) {
+    if (['--desktop', '--ui', '--review', '--graph', '--pages', '--lists', '--memory', '--editor'].some(mode => process.argv.includes(mode)) || fullQueue || denseGraph) {
       initSettings(vault, userData);
       if (process.argv.includes('--desktop')) await desktopBench(vault, userData);
       else await uiBench(vault, userData);

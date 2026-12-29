@@ -174,6 +174,102 @@ test('编辑器、快速添加、复习撤销在真实窗口里可用', { timeou
       await preview.locator('h2').last().waitFor();
     });
 
+    await check('预览增删段落保留原来的代码和公式，收起后释放节点，重新打开显示最新正文', async () => {
+      const preview = page.locator('#editor-preview');
+      const toggle = page.locator('[data-preview-toggle]');
+      const code = '```js\nconst x = 1;\n```';
+      const initial = '# 开头\n\n' + code + '\n\n中间\n\n$x$';
+      await area().fill(initial);
+      await preview.getByText('中间').waitFor();
+      const kept = await preview.evaluateHandle(el => [el.querySelector('.code-copy'), el.querySelector('.katex')]);
+      const changed = initial.replace('中间', '新增一\n\n- 新增二');
+      await area().fill(changed);
+      await preview.getByText('新增二').waitFor();
+      assert.equal(await kept.evaluate(nodes => nodes.every(node => node.isConnected)), true);
+      assert.equal(await preview.locator('.code-block').count(), 1);
+      await area().fill(changed.replace('# 开头\n\n', ''));
+      await preview.locator('h1').waitFor({ state: 'detached' });
+      await area().fill(code + '\n\n$x$\n\n结尾');
+      await preview.getByText('结尾').waitFor();
+      // 一次修改跨过公式时允许中间区域重排。单独改前缀、后缀则应完整保留另一端。
+      assert.equal(await kept.evaluate(([button]) => button.isConnected), true);
+      await kept.dispose();
+      const math = await preview.locator('.katex').elementHandle();
+      await area().fill(code + '\n\n$x$');
+      await preview.getByText('结尾').waitFor({ state: 'detached' });
+      assert.equal(await math.evaluate(node => node.isConnected), true);
+      await area().fill('新开头\n\n' + code + '\n\n$x$\n\n新结尾');
+      await preview.getByText('新结尾').waitFor();
+      await math.dispose();
+      const stable = await preview.evaluateHandle(el => [el.querySelector('.code-copy'), el.querySelector('.katex')]);
+      await area().fill('新开头\n\n' + code + '\n\n替换段\n\n$x$\n\n新结尾');
+      await preview.getByText('替换段').waitFor();
+      assert.equal(await stable.evaluate(nodes => nodes.every(node => node.isConnected)), true);
+      const copy = preview.locator('.code-copy');
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.clipboard, 'writeText', {
+          configurable: true, value: async text => {
+            if (window.copiedText) throw new Error('拒绝访问');
+            window.copiedText = text;
+          }
+        });
+      });
+      try {
+        await copy.click();
+        assert.equal(await copy.textContent(), '已复制');
+        assert.equal(await page.evaluate(() => window.copiedText), 'const x = 1;');
+        await copy.click();
+        assert.equal(await copy.textContent(), '复制失败');
+        assert.equal(await copy.evaluate(node => node.classList.contains('is-done')), false);
+      } finally {
+        await page.evaluate(() => { delete navigator.clipboard.writeText; delete window.copiedText; });
+      }
+      await toggle.click();
+      assert.equal(await preview.locator('*').count(), 0);
+      assert.equal(await stable.evaluate(nodes => nodes.every(node => !node.isConnected)), true);
+      await stable.dispose();
+      await area().fill('收起时修改');
+      await toggle.click();
+      await preview.getByText('收起时修改').waitFor();
+      await page.setViewportSize({ width: 900, height: 780 });
+      await preview.waitFor({ state: 'hidden' });
+      assert.equal(await preview.locator('*').count(), 0);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await preview.getByText('收起时修改').waitFor();
+    });
+
+    await check('收起预览时中断请求，迟到响应不会覆盖重新打开的正文', async () => {
+      const preview = page.locator('#editor-preview');
+      const toggle = page.locator('[data-preview-toggle]');
+      // 故意让旧请求忽略 abort，验证请求已返回、解析 JSON 尚未完成时的竞态。
+      await page.evaluate(() => {
+        const original = window.fetch;
+        window.fetch = (url, init) => {
+          if (url !== '/api/preview' || JSON.parse(init.body).raw !== '等待旧正文') return original(url, init);
+          return Promise.resolve({
+            ok: true,
+            json: () => new Promise(resolve => {
+              window.delayedPreview = { signal: init.signal, finish: () => resolve({ blocks: ['<p>旧响应</p>'] }) };
+            })
+          });
+        };
+        window.restorePreview = () => { window.fetch = original; delete window.delayedPreview; delete window.restorePreview; };
+      });
+      try {
+        await area().fill('等待旧正文');
+        await page.waitForFunction(() => Boolean(window.delayedPreview));
+        await toggle.click();
+        assert.ok(await page.evaluate(() => window.delayedPreview.signal.aborted));
+        await area().fill('最新正文');
+        await toggle.click();
+        await preview.getByText('最新正文').waitFor();
+        await page.evaluate(() => window.delayedPreview.finish());
+        assert.equal(await preview.innerText(), '最新正文');
+      } finally {
+        await page.evaluate(() => window.restorePreview());
+      }
+    });
+
     await check('两次粘图乱序返回仍对应原位置，保持用户光标与焦点', async () => {
       await area().fill('# 草稿\n\n![正在保存图片…]()\n正文段');
       const result = await area().evaluate(async (textarea, base64) => {

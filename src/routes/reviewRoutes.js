@@ -180,8 +180,22 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
       if (!cardId) throw httpError(400, '缺少 cardId。');
 
       const recorded = await service.answer(cardId, rating, req.body.elapsedMs, eventId);
-      const updated = (await service.withStates({ ids: new Set([cardId]) })).find(card => card.id === cardId);
-      res.json({ ok: true, ...recorded, ...(updated && previewIntervals(updated.state, new Date(recorded.ts))) });
+      // 间隔和角标优先共用写入后的快照。评分已保存，角标读取失败时由客户端另查。
+      const options = { ids: new Set([cardId]) };
+      let cards, counts;
+      try {
+        const snapshot = await service.readSnapshot?.();
+        if (typeof snapshot?.withStates === 'function') {
+          cards = await snapshot.withStates(options);
+          counts = await snapshot.counts?.();
+        }
+      } catch {
+        // 部分自定义服务只支持常规的 withStates，已读到的卡片仍可用于计算间隔。
+      }
+      cards ??= await service.withStates(options);
+      const updated = cards.find(card => card.id === cardId);
+      res.json({ ok: true, ...recorded, ...(updated && previewIntervals(updated.state, new Date(recorded.ts))),
+        ...(counts && { counts: { due: counts.due, fresh: counts.fresh, nextDue: counts.nextDue } }) });
     } catch (error) {
       if (/Unknown rating/.test(error.message)) {
         next(httpError(400, '评分不合法。'));

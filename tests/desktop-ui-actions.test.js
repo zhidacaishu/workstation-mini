@@ -251,10 +251,15 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
         await Promise.all([page.waitForEvent('domcontentloaded'), page.locator('[data-task-toggle]').first().check()]);
         assert.equal(await text.inputValue(), '待继续输入');
         if (await due.count()) {
+          // 等新文档完成原生表单恢复，再聚焦日期分段，单独确认按键确实产生了半填日期。
+          await page.waitForLoadState('load');
           assert.equal(await due.inputValue(), '2032-04-03');
+          await due.focus();
           await due.press('Backspace');
+          assert.equal(await due.evaluate(input => input.validity.badInput), true, '撤销前日期应为半填状态');
           await page.locator('#toast-region').getByText('撤销', { exact: true }).click();
           assert.equal(await due.evaluate(input => input.validity.badInput), true);
+          assert.match(await page.locator('#toast-region').innerText(), /补全或清空/);
           await due.fill('2032-04-03');
         }
         await text.evaluate(input => {
@@ -353,10 +358,14 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
         assert.equal(new URL(page.url()).searchParams.get('date'), '2030-02-' + n);
         assert.equal(await page.locator('[data-calendar-form] [name=date]').inputValue(), '2030-02-' + n);
       };
-      await page.evaluate(() => { window.initialGrid = document.querySelector('.calgrid'); });
-      await day(11).click();
+      const calendar = await page.evaluateHandle(() => [document.querySelector('.calgrid'), document.querySelector('.plan-header')]);
+      await day(11).focus();
+      await page.keyboard.press('Enter');
       await checkDate(11);
-      assert.equal(await page.evaluate(() => window.initialGrid === document.querySelector('.calgrid')), true);
+      assert.equal(await calendar.evaluate(nodes => nodes.every(node => node.isConnected)), true);
+      assert.equal(await day(11).evaluate(cell => document.activeElement === cell), true);
+      assert.match(await page.locator('.plan-view-switch [aria-current="page"]').getAttribute('href'), /date=2030-02-11/);
+      await calendar.dispose();
       await page.evaluate(() => history.back());
       await checkDate(10);
       await page.evaluate(() => history.forward());
@@ -459,6 +468,26 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.waitForFunction(month => document.querySelector('.plan-calendar').dataset.month !== month, today.slice(0, 7));
       await page.getByRole('link', { name: '今天', exact: true }).click();
       await page.waitForSelector('[aria-current="date"][data-calendar-day="' + today + '"]');
+    });
+    await check('月历在有效日期边界保留六周网格，翻月不会跳回今天', async () => {
+      for (const [date, direction, expected] of [
+        ['1000-02-01', '上个月', '1000-01-01'],
+        ['9998-12-31', '下个月', '9999-01-01'],
+        ['9999-11-01', '下个月', '9999-12-01']
+      ]) {
+        await visit('/plan?view=calendar&date=' + date);
+        const arrow = page.getByRole('link', { name: direction, exact: true });
+        await arrow.press('Enter');
+        await page.locator('[aria-current="date"][data-calendar-day="' + expected + '"]').waitFor();
+        assert.equal(await page.locator('.calgrid-body > .calday').count(), 42);
+        if (expected !== '9999-01-01') {
+          assert.equal(await arrow.getAttribute('href'), null);
+          assert.equal(await arrow.getAttribute('aria-disabled'), 'true');
+          assert.equal(await arrow.evaluate(el => document.activeElement === el), true);
+        }
+      }
+      await page.getByRole('link', { name: '上个月', exact: true }).click();
+      await page.locator('[aria-current="date"][data-calendar-day="9999-11-01"]').waitFor();
     });
     await check('编辑保存、缺失双链新建、建卡取消和保存', async () => {
       await visit('/note/sample.md');

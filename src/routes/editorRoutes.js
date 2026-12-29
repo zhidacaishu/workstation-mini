@@ -1,7 +1,7 @@
 const express = require('express');
 const fsp = require('node:fs/promises');
 
-const { renderMarkdown } = require('../markdown');
+const { renderMarkdown, renderPreviewBlocks } = require('../markdown');
 const { renderClozeAnswer } = require('../cards');
 const { parseNote } = require('../vault/note');
 const { buildIndexResolver, escapeWikilinkTarget } = require('../vault/wikilink');
@@ -64,7 +64,11 @@ function createEditorRoutes({ config, db, now = () => new Date() }) {
         res.json({ html: '', error: `属性区还解析不了：${String(error.reason || error.message).split('\n')[0]}` });
         return;
       }
-      res.json({ html: renderMarkdown(note.body, resolver(), { ...options, notePath }) });
+      if (req.body.blocks === true) {
+        res.json({ blocks: renderPreviewBlocks(note.body, resolver(), { notePath, today: options.today }) });
+      } else {
+        res.json({ html: renderMarkdown(note.body, resolver(), { ...options, notePath }) });
+      }
     } catch (error) { next(error); }
   });
 

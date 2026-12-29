@@ -4,7 +4,8 @@
 <header class="page-head">
   <div>
     <h1><%= deck || '全部卡片' %></h1>
-    <p class="page-meta" data-cards-meta><%= cards.length %> 张<% const paused = cards.filter(card => card.suspended).length; if (paused) { %> · 已暂停 <%= paused %> 张<% } %></p>
+    <% const paused = cards.reduce((n, card) => card.suspended ? n + 1 : n, 0); %>
+    <p class="page-meta" data-cards-meta data-total="<%= cards.length %>" data-paused="<%= paused %>"><%= cards.length %> 张<% if (paused) { %> · 已暂停 <%= paused %> 张<% } %></p>
   </div>
   <div class="actions">
     <a class="button quiet" href="/decks">返回卡组</a>
@@ -28,7 +29,11 @@
     <p>还没有卡片。</p>
   </section>
 <% } else { %>
-  <ul class="panel card-list"><%- ui.cardRows(cards, { deck, readOnly, returnTo }) %></ul>
+  <div class="panel card-list" role="list">
+    <% for (const batch of ui.listBatches(cards)) { %>
+      <ul class="list-batch" role="presentation" style="--batch-rows: <%= batch.length %>"><%- ui.cardRows(batch, { deck, readOnly, returnTo }) %></ul>
+    <% } %>
+  </div>
 <% } %>
 
 </div>

@@ -4,7 +4,7 @@
   const sameDay = view === 'calendar' && typeof selected !== 'undefined' && task.path === 'calendar/' + selected + '.md';
   const source = task.noteTitle === task.title || sameDay ? '' : fromCalendar ? '月历备注' : task.noteTitle;
 %>
-<li class="plan-task<%= task.done ? ' is-done' : '' %><%= !task.done && task.due && task.due < today ? ' is-overdue' : '' %>">
+<li role="listitem" class="plan-task<%= task.done ? ' is-done' : '' %><%= !task.done && task.due && task.due < today ? ' is-overdue' : '' %>">
   <% if (readOnly) { %>
     <div class="plan-task-form"><span class="task-check is-static<%= task.done ? ' is-checked' : '' %>" role="img" aria-label="<%= task.done ? '已完成' : '未完成' %>"></span><div class="plan-task-content"><a href="/note/<%= encodePath(task.path) %>#L<%= task.line %>"><%- ui.inlineTitle(task.title) %></a><% if (source) { %><span title="<%= task.noteTitle %>"><%= source %></span><% } %></div><% if (view !== 'calendar') { %><time class="plan-task-when" datetime="<%= task.due || '' %>" title="<%= task.due || '' %>"><%= task.due ? ui.dueLabel(task.due, today) : '' %></time><% } %></div>
   <% } else { %>

@@ -141,8 +141,9 @@
     const { visible, links, adjacent } = visibleGraph();
     const data = visible.map(n => {
       const old = nodes.get(n.id);
-      return { ...n, r: radius(n), ...(old && { x: old.x, y: old.y }) };
+      return { ...n, r: radius(n), ...(old && { x: viewX(old), y: viewY(old) }) };
     });
+    finishLayout();
     sim = window.workstationGraphPhysics.createSimulation(data, links, options);
     nodes = new Map(sim.nodes.map(n => [n.id, n]));
     refreshLegend();
@@ -159,8 +160,9 @@
       graphMessage('没有符合筛选的节点', '调整分区或节点类型，再看看其他关系。', { label: '重置筛选', action: resetFilters });
     } else if (stale) showStaleBanner();
     else graphMessage('');
-    sim.settle(motion.matches ? 200 : (data.length > 300 ? 6 : 40));
-    fit(); requestDraw();
+    if (!motion.matches) sim.settle(data.length > 300 ? 6 : 40);
+    wake();
+    fit();
   }
   function resetFilters() {
     for (const field of filterFields) {
@@ -247,10 +249,11 @@
     if (!sim?.nodes.length || !width || !height) return;
     const v = viewport(); let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (const n of sim.nodes) {
-      left = Math.min(left, n.x - n.r); right = Math.max(right, n.x + n.r);
-      top = Math.min(top, n.y - n.r); bottom = Math.max(bottom, n.y + n.r);
+      const x = viewX(n), y = viewY(n);
+      left = Math.min(left, x - n.r); right = Math.max(right, x + n.r);
+      top = Math.min(top, y - n.r); bottom = Math.max(bottom, y + n.r);
     }
-    const center = nodes.get(focus), x = center?.x ?? (left + right) / 2, y = center?.y ?? (top + bottom) / 2;
+    const center = nodes.get(focus), x = center ? viewX(center) : (left + right) / 2, y = center ? viewY(center) : (top + bottom) / 2;
     // 节点少时允许放得更大一些，小图不再缩在画布中央。
     scale = clamp(Math.min(v.w / (2 * Math.max(x-left, right-x) + 72), v.h / (2 * Math.max(y-top, bottom-y) + 56)), 0.035, 2);
     scalePow = Math.pow(scale, 0.72);
@@ -292,29 +295,34 @@
     ctx.lineTo(x - ux * 5 + uy * 2.6, y - uy * 5 - ux * 2.6);
   }
   // 合批和单边使用同一段裁切逻辑，半径已经包含选中、悬停和缩放的变化。
-  function traceEdge({ a, b, type, bidirectional }) {
+  function traceEdge({ a, b, type, bidirectional }, separate = false) {
     const ax = a.sx, ay = a.sy, bx = b.sx, by = b.sy;
     if (Math.min(ax, bx) > width || Math.max(ax, bx) < 0 || Math.min(ay, by) > height || Math.max(ay, by) < 0) return;
-    const d = Math.hypot(bx - ax, by - ay);
+    const dx = bx - ax, dy = by - ay, d = Math.sqrt(dx * dx + dy * dy);
     const ra = a.sr + 1.5, rb = b.sr + 1.5;
     if (d <= ra + rb) return;
-    const ux = (bx - ax) / d, uy = (by - ay) / d;
+    const ux = dx / d, uy = dy / d;
     const x1 = ax + ux * ra, y1 = ay + uy * ra, x2 = bx - ux * rb, y2 = by - uy * rb;
+    if (separate) ctx.beginPath();
     ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-    if (!flags.arrows || type !== 'link' || d < ra + rb + 12) return;
-    arrow(x2, y2, ux, uy);
-    if (bidirectional) arrow(x1, y1, -ux, -uy);
+    if (flags.arrows && type === 'link' && d >= ra + rb + 12) {
+      arrow(x2, y2, ux, uy);
+      if (bidirectional) arrow(x1, y1, -ux, -uy);
+    }
+    return true;
   }
   // 仅全局图谱弱化标签连线，局部图谱的各跳连线保持同样清晰。
   const edgeAlpha = (type, opacity) => !focus && type === 'tag' ? Math.min(opacity, 0.6) : opacity;
   function drawEdge(e, active, style) {
-    if (style.active !== active || style.type !== e.type || style.opacity !== e.opacity) {
-      ctx.strokeStyle = active ? theme[colorKey(active)] : theme.edge; ctx.lineWidth = active ? 1.65 : 1.1;
+    if (!traceEdge(e, true)) return;
+    const color = active ? colorKey(active) : 'edge';
+    if (style.color !== color || style.type !== e.type || style.opacity !== e.opacity) {
+      ctx.strokeStyle = theme[color]; ctx.lineWidth = active ? 1.65 : 1.1;
       ctx.globalAlpha = active ? e.opacity * 0.78 : edgeAlpha(e.type, e.opacity);
       ctx.setLineDash(e.type === 'missing' ? [3,4] : []);
-      style.active = active; style.type = e.type; style.opacity = e.opacity;
+      style.color = color; style.type = e.type; style.opacity = e.opacity;
     }
-    ctx.beginPath(); traceEdge(e); ctx.stroke();
+    ctx.stroke();
   }
   function drawNode(n) {
     const { sx: x, sy: y, sr: r } = n;
@@ -403,7 +411,9 @@
     }
     for (const n of emphasized) reserveNode(n);
     const ordinaryStart = boxCount;
-    for (const n of nodes.values()) if (!emphasized.has(n)) reserveNode(n);
+    if (emphasized.size < nodes.size) {
+      for (const n of nodes.values()) if (!emphasized.has(n)) reserveNode(n);
+    }
     const ordinaryEnd = boxCount;
     function place(n, priority, highlighted) {
       const alpha = priority ? 1 : clamp((scale + Math.min(0.9, Math.sqrt(n.degree || 0)/5) - options.labelThreshold) / 0.42, 0, 1);
@@ -481,8 +491,8 @@
     // 手动平移或缩放立即交还相机控制权。
     if (centered && selected) {
       const v = viewport();
-      tx = v.x - selected.x * scale;
-      ty = v.y - selected.y * scale;
+      tx = v.x - viewX(selected) * scale;
+      ty = v.y - viewY(selected) * scale;
     }
     // When a sleeping graph wakes, the idle time isn't part of the hover transition.
     const increment = motion.matches ? 1 : clamp((now - lastFrame) / 140, 0.025, 0.20); lastFrame = now;
@@ -508,7 +518,7 @@
     }
     const { active, emphasized, adjacent } = currentHighlights();
     for (const n of nodes.values()) {
-      n.sx = tx + n.x * scale; n.sy = ty + n.y * scale; n.sr = visualRadius(n);
+      n.sx = tx + viewX(n) * scale; n.sy = ty + viewY(n) * scale; n.sr = visualRadius(n);
       if (emphasized.has(n)) n.opacity = 1;
       else fade(n, active.size && !adjacent.has(n.id) ? 0.26 : 1);
     }
@@ -577,8 +587,8 @@
     invalidateOverlays();
   }
   function setHover(n) {
-    canvas.classList.toggle('is-pointing', Boolean(n));
     if (hovered !== n) {
+      canvas.classList.toggle('is-pointing', Boolean(n));
       hovered = n; tip.hidden = !n; tooltipSize = null;
       if (n) {
         tip.querySelector('strong').textContent = n.title;
@@ -647,17 +657,56 @@
   }
   function point(event) { const box = canvas.getBoundingClientRect(); return { x: event.clientX-box.left, y: event.clientY-box.top }; }
   function hit(p) {
-    let closest = null, bestD2 = Infinity;
+    let closest = null, bestD2 = Math.max(10, 17 * options.nodeSize + 4.5) ** 2;
     for (const n of nodes.values()) {
-      const dx = p.x - tx - n.x * scale, dy = p.y - ty - n.y * scale;
+      const dx = p.x - tx - viewX(n) * scale, dy = p.y - ty - viewY(n) * scale;
       const d2 = dx * dx + dy * dy;
+      if (d2 >= bestD2) continue;
       const threshold = Math.max(10, visualRadius(n) + 3);
-      if (d2 < threshold * threshold && d2 < bestD2) { closest = n; bestD2 = d2; }
+      if (d2 < threshold * threshold) { closest = n; bestD2 = d2; }
     }
     return closest;
   }
+  // 减少动态效果时，大图同步推演近 200 步会阻塞输入。只在收敛后提交坐标，
+  // 期间缩放、悬停和命中测试仍使用最后一幅静态图。筛选或拖动可替换尚未完成的布局。
+  const syncLayoutLimit = 200;
+  let frozen = false, layoutPending = false;
+  const viewX = n => frozen ? n.heldX : n.x;
+  const viewY = n => frozen ? n.heldY : n.y;
+  function finishLayout() {
+    frozen = false;
+    root.removeAttribute('aria-busy');
+  }
+  function queueLayout() {
+    if (!frozen || layoutPending || document.hidden) return;
+    layoutPending = true;
+    if (window.scheduler?.postTask) window.scheduler.postTask(computeLayout, { priority: 'background' });
+    else requestAnimationFrame(computeLayout);
+  }
+  function computeLayout() {
+    layoutPending = false;
+    // 按下节点到越过拖动阈值之间必须保持命中时的坐标。松开时 wake 会继续推演。
+    if (!frozen || document.hidden || drag?.node) return;
+    const end = performance.now() + 4;
+    while (sim.tick() && performance.now() < end) { /* 至少一步，其余留给下一次空闲。 */ }
+    if (sim.alpha) return queueLayout();
+    finishLayout();
+    setHover(null);
+    if (autoFit) fit();
+    requestDraw();
+  }
   function wake() {
-    if (motion.matches && !drag?.node) sim?.settle(200);
+    if (motion.matches && sim?.alpha && !drag?.node) {
+      if (sim.nodes.length <= syncLayoutLimit) sim.settle();
+      else {
+        if (!frozen) {
+          for (const n of sim.nodes) { n.heldX = n.x; n.heldY = n.y; }
+          frozen = true;
+          root.setAttribute('aria-busy', 'true');
+        }
+        queueLayout();
+      }
+    }
     requestDraw();
   }
   function releaseNode() {
@@ -686,9 +735,15 @@
     centered = false; autoFit = false; canvas.classList.add('is-dragging');
     if (drag.node) {
       const n = drag.node;
-      if (!drag.moved) { n.fx = n.x; n.fy = n.y; sim.setAlphaTarget(0.30); sim.reheat(0.3); }
+      if (!drag.moved) {
+        if (frozen) {
+          for (const node of sim.nodes) { node.x = node.heldX; node.y = node.heldY; node.vx = node.vy = 0; }
+          finishLayout();
+        }
+        n.fx = n.x; n.fy = n.y; sim.setAlphaTarget(0.30); sim.reheat(0.3);
+      }
       n.x = n.fx += (p.x-drag.prev.x)/scale; n.y = n.fy += (p.y-drag.prev.y)/scale;
-      if (motion.matches) sim.tick();
+      if (motion.matches && sim.nodes.length <= syncLayoutLimit) sim.tick();
     } else { tx += p.x-drag.prev.x; ty += p.y-drag.prev.y; }
     drag.moved = true; drag.prev = p; requestDraw();
   });
@@ -819,8 +874,16 @@
   });
   for (const panel of [...overlays, $('.graph-top'), $('.graph-bottom'), tip]) panelObserver.observe(panel);
   new ResizeObserver(resize).observe(canvas); window.addEventListener('resize',resize);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) requestDraw(); });
-  motion.addEventListener('change', () => { if (motion.matches) { cancelGesture(); sim?.settle(200); } requestDraw(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    queueLayout();
+    requestDraw();
+  });
+  motion.addEventListener('change', () => {
+    if (motion.matches) cancelGesture();
+    else finishLayout();
+    wake();
+  });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change',colors);
   document.fonts?.ready.then(() => { for (const n of nodes.values()) { delete n.labelWidth; delete n.boldWidth; } requestDraw(); });
   resize(); colors(); load();

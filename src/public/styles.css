@@ -3,7 +3,7 @@
  *
  * 颜色、字号、圆角、控件高度等变量在 tokens.css 里，三个窗口共用；这里的组件只引用变量。
  *
- * 字体随应用打包：西文 Geist / Geist Mono，中文思源黑体（Noto Sans SC）。
+ * 西文使用随包的 Geist / Geist Mono，中文优先系统字体，缺字时使用随包思源黑体。
  * 等宽字体只用于代码、文件路径、commit 和 frontmatter 字段名。日期和计数用正文字体：
  * 全局开了等宽数字（tnum），一样对齐，也不会出现带斜杠的 0。
  */
@@ -273,9 +273,9 @@ kbd {
   -webkit-app-region: drag;
 }
 .chrome-inset :is(a, button, input, select, textarea, summary, label, [contenteditable="true"], [role="button"]) { -webkit-app-region: no-drag; }
-/* 有模态对话框（命令面板、建卡、导览）打开时不留拖拽区：拖拽区不受遮罩影响，
-   点遮罩左侧想关掉面板，结果却是在拖窗口。 */
-.chrome-inset:has(dialog[open]) *,
+/* 遮罩盖不住原生拖拽区。只关闭实际设置 drag 的两处，避免预览等局部更新
+   令整页所有后代都重新计算样式。 */
+.chrome-inset:has(dialog[open]) .workspace-sidebar,
 .chrome-inset:has(dialog[open]) .workspace-main::before { -webkit-app-region: no-drag; }
 .search-glyph { flex: none; width: 16px; height: 16px; color: var(--icon); stroke-width: 1.8; }
 
@@ -753,6 +753,9 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
 /* 悬停或聚焦一格时：数字在前、日期在后。 */
 .heatmap-tip {
   position: absolute;
+  inset: 0 auto auto 0;
+  width: max-content;
+  font-variant-numeric: tabular-nums;
   z-index: 5;
   display: flex;
   align-items: baseline;
@@ -1333,6 +1336,7 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
   list-style: none;
   transform-origin: top left;
 }
+.link-suggest[aria-busy="true"] li[role="option"] { cursor: progress; }
 .link-suggest[data-placement="above"] { transform-origin: bottom left; }
 .link-suggest li[role="option"] { display: flex; align-items: baseline; gap: 12px; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; transition: background var(--motion); }
 .link-suggest li[role="option"]:hover { background: var(--hover); }
@@ -1343,6 +1347,17 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
 
 .editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--subtle); font-size: var(--fs-sm); }
 .editor-history-link { color: var(--muted); }
+
+/* 把不可见行的排版交给浏览器延后处理。按组而非逐行做可见性检查，避免快滚时
+   每帧更新数千个观察目标。首次估算按普通文字行，公式或换行撑高后记住实际高度。 */
+.list-batch { margin: 0; padding: 0; list-style: none; }
+@media screen {
+  .list-batch:not(:only-child) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto calc(var(--batch-rows) * var(--row-height));
+    overflow-clip-margin: 6px;
+  }
+}
 
 /* ---------- 计划 ---------- */
 
@@ -1365,6 +1380,7 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
 .plan-header { align-items: center; }
 .plan-title { display: flex; align-items: center; gap: 16px; }
 .plan-month-nav { display: flex; align-items: center; gap: 4px; }
+.plan-month-nav [aria-disabled="true"] { opacity: .4; pointer-events: none; }
 .plan-month-nav h1 { min-width: 132px; text-align: center; font-size: var(--fs-2xl); }
 .plan-month-nav .button { margin-left: 8px; }
 .segmented {
@@ -1424,14 +1440,14 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
 }
 .plan-group h2 span { color: var(--subtle); font-size: var(--fs-xs); }
 .plan-group h2.is-overdue { color: var(--warn-text); }
-.plan-task-list { margin: 0; padding: 0; list-style: none; }
+.plan-task-list { --row-height: 57px; margin: 0; padding: 0; list-style: none; }
 .plan-task, .plan-project { border-bottom: 1px solid var(--line-soft); }
 .plan-task-form, .plan-project { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 0; transition: opacity var(--motion); }
 .plan-task-form[aria-busy="true"] { opacity: .55; }
 .plan-task-content { overflow-wrap: anywhere; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .plan-task-content a { color: var(--text); font-size: var(--fs-md); line-height: 1.5; transition: color var(--motion); }
 .plan-task-content a:hover { color: var(--accent-text); text-decoration: none; }
-.plan-task-content span { color: var(--subtle); font-size: var(--fs-xs); }
+.plan-task-content > span { color: var(--subtle); font-size: var(--fs-xs); line-height: 19px; }
 .plan-task.is-done .plan-task-content a { color: var(--subtle); text-decoration: line-through; text-decoration-color: var(--line-strong); }
 /* 日期列平时只是一行短日期（「11/1」，和今日页一致），没有日期的行什么都不显示；
    日期框叠在文字上面，悬停日期区域、键盘聚焦或改了还没保存时才露出来，日历按钮跟着它出现。 */
@@ -1503,7 +1519,7 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
   box-shadow: var(--shadow-card);
 }
 .calgrid-head { position: sticky; top: 0; z-index: 1; flex: none; background: var(--surface); display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
-.calgrid-head span { padding: 9px 12px; color: var(--faint); font-size: var(--fs-xs); font-weight: 500; }
+.calgrid-head span { padding: 9px 10px; color: var(--faint); font-size: var(--fs-xs); font-weight: 500; }
 .calgrid-head span.is-weekend { color: var(--subtle); }
 .calgrid-body { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: repeat(6, minmax(min-content, 1fr)); }
 .calday {
@@ -1523,12 +1539,15 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
 }
 .calday:nth-child(7n) { border-right: 0; }
 .calday:nth-last-child(-n + 7) { border-bottom: 0; }
-.calday:hover { background: var(--hover); text-decoration: none; }
+.calday:hover { text-decoration: none; }
 .calday:active .calday-num { transform: scale(0.9); }
 .calday:focus-visible { outline-offset: -3px; }
 .calday.is-weekend { background: var(--weekend); }
 .calday.is-outside { background: var(--outside); }
+.calday[aria-hidden="true"] { pointer-events: none; }
 .calday.is-outside .calday-num { color: var(--subtle); font-weight: 400; }
+.calday:not(.is-selected):hover { background: var(--hover); }
+.calday.is-selected:not(.is-today) .calday-num { color: var(--accent-text); background: var(--accent-soft); font-weight: 650; }
 .calday.is-selected {
   background: color-mix(in srgb, var(--accent) 5.5%, var(--surface));
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 78%, transparent);
@@ -1556,7 +1575,6 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
 }
 /* 有备注的日子只标一个小点，内容在右侧详情里看。 */
 .calendar-note-preview { position: absolute; top: 19px; right: 10px; width: 6px; height: 6px; overflow: hidden; border-radius: 50%; background: var(--subtle); font-size: 0; color: transparent; }
-.calendar-note-preview:empty { display: none; }
 .calday-items { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .calpill {
   display: block;
@@ -1790,25 +1808,28 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
 }
 .card-deck-filter .chip:hover { border-color: var(--line-strong); background: var(--hover); color: var(--text); filter: none; }
 .card-deck-filter .chip[aria-current="page"] { border-color: var(--line-strong); background: var(--thumb); box-shadow: var(--shadow-thumb); color: var(--text); font-weight: 600; }
-.card-list { margin: 0; padding: 4px 0; list-style: none; }
+.card-list { --row-height: 70px; margin: 0; padding: 4px 0; }
 .card-row { position: relative; display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line-soft); transition: background var(--motion); }
-.card-row:hover { background: var(--hover); }
-.card-row:last-child { border-bottom: 0; }
+.card-row:is(:hover, :focus-within) { background: var(--hover); }
+.card-list > :last-child > .card-row:last-child { border-bottom-color: transparent; }
 .card-row-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
-.card-row-front { overflow: hidden; color: var(--text); font-size: var(--fs-md); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; transition: color var(--motion); }
+.card-row-front { overflow: hidden; color: var(--text); font-size: var(--fs-md); font-weight: 500; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; transition: color var(--motion); }
 a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
-.card-row-back { overflow: hidden; color: var(--subtle); font-size: var(--fs-sm); text-overflow: ellipsis; white-space: nowrap; }
+.card-row-back { overflow: hidden; color: var(--subtle); font-size: var(--fs-sm); line-height: 21px; text-overflow: ellipsis; white-space: nowrap; }
 .card-row-front .katex, .card-row-back .katex { font-size: 1.08em; }
 .card-row.is-suspended .card-row-front { color: var(--muted); }
 .card-row-deck { flex: none; width: min(22%, 140px); overflow: hidden; color: var(--subtle); font-size: var(--fs-xs); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
-/* 状态标签平时紧贴右边缘；悬停或键盘聚焦行内时，就地在右侧槽位替换为「暂停 / 恢复」按钮，不留多余死空白。 */
-.card-state { white-space: nowrap; flex: none; min-width: 64px; color: var(--faint); font-size: var(--fs-xs); text-align: right; transition: opacity var(--motion); }
+/* 为跨年的「下次 2027/12/31」预留同样的宽度，卡组名不随状态左右移动。 */
+.card-state { white-space: nowrap; flex: none; min-width: 104px; color: var(--faint); font-size: var(--fs-xs); text-align: right; transition: opacity var(--motion); }
 .card-state.is-due { color: var(--accent-text); font-weight: 600; }
 .card-state.is-new { color: var(--text-2); font-weight: 500; }
 .card-state.is-suspended { color: var(--subtle); }
-.card-row-action { position: absolute; right: 20px; z-index: 2; flex: none; margin: 0; opacity: 0; transform: translate3d(4px, 0, 0); transition: opacity var(--motion), transform var(--motion); }
-.card-row:has(.card-row-action):is(:hover, :focus-within) .card-state { opacity: 0; }
-.card-row:is(:hover, :focus-within) .card-row-action { opacity: 1; transform: none; }
+.card-row-action { display: flex; margin: 0; }
+@media (min-width: 641px) and (hover: hover) {
+  .card-row-action { position: absolute; right: 20px; opacity: 0; pointer-events: none; transform: translateX(4px); transition: opacity var(--motion), transform var(--motion); }
+  .card-row:has(.card-row-action):is(:hover, :focus-within) .card-state { opacity: 0; }
+  .card-row:is(:hover, :focus-within) .card-row-action { opacity: 1; transform: none; pointer-events: auto; }
+}
 
 .card-edit { display: flex; flex-direction: column; min-height: calc(100dvh - 80px); }
 .card-edit > .page-head { align-items: center; }
@@ -2971,12 +2992,23 @@ inline-math.is-wide { overflow-x: auto; overflow-y: hidden; vertical-align: midd
 }
 
 @media (max-width: 430px) {
-  .plan-header { flex-direction: column; align-items: flex-start; }
+  .plan-month-nav { gap: 0; }
+  .plan-month-nav h1 { min-width: 106px; font-size: var(--fs-lg); }
+  .plan-month-nav .button { margin-left: 4px; padding-inline: 8px; }
+  .plan-view-switch a { padding-inline: 9px; }
   .health-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
-@media (hover: none) {
-  .card-row { flex-wrap: wrap; gap: 4px 10px; }
-  .card-row-main { flex-basis: 65%; }
-  .card-row-action { position: static; margin-left: auto; opacity: 1; transform: none; }
-  .card-row:has(.card-row-action):is(:hover, :focus-within) .card-state { opacity: 1; }
+@media (max-width: 640px), (hover: none) {
+  /* 窄窗把卡组、状态和操作放在题目下方，触屏无需悬停即可暂停。 */
+  .card-list { --row-height: 98px; }
+  .is-readonly .card-list { --row-height: 90px; }
+  .card-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; padding: 10px 14px; }
+  .card-row-main { grid-column: 1 / -1; }
+  .card-row-deck { width: auto; text-align: left; }
+  .card-state { min-width: 0; line-height: 20px; }
+  .card-row-main + .card-state { text-align: left; }
+  .card-row-action { grid-column: 3; }
+  .card-row-action .button { border-color: var(--line); padding-inline: 9px; }
+  .card-row.is-suspended .card-row-action .button { color: var(--accent-text); }
+  .is-readonly .card-row { grid-template-columns: minmax(0, 1fr) auto; }
 }

@@ -95,32 +95,28 @@
   // ---------- [[ 双链补全 ----------
 
   let popup = null;
-  let suggest = null; // { area, from, query, items, active, token }
+  let suggest = null;
   let caretMirror = null;
   let caretBefore = null;
   let caretMarker = null;
-  let caretMirrorAttached = false;
 
   const MIRROR_STYLE_PROPS = ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
     'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'fontFamily', 'fontSize',
     'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'tabSize', 'textIndent', 'textTransform', 'wordSpacing'];
 
-  function detachCaretMirror() {
-    if (!caretMirrorAttached || !caretMirror) return;
-    caretBefore.textContent = '';
-    caretMirror.remove();
-    caretMirrorAttached = false;
-  }
-
   function closeSuggest() {
-    if (popup) popup.hidden = true;
-    if (suggest) suggest.area.removeAttribute('aria-activedescendant');
+    if (!suggest) return;
+    suggest.controller?.abort();
+    suggest.area.removeAttribute('aria-activedescendant');
+    if (popup) {
+      popup.hidden = true;
+      popup.removeAttribute('aria-busy');
+    }
     suggest = null;
-    detachCaretMirror();
   }
 
-  /** 光标在 textarea 里的像素位置：复用同一个离屏镜像元素量出来，关闭补全时卸载释放文本。 */
-  function caretPoint(area, position) {
+  /** 光标在 textarea 里的像素位置：复用同一个离屏镜像元素，量完立刻卸载并释放文本。 */
+  function measureCaret(area, position) {
     if (!caretMirror) {
       caretMirror = document.createElement('div');
       Object.assign(caretMirror.style, {
@@ -140,17 +136,14 @@
       if (caretMirror.style[property] !== next) caretMirror.style[property] = next;
     }
     caretBefore.textContent = area.value.slice(0, position);
-    if (!caretMirrorAttached) {
-      document.body.append(caretMirror);
-      caretMirrorAttached = true;
-    }
-    const box = area.getBoundingClientRect();
-    return {
-      box,
-      left: box.left + caretMarker.offsetLeft - area.scrollLeft,
-      top: box.top + caretMarker.offsetTop - area.scrollTop,
+    document.body.append(caretMirror);
+    const point = {
+      left: caretMarker.offsetLeft, top: caretMarker.offsetTop,
       height: caretMarker.offsetHeight || parseFloat(style.lineHeight) || 20
     };
+    caretBefore.textContent = '';
+    caretMirror.remove();
+    return point;
   }
 
   function ensurePopup() {
@@ -174,6 +167,7 @@
   function renderSuggest() {
     const list = ensurePopup();
     const wasHidden = list.hidden;
+    list.removeAttribute('aria-busy');
     list.textContent = '';
     if (!suggest) return;
     if (!suggest.items.length) {
@@ -215,12 +209,20 @@
   function positionSuggest() {
     const list = popup;
     if (!suggest || !list || list.hidden) return false;
-    const point = caretPoint(suggest.area, suggest.area.selectionStart);
+    // 滚动与上下选项只改变屏幕坐标，不必反复排版光标之前的整段文本。
+    const { area } = suggest;
+    const box = area.getBoundingClientRect();
+    if (suggest.width !== box.width || !suggest.caret) {
+      suggest.width = box.width;
+      suggest.caret = measureCaret(area, area.selectionStart);
+    }
+    const point = { top: box.top + suggest.caret.top - area.scrollTop, height: suggest.caret.height,
+      left: box.left + suggest.caret.left - area.scrollLeft };
     const viewport = getComputedStyle(document.documentElement);
     const topInset = parseFloat(viewport.scrollPaddingTop) || 0;
     const bottomEdge = window.innerHeight - (parseFloat(viewport.scrollPaddingBottom) || 0);
-    if (point.top + point.height <= Math.max(topInset, point.box.top) ||
-        point.top >= Math.min(bottomEdge, point.box.bottom)) {
+    if (point.top + point.height <= Math.max(topInset, box.top) ||
+        point.top >= Math.min(bottomEdge, box.bottom)) {
       closeSuggest();
       return false;
     }
@@ -248,7 +250,7 @@
   }
 
   function acceptSuggest(index) {
-    if (!suggest || !suggest.items[index]) return;
+    if (!suggest || !suggest.items[index] || suggestQueryAt(suggest.area) !== suggest.query) return;
     const { area, from } = suggest;
     const end = area.selectionStart;
     // 后面已经有 ]] 就不重复补。
@@ -272,18 +274,25 @@
     // 只在「[[ 之后、还没写 ]]、没有换行、还没写别名」时补全。
     if (typed === null || !inSuggestTarget(typed)) { closeSuggest(); return; }
     const from = position - typed.length;
-    const token = {};
-    suggest = { area, from, query: typed, items: suggest?.items || [], active: 0, token };
+    // 等待新结果时暂时保留原来的弹层位置，但禁止回车或点击写入旧候选。
+    suggest?.controller?.abort();
+    if (popup && !popup.hidden) popup.setAttribute('aria-busy', 'true');
+    area.removeAttribute('aria-activedescendant');
+    const current = suggest = { area, from, query: typed, items: [], active: 0, controller: new AbortController() };
     try {
-      const response = await fetch(`/api/link-suggest?q=${encodeURIComponent(typed)}`, { headers: { Accept: 'application/json' } });
+      const response = await fetch(`/api/link-suggest?q=${encodeURIComponent(typed)}`, {
+        signal: current.controller.signal, headers: { Accept: 'application/json' }
+      });
       if (!response.ok) throw new Error(String(response.status));
       const payload = await response.json();
       // 请求回来时已经继续打了字或关掉了：这一次的结果作废。
-      if (!suggest || suggest.token !== token) return;
+      if (suggest !== current) return;
+      if (suggestQueryAt(area) !== typed) { closeSuggest(); return; }
+      current.controller = null;
       suggest.items = Array.isArray(payload.results) ? payload.results : [];
       renderSuggest();
     } catch {
-      if (suggest?.token === token) closeSuggest();
+      if (suggest === current) closeSuggest();
     }
   }
 
@@ -301,7 +310,7 @@
   }
 
   function suggestKey(event) {
-    if (!suggest || popup?.hidden) return false;
+    if (!suggest) return false;
     // 补全框弹出后用方向键、Home、End 挪过光标：这一次的补全已经不对了，
     // 回车、Tab 照常起作用，不能把 [[ 到新光标之间的文字整段替换掉。
     if (suggestQueryAt(suggest.area) !== suggest.query) { closeSuggest(); return false; }
@@ -446,20 +455,60 @@
   const wide = window.matchMedia('(min-width: 1180px)');
   const readCookie = name => document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith(`${name}=`))?.slice(name.length + 1) || '';
 
+  // 无行锚的预览中，每个顶层块对应一个元素。代码工具栏会包装 pre，仍只有一个根。
+  // 当渲染器改了结构或文档特别大时改用完整替换，不一直保留第二份大文档。
+  function updatePreviewBlocks(body, previous, blocks) {
+    let start = 0, end = blocks.length, oldEnd = previous?.length || 0;
+    if (previous && body.childElementCount === oldEnd) {
+      while (start < end && start < oldEnd && previous[start] === blocks[start]) start++;
+      while (end > start && oldEnd > start && blocks[end - 1] === previous[oldEnd - 1]) {
+        end--;
+        oldEnd--;
+      }
+      if (start === end && start === oldEnd) return previous;
+    }
+    const html = blocks.slice(start, end).join('');
+    if (start || end < blocks.length) {
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      if (start === previous.length) range.collapse(false);
+      else range.setStartBefore(body.children[start]);
+      if (end < blocks.length) range.setEndBefore(body.children[oldEnd]);
+      range.deleteContents();
+      if (html) range.insertNode(range.createContextualFragment(html));
+    } else {
+      body.innerHTML = html;
+    }
+    if (html.includes('<pre')) window.workstationCodeBlocks?.(body);
+    return blocks.length <= 5000 && blocks.reduce((n, block) => n + block.length, 0) <= 2_000_000 ? blocks : null;
+  }
+
   function setupPreview(area) {
     const pane = document.querySelector(area.dataset.preview || '');
     const host = area.closest('[data-preview-host]');
     if (!pane || !host) return;
     const toggle = document.querySelector('[data-preview-toggle]');
     const kind = area.dataset.previewKind || 'note';
+    const body = pane.querySelector('[data-preview-body]') || pane;
+    const heading = pane.querySelector('[data-preview-front]');
     const pathInput = document.querySelector('[data-editor-form] [name="path"]');
     // 没设过偏好时，宽窗口默认打开；窄窗口放不下两栏，始终单栏。
     let wanted = readCookie(PREVIEW_COOKIE) !== '0';
     let timer = 0;
-    let token = null;
+    let request = null;
+    let previous = null;
     let lastSent = null;
 
     const active = () => wanted && wide.matches;
+
+    function cancelPending() {
+      window.clearTimeout(timer);
+      if (request) {
+        request.abort();
+        request = null;
+        lastSent = null;
+      }
+    }
 
     async function refresh() {
       if (!active()) return;
@@ -468,40 +517,38 @@
       const path = pathInput?.value || '';
       const key = `${path}\u0000${front}\u0000${raw}`;
       if (key === lastSent) return;
+      cancelPending();
       lastSent = key;
-      const mine = token = {};
+      const mine = request = new AbortController();
       try {
         const response = await fetch('/api/preview', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ raw, kind, path, front })
+          signal: mine.signal,
+          body: JSON.stringify({ raw, kind, path, front, blocks: kind === 'note' })
         });
         const payload = await response.json();
-        if (token !== mine) return;
+        if (request !== mine) return;
         if (!response.ok) throw new Error(payload.message || String(response.status));
         pane.querySelector('.editor-preview-stale')?.remove();
-        const body = pane.querySelector('[data-preview-body]') || pane;
-        const heading = pane.querySelector('[data-preview-front]');
         if (heading) heading.innerHTML = payload.frontHtml || '';
-        if (payload.error) {
-          body.innerHTML = '';
-          const note = document.createElement('p');
-          note.className = 'editor-preview-note';
-          note.textContent = payload.error;
-          body.append(note);
-        } else if (!String(payload.html || '').trim()) {
-          body.innerHTML = '';
-          const note = document.createElement('p');
-          note.className = 'editor-preview-note';
-          note.textContent = '写点什么，这里会显示排好的样子。';
-          body.append(note);
+        if (Array.isArray(payload.blocks) && payload.blocks.length) {
+          previous = updatePreviewBlocks(body, previous, payload.blocks);
         } else {
-          body.innerHTML = payload.html;
-          window.workstationCodeBlocks?.(body);
+          previous = null;
+          if (payload.error || !String(payload.html || '').trim()) {
+            const note = document.createElement('p');
+            note.className = 'editor-preview-note';
+            note.textContent = payload.error || '写点什么，这里会显示排好的样子。';
+            body.replaceChildren(note);
+          } else {
+            body.innerHTML = payload.html;
+            window.workstationCodeBlocks?.(body);
+          }
         }
         syncScroll();
       } catch {
-        if (token !== mine) return;
+        if (request !== mine) return;
         lastSent = null;
         if (pane.querySelector('.editor-preview-stale')) return;
         const notice = document.createElement('div');
@@ -514,16 +561,20 @@
         retry.addEventListener('click', refresh);
         notice.append('预览暂未更新', retry);
         pane.prepend(notice);
+      } finally {
+        if (request === mine) request = null;
       }
     }
 
     function schedule() {
-      window.clearTimeout(timer);
+      if (!active()) return;
+      cancelPending();
       timer = window.setTimeout(refresh, 220);
     }
 
     // 预览跟着写作区滚：按滚动比例对齐，不追求逐行对应。
     function syncScroll() {
+      if (!active()) return;
       const range = area.scrollHeight - area.clientHeight;
       const target = pane.scrollHeight - pane.clientHeight;
       if (range <= 0 || target <= 0) return;
@@ -541,8 +592,13 @@
       }
       if (on) {
         if (animate && !wasOn) window.workstationMotion?.enter?.(pane, { x: 8, y: 0 });
-        lastSent = null;
         refresh();
+      } else {
+        cancelPending();
+        lastSent = previous = null;
+        pane.querySelector('.editor-preview-stale')?.remove();
+        body.replaceChildren();
+        heading?.replaceChildren();
       }
     }
 
@@ -630,5 +686,8 @@
   window.addEventListener('scroll', event => {
     if (event.target !== popup) positionSuggest();
   }, { capture: true, passive: true });
-  window.addEventListener('resize', positionSuggest);
+  window.addEventListener('resize', () => {
+    if (suggest) suggest.caret = null;
+    positionSuggest();
+  });
 })();

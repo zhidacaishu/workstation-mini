@@ -884,16 +884,13 @@
   async function toggleCardSuspend(form, { targetSuspended, expectedHash = '', isUndo = false } = {}) {
     if (form.dataset.busy === '1') return;
     const id = form.querySelector('[name="id"]')?.value;
-    const suspendedInput = form.querySelector('[name="suspended"]');
-    const button = form.querySelector('button[type="submit"]');
+    const button = form.querySelector('button[name="suspended"]');
     const row = form.closest('.card-row');
-    if (!id || !suspendedInput || !button || !row) {
-      form.submit();
-      return;
-    }
-    const nextSuspended = targetSuspended !== undefined ? Boolean(targetSuspended) : suspendedInput.value === '1';
+    if (!id || !button || !row) return;
+    const nextSuspended = targetSuspended !== undefined ? Boolean(targetSuspended) : button.value === '1';
     form.dataset.busy = '1';
-    button.disabled = true;
+    // 在焦点所在的按钮上切换暂停状态，避免键盘操作后浏览器把焦点送回页面开头。
+    button.setAttribute('aria-disabled', 'true');
     try {
       const result = await requestJson(form.action, {
         method: 'POST',
@@ -902,6 +899,7 @@
       });
       cardToastClose.get(id)?.();
       const suspended = Boolean(result.suspended);
+      const wasSuspended = row.classList.contains('is-suspended');
       row.classList.toggle('is-suspended', suspended);
       const stateEl = row.querySelector('.card-state');
       if (stateEl) {
@@ -913,16 +911,20 @@
           stateEl.className = 'card-state';
         }
       }
-      suspendedInput.value = suspended ? '0' : '1';
+      button.value = suspended ? '0' : '1';
       button.textContent = suspended ? '恢复' : '暂停';
+      if (suspended !== wasSuspended) {
+        window.workstationMotion?.pulse?.(button, { scale: 1.05, duration: 160 });
+      }
       const label = button.getAttribute('aria-label') || '';
       if (label) {
         button.setAttribute('aria-label', label.replace(/^(?:暂停|恢复)复习：/, suspended ? '恢复复习：' : '暂停复习：'));
       }
       const meta = document.querySelector('[data-cards-meta]');
-      if (meta) {
-        const total = document.querySelectorAll?.('.card-row')?.length || 0;
-        const paused = document.querySelectorAll?.('.card-row.is-suspended')?.length || 0;
+      if (meta && suspended !== wasSuspended) {
+        const total = meta.dataset.total;
+        const paused = Number(meta.dataset.paused) + (suspended ? 1 : -1);
+        meta.dataset.paused = String(paused);
         meta.textContent = paused ? `${total} 张 · 已暂停 ${paused} 张` : `${total} 张`;
       }
       const deckReview = document.querySelector('[data-deck-review]');
@@ -947,7 +949,7 @@
       notify(error.status === 409 && isUndo ? '卡组已在别处修改，无法自动撤销。' : error.message, { type: 'error' });
     } finally {
       form.dataset.busy = '0';
-      button.disabled = false;
+      button.removeAttribute('aria-disabled');
     }
   }
   document.addEventListener('submit', event => {
@@ -1081,20 +1083,33 @@
     button.className = 'code-copy';
     button.textContent = '复制';
     button.setAttribute('aria-label', '复制这段代码');
-    let timer = 0;
-    button.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(code.textContent.replace(/\n$/, ''));
-        button.textContent = '已复制';
-        button.classList.add('is-done');
-        window.workstationMotion?.pulse?.(button, { scale: 1.06 });
-      } catch {
-        button.textContent = '复制失败';
-      }
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => { button.textContent = '复制'; button.classList.remove('is-done'); }, 1600);
-    });
     head.append(button);
+    if (!copyTimers) {
+      copyTimers = new WeakMap();
+      document.addEventListener('click', copyCode);
+    }
+  }
+  // 长文的代码块共享一个点击监听器。仅点击过的按钮需要计时，移除预览后即可回收。
+  let copyTimers;
+  async function copyCode(event) {
+    const button = event.target?.closest?.('button.code-copy');
+    const code = button?.closest('.code-block')?.querySelector('pre code');
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code.textContent.replace(/\n$/, ''));
+      button.textContent = '已复制';
+      button.classList.add('is-done');
+      window.workstationMotion?.pulse?.(button, { scale: 1.06 });
+    } catch {
+      button.classList.remove('is-done');
+      button.textContent = '复制失败';
+    }
+    window.clearTimeout(copyTimers.get(button));
+    copyTimers.set(button, window.setTimeout(() => {
+      button.textContent = '复制';
+      button.classList.remove('is-done');
+      copyTimers.delete(button);
+    }, 1600));
   }
   decorateCodeBlocks(document);
   // 编辑器的实时预览每次重绘后也加上同样的标题栏，和阅读页一致。

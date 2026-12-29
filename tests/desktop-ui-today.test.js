@@ -100,6 +100,7 @@ test('今日页复习记录热力图与接下来 7 天在真实窗口可用', { 
       assert.match(await tip.textContent(), new RegExp(`张${todayDay}$`));
       assert.match(await tip.textContent(), /^\d+ 张/, '数字在前');
 
+      const tipNodes = await tip.evaluateHandle(element => [...element.children]);
       const row = await today.getAttribute('data-row');
       const col = Number(await today.getAttribute('data-col'));
       await page.keyboard.press('ArrowLeft');
@@ -108,6 +109,8 @@ test('今日页复习记录热力图与接下来 7 天在真实窗口可用', { 
       assert.equal(await previousWeek.getAttribute('tabindex'), '0');
       assert.equal(await page.locator('.heat-cell[tabindex="0"]').count(), 1, '焦点移动后仍只有一个 Tab 位');
       assert.ok((await tip.textContent()).endsWith(await previousWeek.getAttribute('data-day')));
+      assert.equal(await tipNodes.evaluate(nodes => nodes.length === 2 && nodes.every(node => node.isConnected)), true);
+      await tipNodes.dispose();
 
       await page.keyboard.press('Home');
       assert.equal(await page.locator(`.heat-cell[data-row="${row}"][data-col="0"]`).evaluate(cell => cell === document.activeElement), true);
