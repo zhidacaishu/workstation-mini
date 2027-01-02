@@ -754,7 +754,7 @@ function createSync({
   }
 
   async function syncReviewLogsOnce(device, message, options) {
-    if (!reviewSyncEnabled) return finish(reviewResult({ skipped: '复习同步未启用' }));
+    if (!reviewSyncEnabled) return finish(reviewResult({ skipped: '复习同步未启用', disabled: true }));
     if (!(await isRepo(options))) return finish(reviewResult({ skipped: 'vault 不是 git 仓库' }));
     const denied = await beginMutation('review-sync', options);
     if (denied) return finish(reviewResult(denied));

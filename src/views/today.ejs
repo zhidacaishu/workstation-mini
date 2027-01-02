@@ -25,9 +25,9 @@
   const forecastHasDeadlines = showForecast && forecast.some(day => day.deadlines.length);
 %>
 
-<header class="desk-header">
+<header class="page-head desk-header">
   <h1><%= Number(date.slice(5, 7)) %> 月 <%= Number(date.slice(8, 10)) %> 日</h1>
-  <span class="desk-weekday"><%= snapshot.weekday || '' %></span>
+  <p class="page-note"><%= snapshot.weekday || '' %></p>
 </header>
 
 <% if (typeof onboarding !== 'undefined' && onboarding) { %>
@@ -36,22 +36,22 @@
 
 <div class="desk-layout">
   <div class="desk-main">
-    <section class="panel desk-research" aria-labelledby="continue-title">
+    <section class="desk-research" aria-labelledby="continue-title">
       <div class="section-head"><h2 id="continue-title">继续研究</h2><a href="/board/experiment">全部项目</a></div>
       <% if (featured) {
         const deadline = ui.toDateString(featured.data.deadline);
         const invalidDeadline = !deadline && ui.invalidDateValue(featured.data.deadline);
       %>
         <article class="research-entry is-featured">
-          <div class="research-context">
-            <span class="status-label is-<%= featured.status %>"><span class="status-mark" aria-hidden="true"></span><%= featured.statusLabel %></span>
-            <% if (deadline) { %><span class="research-deadline<%= deadline < date ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, date) %> · <%= ui.dueRelative(deadline, date) %></span>
-            <% } else if (invalidDeadline) { %><%- include('partials/invalid-deadline', { invalidDeadline, deadlineClass: 'research-deadline' }) %><% } %>
+          <div class="research-heading">
+            <h3><a href="/note/<%= encodePath(featured.path) %>"><%= featured.title %></a></h3>
+            <p class="research-context">
+              <span class="status-label is-<%= featured.status %>"><%= featured.statusLabel %></span>
+              <% if (deadline) { %><span class="research-deadline<%= deadline < date ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, date) %> · <%= ui.dueRelative(deadline, date) %></span>
+              <% } else if (invalidDeadline) { %><%- include('partials/invalid-deadline', { invalidDeadline, deadlineClass: 'research-deadline' }) %><% } %>
+            </p>
           </div>
-          <h3><a href="/note/<%= encodePath(featured.path) %>"><%= featured.title %></a></h3>
-          <% if (featured.data.next) { %>
-            <p class="research-next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span><%= ui.fieldText(featured.data.next) %></span></p>
-          <% } %>
+          <% if (featured.data.next) { %><p class="field-line"><span>下一步</span><%= ui.fieldText(featured.data.next) %></p><% } %>
         </article>
       <% } else { %>
         <div class="empty-state">
@@ -61,7 +61,7 @@
       <% } %>
     </section>
 
-    <section class="panel desk-recent" aria-labelledby="recent-title">
+    <section class="desk-recent" aria-labelledby="recent-title">
       <div class="section-head"><h2 id="recent-title">最近的笔记</h2><a href="/search">全部笔记</a></div>
       <% if (recentNotes.length) { %>
         <ul class="desk-notes">
@@ -83,7 +83,7 @@
       const stats = overview.recent;
       const retention = stats.retention;
     %>
-      <section class="panel desk-activity" aria-labelledby="activity-title" data-review-activity>
+      <section class="desk-activity" aria-labelledby="activity-title" data-review-activity>
         <div class="section-head"><h2 id="activity-title">复习记录</h2><a href="/decks">全部卡组</a></div>
         <div class="activity-body">
           <div class="heatmap-group">
@@ -132,7 +132,7 @@
   </div>
 
   <div class="desk-aside">
-  <section class="panel desk-side" aria-labelledby="task-title">
+  <section class="desk-side" aria-labelledby="task-title">
     <div class="section-head"><h2 id="task-title">今天需要处理</h2><a href="/plan?view=list">全部计划</a></div>
     <%# 今日复习是今天要做的第一件事，排在待办前面；没有要复习的卡片就不占一行。
         逾期数侧栏「计划」的角标和下面的待办都写着，这里不再单独列数字。 %>
@@ -141,7 +141,7 @@
       <span class="desk-review-text">
         <span class="desk-review-head">
           <span class="desk-review-title">复习 <strong><%= reviewCount %></strong> 张卡片</span>
-          <span class="desk-review-go" aria-hidden="true">开始 →</span>
+          <span class="desk-review-go" aria-hidden="true">开始</span>
         </span>
         <small>到期 <b data-review-due><%= review.due || 0 %></b> 张 · 新卡 <b data-review-fresh><%= review.fresh || 0 %></b> 张</small>
       </span>
@@ -152,7 +152,7 @@
         <%# 不写死打开页面那天的日期：窗口开着跨过午夜后再添加，应记在提交那天。 %>
         <input type="hidden" name="due" value="today">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        <input type="text" name="text" maxlength="500" placeholder="添加今天的待办，回车保存" aria-label="添加今天的待办" autocomplete="off" required<% if (typeof added !== 'undefined' && added) { %> autofocus<% } %>>
+        <input type="text" name="text" maxlength="500" placeholder="添加今天的待办" aria-label="添加今天的待办" autocomplete="off" required<% if (typeof added !== 'undefined' && added) { %> autofocus<% } %>>
       </form>
     <% } %>
     <% const taskRow = task => { const overdue = task.due && task.due < date; const dueToday = task.due === date; %>
@@ -177,7 +177,7 @@
         <% topTasks.forEach(taskRow) %>
       </ul>
       <% if (dueNow.length > topTasks.length) { %>
-        <a class="desk-more" href="/plan?view=list">还有 <%= dueNow.length - topTasks.length %> 条 →</a>
+        <a class="desk-more" href="/plan?view=list">还有 <%= dueNow.length - topTasks.length %> 条</a>
       <% } %>
     <% } else { %>
       <p class="desk-quiet">今天没有到期的待办。</p>
@@ -191,27 +191,26 @@
   </section>
 
   <% if (showForecast) { %>
-    <section class="panel desk-forecast" aria-labelledby="forecast-title">
+    <section class="desk-forecast" aria-labelledby="forecast-title">
       <div class="section-head"><h2 id="forecast-title">接下来 7 天</h2><a href="/plan?view=calendar">月历</a></div>
-      <%# 条形是那天到期的复习卡片数（从明天算起），一个单一系列，数字写在条形末端；截止的待办和研究项目列在下面。 %>
+      <%# 条形是那天到期的复习卡片数（从明天算起），数字写在条形末端；截止的待办和研究项目排在同一列。
+          没有到期卡片的日子只给读屏软件念「0 张」。 %>
       <ol class="forecast" style="--forecast-count-reserve: <%= countReserve %>em">
         <% forecast.forEach(day => { %>
           <li class="forecast-day">
-            <div class="forecast-row">
-              <span class="forecast-date"><span class="forecast-weekday"><%= day.label %></span><time datetime="<%= day.date %>"><%= ui.shortDate(day.date, date) %></time></span>
-              <% if (overview.hasCards) { %>
-                <span class="forecast-load">
-                  <% if (day.due) { %><span class="forecast-bar" style="--share: <%= day.due / barScale %>" aria-hidden="true"></span><% } %>
-                  <span class="forecast-count"><span class="visually-hidden">到期复习 </span><%= day.due %> 张</span>
-                </span>
-              <% } %>
-            </div>
+            <span class="forecast-date"><span class="forecast-weekday"><%= day.label %></span><time datetime="<%= day.date %>"><%= ui.shortDate(day.date, date) %></time></span>
+            <% if (overview.hasCards && day.due) { %>
+              <span class="forecast-load">
+                <span class="forecast-bar" style="--share: <%= day.due / barScale %>" aria-hidden="true"></span>
+                <span class="forecast-count"><span class="visually-hidden">到期复习 </span><%= day.due %> 张</span>
+              </span>
+            <% } else if (overview.hasCards) { %><span class="forecast-count visually-hidden">到期复习 0 张</span><% } %>
             <% if (day.deadlines.length) { %>
               <ul class="forecast-deadlines">
                 <% day.deadlines.slice(0, 2).forEach(entry => { %>
-                  <li><a href="/note/<%= encodePath(entry.path) %>" title="<%= entry.source %>截止：<%= entry.label %>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h12l-2 4 2 4H5"/></svg><span><span class="visually-hidden"><%= entry.source %>，</span>截止：<%- ui.inlineTitle(entry.label) %></span></a></li>
+                  <li><a href="/note/<%= encodePath(entry.path) %>" title="<%= entry.source %>截止：<%= entry.label %>"><span class="visually-hidden"><%= entry.source %>，截止：</span><%- ui.inlineTitle(entry.label) %></a></li>
                 <% }) %>
-                <% if (day.deadlines.length > 2) { %><li class="forecast-more"><a href="/plan?view=calendar&amp;date=<%= day.date %>">还有 <%= day.deadlines.length - 2 %> 项截止 →</a></li><% } %>
+                <% if (day.deadlines.length > 2) { %><li class="forecast-more"><a href="/plan?view=calendar&amp;date=<%= day.date %>">还有 <%= day.deadlines.length - 2 %> 项</a></li><% } %>
               </ul>
             <% } %>
           </li>

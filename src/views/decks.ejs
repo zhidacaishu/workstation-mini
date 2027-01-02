@@ -13,7 +13,7 @@
     <% if (total > 0) { %><a class="button quiet" href="/cards">全部卡片</a><% } %>
     <%- include('partials/card-create-button', { buttonClass: due + fresh ? 'button' : 'button primary', file: '' }) %>
     <% if (due + fresh > 0) { %>
-      <a class="button primary" href="/review">开始复习 <span class="button-count"><%= sessionCount %></span></a>
+      <a class="button primary" href="/review">开始复习 <%= sessionCount %></a>
     <% } %>
   </div>
 </header>
@@ -27,7 +27,7 @@
   <p class="notice is-warn" role="alert">检测到旧版卡片 ID 冲突。无法归属的旧记录已保留，但不计入排期；新的评分独立记录。</p>
 <% } %>
 <% if (decks.length === 0) { %>
-  <section class="panel empty-state">
+  <section class="empty-state">
     <h2>还没有卡片</h2>
     <% if (!readOnly) { %><p>写下第一个问题和答案，或在笔记里选中文字建卡。</p><% } %>
     <details class="format-help"><summary>手动编写卡组</summary>
@@ -43,7 +43,7 @@ type: en-word
     </details>
   </section>
 <% } else { %>
-  <div class="table-panel panel">
+  <div class="table-panel">
     <table class="decktable">
       <thead>
         <tr><th scope="col">卡组</th><th scope="col" class="num">到期</th><th scope="col" class="num">新卡</th><th scope="col">已学</th><th scope="col"><span class="visually-hidden">操作</span></th></tr>

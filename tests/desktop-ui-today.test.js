@@ -238,11 +238,12 @@ test('今日页复习记录热力图与接下来 7 天在真实窗口可用', { 
             const rect = selector => day.querySelector(selector)?.getBoundingClientRect();
             const range = document.createRange();
             range.selectNodeContents(day.querySelector('.forecast-weekday'));
-            const load = rect('.forecast-load'), bar = rect('.forecast-bar'), count = rect('.forecast-count');
+            // 没有到期卡片的日子不画条形也不写「0 张」，截止事项直接跟在日期后面。
+            const load = rect('.forecast-load'), bar = rect('.forecast-bar'), count = rect('.forecast-load .forecast-count');
             return {
               lines: range.getClientRects().length, date: rect('.forecast-date').left,
-              axis: rect('.forecast-deadlines').left, start: (bar || count)?.left,
-              bar: bar?.width, fits: !count || count.right <= load.right + 1
+              axis: rect('.forecast-deadlines').left, start: bar?.left,
+              bar: bar?.width, fits: !load || count.right <= load.right + 1
             };
           }));
           assert.equal(rows.length, 7);
@@ -252,18 +253,15 @@ test('今日页复习记录热力图与接下来 7 天在真实窗口可用', { 
             assert.equal(row.lines, 1);
             assert.equal(row.date, rows[0].date);
             assert.equal(row.axis, rows[0].axis);
-            if (hasCards) {
+            const due = forecast[i].due;
+            if (hasCards && due) {
               assert.equal(row.start, row.axis);
               assert.ok(row.fits, width + 'px 数字溢出');
-              const due = forecast[i].due;
-              if (!due) assert.equal(row.bar, undefined, '零张不画条形');
-              else {
-                const scaled = maxBar * due / 99999;
-                assert.ok(row.bar >= 3, `${width}px 下 ${due} 张的条形太窄`);
-                assert.ok(Math.abs(row.bar - Math.max(3, scaled)) <= (scaled < 3 ? 0.5 : 0.05),
-                  `${width}px 下 ${due} 张的条形宽度为 ${row.bar}px`);
-              }
-            } else assert.equal(row.start, undefined);
+              const scaled = maxBar * due / 99999;
+              assert.ok(row.bar >= 3, `${width}px 下 ${due} 张的条形太窄`);
+              assert.ok(Math.abs(row.bar - Math.max(3, scaled)) <= (scaled < 3 ? 0.5 : 0.05),
+                `${width}px 下 ${due} 张的条形宽度为 ${row.bar}px`);
+            } else assert.equal(row.start, undefined, '零张不占一行');
           }
           if (hasCards && process.env.WORKSTATION_VISUAL_OUTPUT) {
             await fs.mkdir(process.env.WORKSTATION_VISUAL_OUTPUT, { recursive: true });

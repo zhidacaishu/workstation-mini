@@ -5,7 +5,6 @@ const firstRun = document.getElementById('first-run');
 const sourcePanel = document.getElementById('source-panel');
 const destinationPanel = document.getElementById('destination-panel');
 const statusPanel = document.getElementById('status-panel');
-const phaseLabel = document.getElementById('phase-label');
 const title = document.getElementById('title');
 const outcome = document.getElementById('outcome');
 const remoteInput = document.getElementById('remote');
@@ -34,27 +33,28 @@ let destinationSelected = false;
 let inspectedRemote = '';
 let operationPending = false;
 
+// 每个阶段的标题和一句说明。
 const PHASE_COPY = {
-  idle: ['准备恢复', '把资料带回新工作区', '选择来源和一个全新的目标目录。'],
-  'inspecting-source': ['检查来源', '确认远端可以读取', '系统 Git 正在验证远端和默认分支。'],
-  'preparing-staging': ['建立暂存区', '准备应用拥有的恢复目录', '最终目标在此阶段仍不会出现。'],
-  cloning: ['复制文本', '从 Git 远端完整克隆', '这一步只读取远端，不提交也不推送。'],
-  copying: ['复制文本', '复制本地备份', '来源目录保持原样。'],
-  'validating-git': ['检查 Git', '确认克隆结果可安全使用', '正在检查分支、上游、远端和工作区状态。'],
-  'validating-vault': ['检查结构', '确认资料库结构', '正在验证 Markdown 与资料库目录。'],
-  'building-index': ['重建索引', '从 Markdown 建立新索引', '坏文件会单独报告，不会抹掉已成功的结果。'],
-  'ready-to-activate': ['等待切换', '恢复结果已经可以检查', '确认报告后再切换到新资料库。'],
-  activating: ['正在切换', '短暂切换到新资料库', '此阶段不能取消，请不要关闭应用。'],
-  completed: ['恢复完成', '新资料库已经打开', '自动 Git 同步仍关闭，请检查设置后再手工开启。'],
-  cancelling: ['正在取消', '清理应用暂存区', '来源和最终目标不会被删除。'],
-  cancelled: ['已取消', '恢复没有生效', '可以重新选择来源和目标。'],
-  residue: ['发现残留', '上次恢复未完整结束', '不会自动续跑；可检查后安全清理应用拥有的暂存区。'],
-  failed: ['需要处理', '恢复没有完成', '请按下方建议修复后重试。']
+  idle: ['从备份恢复', '选择来源和一个全新的目标目录。'],
+  'inspecting-source': ['确认远端可以读取', '系统 Git 正在验证远端和默认分支。'],
+  'preparing-staging': ['准备应用拥有的恢复目录', '最终目标在此阶段仍不会出现。'],
+  cloning: ['从 Git 远端完整克隆', '这一步只读取远端，不提交也不推送。'],
+  copying: ['复制本地备份', '来源目录保持原样。'],
+  'validating-git': ['确认克隆结果可安全使用', '正在检查分支、上游、远端和工作区状态。'],
+  'validating-vault': ['确认资料库结构', '正在验证 Markdown 与资料库目录。'],
+  'building-index': ['从 Markdown 建立新索引', '坏文件会单独报告，不会抹掉已成功的结果。'],
+  'ready-to-activate': ['恢复结果已经可以检查', '确认报告后再切换到新资料库。'],
+  activating: ['短暂切换到新资料库', '此阶段不能取消，请不要关闭应用。'],
+  completed: ['新资料库已经打开', '自动 Git 同步仍关闭，请检查设置后再手工开启。'],
+  cancelling: ['清理应用暂存区', '来源和最终目标不会被删除。'],
+  cancelled: ['恢复没有生效', '可以重新选择来源和目标。'],
+  residue: ['上次恢复未完整结束', '不会自动续跑；可检查后安全清理应用拥有的暂存区。'],
+  failed: ['恢复没有完成', '请按下方建议修复后重试。']
 };
 
 // 首次启动还没有资料库，谈不上「恢复」：这时显示欢迎页（body[data-view="welcome"]），
 // 不出现恢复阶段栏；选了「从备份恢复」之后才换成恢复界面。
-const WELCOME_COPY = ['首次启动', '欢迎使用科研工作台', '还没有打开资料库'];
+const WELCOME_COPY = ['欢迎使用科研工作台', '还没有打开资料库'];
 
 function isWelcome() {
   return state.mode === 'first-run' && ['idle', 'cancelled', 'failed'].includes(state.phase || 'idle');
@@ -242,13 +242,12 @@ function render(next = {}) {
   body.dataset.phase = phase;
   body.dataset.view = welcome ? 'welcome' : 'recovery';
   document.title = state.mode === 'first-run' ? '开始使用科研工作台' : '恢复科研工作台资料库';
-  phaseLabel.textContent = welcome ? WELCOME_COPY[0] : copy[0];
-  title.textContent = welcome ? WELCOME_COPY[1] : copy[1];
-  statusTitle.textContent = welcome ? WELCOME_COPY[2] : copy[1];
+  title.textContent = welcome ? WELCOME_COPY[0] : copy[0];
+  statusTitle.textContent = welcome ? WELCOME_COPY[1] : copy[0];
   // 欢迎页上出错时，下面的红框已经写了原因，这里不再重复一遍。
   statusMessage.textContent = welcome
     ? (state.error ? '' : state.reason || '')
-    : state.reason || copy[2];
+    : state.reason || copy[1];
   renderStages(phase);
 
   const setup = ['idle', 'cancelled', 'failed'].includes(phase) && !state.residue;
@@ -259,11 +258,12 @@ function render(next = {}) {
   sourcePanel.hidden = !setup || welcome;
   destinationPanel.hidden = !setup || welcome;
   statusPanel.hidden = setup && !state.error && !state.reason;
-  // 还在填写来源和目标时，这一块只说明原因：进度与此无关，标题也和页头重复。
+  // 还在填写来源和目标时，这一块只说明原因，不显示进度。标题和页头是同一句，
+  // 只有欢迎页被拦下时才需要单独写出来。
   statusPanel.classList.toggle('is-notice', setup);
-  statusTitle.hidden = setup && (!welcome || Boolean(state.error));
+  statusTitle.hidden = !welcome || Boolean(state.error);
 
-  renderProgress(phase, copy[2]);
+  renderProgress(phase, copy[1]);
 
   outcome.hidden = !state.outcome;
   outcome.textContent = state.outcome === 'complete' ? '完整恢复' : state.outcome === 'partial' ? '部分恢复' : '';

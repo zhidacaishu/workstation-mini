@@ -223,7 +223,7 @@ function createReviewRoutes({ config, db, sync, syncReviewNow, indexer, now, rev
   router.post('/review/sync', writeHandler(async (req, res, next) => {
     try {
       if (!config.syncEnabled) {
-        res.json({ ok: true, skipped: '同步未启用' });
+        res.json({ ok: true, skipped: '同步未启用', disabled: true });
         return;
       }
       const message = `复习记录 ${new Date().toISOString()}`;

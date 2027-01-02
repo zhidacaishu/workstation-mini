@@ -17,20 +17,20 @@
 </header>
 
 <% if (decks.length > 1) { %>
-  <nav class="chiplist card-deck-filter" aria-label="按卡组筛选">
-    <a class="chip<%= deck ? ' is-quiet' : '' %>" href="/cards"<% if (!deck) { %> aria-current="page"<% } %>>全部</a>
+  <nav class="filter-tabs card-deck-filter" aria-label="按卡组筛选">
+    <a href="/cards"<% if (!deck) { %> aria-current="page"<% } %>>全部</a>
     <% decks.forEach(name => { %>
-      <a class="chip<%= name === deck ? '' : ' is-quiet' %>" title="<%= name %>" href="/cards?deck=<%= encodeURIComponent(name) %>"<% if (name === deck) { %> aria-current="page"<% } %>><%= name %></a>
+      <a title="<%= name %>" href="/cards?deck=<%= encodeURIComponent(name) %>"<% if (name === deck) { %> aria-current="page"<% } %>><%= name %></a>
     <% }) %>
   </nav>
 <% } %>
 
 <% if (!cards.length) { %>
-  <section class="panel empty-state">
+  <section class="empty-state">
     <p>还没有卡片。</p>
   </section>
 <% } else { %>
-  <div class="panel card-list" role="list">
+  <div class="card-list" role="list">
     <% for (const batch of ui.listBatches(cards)) { %>
       <ul class="list-batch" role="presentation" style="--batch-rows: <%= batch.length %>"><%- ui.cardRows(batch, { deck, readOnly, returnTo }) %></ul>
     <% } %>

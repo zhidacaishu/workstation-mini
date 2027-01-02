@@ -1,7 +1,7 @@
 <%- include('partials/head', { cardCreation: true }) %>
 <% const noteHref = '/note/' + encodePath(notePath); %>
 
-  <section id="review-empty" class="panel empty-state review-empty" tabindex="-1"<% if (queue.length) { %> hidden<% } %>>
+  <section id="review-empty" class="empty-state review-empty" tabindex="-1"<% if (queue.length) { %> hidden<% } %>>
     <h1><%= notePath ? (reviewMode === 'all' ? '本篇没有可复习的关联卡片' : '本篇当前没有到期卡或新卡') : deck ? `「${deck}」当前没有到期卡或新卡` : '当前没有到期卡或新卡' %></h1>
     <% if (notePath) { %><p><%= noteTitle %></p><% } %>
     <div class="actions">
@@ -62,7 +62,7 @@
     </div>
   </section>
 
-  <section id="review-done" class="panel empty-state review-done" tabindex="-1" hidden>
+  <section id="review-done" class="empty-state review-done" tabindex="-1" hidden>
     <h2 id="review-done-title">这一轮复习完了</h2>
     <p id="review-summary" role="status" aria-live="polite" aria-atomic="true"></p>
     <p id="review-failures" class="review-retry" role="alert" hidden></p>

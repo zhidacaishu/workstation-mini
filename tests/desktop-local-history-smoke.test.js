@@ -125,7 +125,7 @@ test('draft survives restart; history restores deleted note; tasks edit source i
       await page.waitForFunction(() => document.querySelector('[data-task-form] [name="due"]')?.value === '2026-10-08'
         && !document.querySelector('[data-task-form]')?.hasAttribute('aria-busy'));
       await page.locator('[data-task-form]').first().locator('[name="done"]').check();
-      await page.waitForFunction(() => document.querySelector('.empty')?.textContent.includes('没有未完成'), null, { timeout: 10000 });
+      await page.waitForFunction(() => document.querySelector('.empty-state')?.textContent.includes('没有未完成'), null, { timeout: 10000 });
     });
     assert.match(await fs.readFile(path.join(vault, 'notes', 'task.md'), 'utf8'), /- \[x\] write paper @2026-10-08/);
     await phase('delete-note', async () => {

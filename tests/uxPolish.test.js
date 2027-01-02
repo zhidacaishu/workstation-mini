@@ -130,8 +130,11 @@ test('资料库健康页显示中文状态、可点击断链，以及页面标�
   await ctx.indexer.scan();
 
   const health = (await request(ctx.app).get('/health').expect(200)).text;
-  assert.match(health, /资料库目录 <strong>可用<\/strong>/);
-  assert.match(health, /状态 <strong>就绪<\/strong>/);
+  // 正常的项目只写结果，不再补「资料库目录可用」「状态就绪」；有一条旧版本时才写条数。
+  assert.match(health, /<strong>1<\/strong> 篇 Markdown/);
+  assert.match(health, /<strong>1<\/strong> 篇已索引/);
+  assert.doesNotMatch(health, /资料库目录|就绪/);
+  assert.match(health, /本地历史与草稿 <strong>1<\/strong> 条/);
   assert.match(health, /href="\/new\?path=%E6%9C%AA%E5%BB%BA%E7%AC%94%E8%AE%B0&amp;returnTo=\/health"/);
 
   const decks = (await request(ctx.app).get('/decks').expect(200)).text;
@@ -140,8 +143,7 @@ test('资料库健康页显示中文状态、可点击断链，以及页面标�
   const records = await listRecords(ctx.config.notesDir, note.path);
   const history = (await request(ctx.app).get('/history?id=' + encodeURIComponent(records[0].id)).expect(200)).text;
   assert.match(history, /<title>历史与草稿 · 科研工作台<\/title>/);
-  assert.match(history, /history-compare-legend/);
-  assert.match(history, /这个旧版本原有/);
+  assert.match(history, /从这个版本到现在：新增 <span class="diff-count is-add">1<\/span> 行，删去 <span class="diff-count is-del">0<\/span> 行/);
 
   // 与当前内容完全一致时，不再把「载入编辑器」标成主蓝色 CTA。
   await writeNote(ctx.config.notesDir, note.path, { body: '# 笔记 A\n\n关联 [[未建笔记]]\n' });
@@ -297,6 +299,7 @@ test('设置页在关闭自动同步时隐藏间隔与立即同步，并支持�
 
   assert.equal(syncIntervalField.hidden, true, '同步关闭时隐藏同步间隔');
   assert.equal(syncBtn.hidden, true, '同步关闭时隐藏立即同步');
+  assert.equal(syncStatus.hidden, true, '开关已经表明没开，不再写一行「已关闭」');
   assert.equal(discard.hidden, true, '未修改时隐藏放弃更改');
   assert.match(systemHideNote.textContent, /菜单栏或程序坞/);
 
@@ -305,6 +308,7 @@ test('设置页在关闭自动同步时隐藏间隔与立即同步，并支持�
   await form.dispatch('change', { target: fields.get('syncEnabled') });
   assert.equal(syncIntervalField.hidden, false);
   assert.equal(syncStatusTitle.textContent, '自动同步尚未保存');
+  assert.equal(syncStatus.hidden, false);
   assert.equal(discard.hidden, false);
 
   // 点击放弃更改：还原所有字段并再次隐藏同步间隔
@@ -313,6 +317,7 @@ test('设置页在关闭自动同步时隐藏间隔与立即同步，并支持�
   assert.equal(syncIntervalField.hidden, true);
   assert.equal(discard.hidden, true);
   assert.equal(syncStatusTitle.textContent, '自动同步已关闭');
+  assert.equal(syncStatus.hidden, true);
 
   // macOS 上 Cmd+S 保存，Ctrl+S 不拦截
   fields.get('device').value = 'mac-2';
@@ -341,7 +346,7 @@ test('恢复向导动态提示缺少的步骤，并支持返回欢迎页与回�
   };
   const ids = [
     'recovery-form', 'first-run', 'source-panel', 'destination-panel', 'status-panel',
-    'phase-label', 'title', 'outcome', 'remote', 'remote-result', 'local-source-path',
+    'title', 'outcome', 'remote', 'remote-result', 'local-source-path',
     'destination-parent', 'directory-name', 'status-title', 'status-message',
     'current-path', 'progress', 'start', 'back-to-welcome', 'cancel', 'retry', 'activate',
     'discard-staging', 'open-current-vault', 'dismiss-residue', 'action-note', 'warnings',

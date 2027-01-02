@@ -307,6 +307,8 @@ function renderSyncStatusCopy() {
   const enabledInForm = loaded && Boolean(field('syncEnabled')?.checked);
   const syncToggleDirty = loaded && enabledInForm !== Boolean(baselineSettings.syncEnabled);
   abortGitButton.hidden = !recovery?.abortable;
+  // 没开同步、也没有等着保存的开关时，上面的开关已经说明了，不再多一行「已关闭」。
+  syncStatusPanel.hidden = !recovery && syncStatus.phase === 'disabled' && !syncToggleDirty;
   if (recovery) {
     const labels = { rebase: 'rebase', merge: 'merge', 'cherry-pick': 'cherry-pick', revert: 'revert', unmerged: '未合并文件' };
     syncStatusTitle.textContent = recovery.unmergedCount > 0 && recovery.abortable

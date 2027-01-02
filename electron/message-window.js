@@ -24,7 +24,7 @@ async function showAppMessage(parent, options) {
     parent: parent || undefined, modal: Boolean(parent), show: false, frame: false,
     resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
     width, height: maxHeight, useContentSize: true, title,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191d22' : '#ffffff',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1f2226' : '#ffffff',
     webPreferences: { partition: 'workstation-messages', sandbox: true, contextIsolation: true, nodeIntegration: false }
   });
   openMessages.set(parent, window);

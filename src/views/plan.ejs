@@ -11,8 +11,8 @@
   <div class="plan-title">
     <% if (view === 'calendar') { %>
       <nav class="plan-month-nav" aria-label="月份导航">
-        <a class="icon-button" <% if (previousMonth) { %>href="/plan?view=calendar&<%= previousMonth %>"<% } else { %>role="link" aria-disabled="true" tabindex="-1"<% } %> aria-label="上个月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></a>
         <h1><%= monthLabel %></h1>
+        <a class="icon-button" <% if (previousMonth) { %>href="/plan?view=calendar&<%= previousMonth %>"<% } else { %>role="link" aria-disabled="true" tabindex="-1"<% } %> aria-label="上个月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></a>
         <a class="icon-button" <% if (nextMonth) { %>href="/plan?view=calendar&<%= nextMonth %>"<% } else { %>role="link" aria-disabled="true" tabindex="-1"<% } %> aria-label="下个月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>
         <a class="button small" href="/plan?view=calendar">今天</a>
       </nav>
@@ -28,7 +28,7 @@
 
 <div data-plan-view="<%= view %>">
 <% if (view === 'list') { %>
-  <nav class="plan-filters" aria-label="筛选计划">
+  <nav class="filter-tabs plan-filters" aria-label="筛选计划">
     <% filters.forEach(([key, label]) => { %><a href="/plan?view=list&filter=<%= key %>"<% if (filter === key) { %> aria-current="page"<% } %>><%= label %></a><% }) %>
   </nav>
   <% if (!readOnly && filter !== 'done') { %>
@@ -36,18 +36,18 @@
     <form class="plan-quick-add" action="/plan/tasks" method="post" data-quick-add>
       <input type="hidden" name="returnTo" value="/plan?view=list&filter=<%= filter %>">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-      <input type="text" name="text" maxlength="500" placeholder="添加待办，回车保存" aria-label="添加待办" autocomplete="off" required<% if (typeof added !== 'undefined' && added) { %> autofocus<% } %>>
+      <input type="text" name="text" maxlength="500" placeholder="添加待办" aria-label="添加待办" autocomplete="off" required<% if (typeof added !== 'undefined' && added) { %> autofocus<% } %>>
       <input class="plan-quick-date" type="date" name="due" value="<%= filter === 'undated' ? '' : today %>" aria-label="到期日期" title="到期日期，清空则不安排">
       <button class="button small" type="submit">添加</button>
     </form>
   <% } %>
   <div class="plan-list">
     <% if (!groups.some(group => group.tasks.length || group.projects.length)) { %>
-      <section class="plan-empty empty empty-state"><h2><%= filter === 'done' ? '还没有已完成的待办' : filter === 'all' ? '没有未完成的待办' : '暂无事项' %></h2><% if (filter === 'all') { %><p><%= readOnly ? '' : '直接在上方输入框添加，或' %>在任意笔记里写 <code>- [ ] 待办 @<%= today %></code> 就会出现在这里。</p><% } %></section>
+      <section class="empty-state"><h2><%= filter === 'done' ? '还没有已完成的待办' : filter === 'all' ? '没有未完成的待办' : '暂无事项' %></h2><% if (filter === 'all') { %><p><%= readOnly ? '' : '直接在上方输入框添加，或' %>在任意笔记里写 <code>- [ ] 待办 @<%= today %></code> 就会出现在这里。</p><% } %></section>
     <% } %>
     <% groups.forEach(group => { if (!group.tasks.length && !group.projects.length) return; %>
-      <section class="plan-group" aria-labelledby="plan-group-<%= group.key %>">
-        <h2 id="plan-group-<%= group.key %>" class="<%= group.key === 'overdue' ? 'is-overdue' : '' %>"><%= group.label %><span><%= group.tasks.length + group.projects.length %></span></h2>
+      <section class="plan-group<%= filter === 'done' && !group.tasks.some(task => task.due) ? ' is-undated' : '' %>" aria-labelledby="plan-group-<%= group.key %>">
+        <div class="section-head"><h2 id="plan-group-<%= group.key %>"<% if (group.key === 'overdue') { %> class="is-overdue"<% } %>><%= group.label %></h2><% if (filter !== 'deadlines') { %><span><%= group.tasks.length + group.projects.length %></span><% } %></div>
         <div class="plan-task-list" role="list">
           <% for (const tasks of ui.listBatches(group.tasks)) { %>
             <ul class="list-batch" role="presentation" style="--batch-rows: <%= tasks.length %>"><%- include('partials/plan-task', { tasks }) %></ul>
@@ -65,14 +65,14 @@
   <div class="plan-calendar-layout">
     <section class="plan-calendar" data-month="<%= month %>" aria-label="<%= monthLabel %>月历">
       <div class="calgrid plan-calendar-grid">
-        <div class="calgrid-head" aria-hidden="true"><% weekdays.forEach((day, index) => { %><span<% if (index >= 5) { %> class="is-weekend"<% } %>><%= day %></span><% }) %></div>
+        <div class="calgrid-head" aria-hidden="true"><% weekdays.forEach(day => { %><span><%= day %></span><% }) %></div>
         <div class="calgrid-body">
-          <% weeks.forEach(week => week.forEach((date, dayIndex) => {
+          <% weeks.forEach(week => week.forEach(date => {
             if (!date) { %><span class="calday is-outside" aria-hidden="true"></span><% return; }
             const hasNote = markedDays.has(date);
             const entries = entriesByDate.get(date) || [];
           %>
-            <a class="calday<%= date.startsWith(month) ? '' : ' is-outside' %><%= dayIndex >= 5 ? ' is-weekend' : '' %><%= date === today ? ' is-today' : '' %><%= date === selected ? ' is-selected' : '' %>" href="/plan?view=calendar&month=<%= date.slice(0, 7) %>&date=<%= date %>" data-calendar-day="<%= date %>" aria-label="<%= date %><%= hasNote ? '，有备注' : '' %><%= entries.length ? '，' + entries.length + ' 个截止事项' : '' %>"<% if (date === selected) { %> aria-current="date"<% } %>>
+            <a class="calday<%= date.startsWith(month) ? '' : ' is-outside' %><%= date === today ? ' is-today' : '' %><%= date === selected ? ' is-selected' : '' %>" href="/plan?view=calendar&month=<%= date.slice(0, 7) %>&date=<%= date %>" data-calendar-day="<%= date %>" aria-label="<%= date %><%= hasNote ? '，有备注' : '' %><%= entries.length ? '，' + entries.length + ' 个截止事项' : '' %>"<% if (date === selected) { %> aria-current="date"<% } %>>
               <span class="calday-num"><%= Number(date.slice(8)) %></span>
               <% if (hasNote) { %><span class="calendar-note-preview" aria-hidden="true"></span><% } %>
               <span class="calday-items"><% entries.slice(0, 2).forEach(entry => { %><span class="calpill<%= entry.kind === 'project' ? ' is-project' : '' %><%= entry.overdue ? ' is-overdue' : '' %>" title="<%= entry.source %>：<%= entry.label %>"><%- ui.inlineTitle(entry.label) %></span><% }) %><% if (entries.length > 2) { %><span class="calpill is-more">+<%= entries.length - 2 %></span><% } %></span>
@@ -83,7 +83,9 @@
       <% if (undatedCount) { %><a class="plan-undated-link" href="/plan?view=list&filter=undated">另有 <%= undatedCount %> 项未安排日期</a><% } %>
     </section>
 
-    <aside class="plan-day-detail panel" aria-labelledby="calendar-day-title">
+    <%# 「打开笔记」和「保存」并排，只读时单独一行。还没有备注时先藏着，保存后由 calendar.js 显示。 %>
+    <% const noteLink = `<a class="calendar-note-open" data-calendar-note-link href="/note/${encodePath(selectedPath)}"${!selectedNote || selectedNote.parseError ? ' hidden' : ''}>打开笔记</a>`; %>
+    <aside class="plan-day-detail" aria-labelledby="calendar-day-title">
       <header><h2 id="calendar-day-title"><%= Number(selected.slice(5, 7)) %> 月 <%= Number(selected.slice(8)) %> 日</h2><span><%= selectedWeekday %><%= selected === today ? ' · 今天' : '' %></span></header>
       <section class="plan-day-section" aria-labelledby="plan-day-tasks-title">
         <h3 id="plan-day-tasks-title">到期</h3>
@@ -103,10 +105,10 @@
             <input type="hidden" name="date" value="<%= selected %>"><input type="hidden" name="month" value="<%= month %>"><input type="hidden" name="expectedHash" value="<%= selectedNote?.hash || '' %>">
             <label id="plan-note-label" for="calendar-note">备注</label>
             <textarea id="calendar-note" name="text" rows="4"><%= /^[\r\n]/.test(selectedNote?.body || '') ? '\n' : '' %><%= selectedNote?.body || '' %></textarea>
-            <div class="plan-note-actions"><button class="button primary small" type="submit" aria-label="保存备注" title="保存备注（<%= typeof isMac !== 'undefined' && isMac ? '⌘S' : 'Ctrl+S' %>）">保存</button><button class="button quiet small" type="button" data-calendar-revert hidden>还原</button><p class="calendar-note-status" data-calendar-status role="status" aria-live="polite"></p></div>
+            <div class="plan-note-actions"><button class="button primary small" type="submit" aria-label="保存备注" title="保存备注（<%= typeof isMac !== 'undefined' && isMac ? '⌘S' : 'Ctrl+S' %>）">保存</button><button class="button quiet small" type="button" data-calendar-revert hidden>还原</button><p class="calendar-note-status" data-calendar-status role="status" aria-live="polite"></p><%- noteLink %></div>
           </form>
         <% } %>
-        <a class="calendar-note-open" data-calendar-note-link href="/note/<%= encodePath(selectedPath) %>"<% if (!selectedNote || selectedNote.parseError) { %> hidden<% } %>>打开笔记</a>
+        <% if (readOnly) { %><%- noteLink %><% } %>
       </section>
     </aside>
   </div>

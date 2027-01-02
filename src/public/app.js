@@ -495,7 +495,7 @@
     const refreshCardState = () => {
       if (saving) return;
       const dirty = isFormDirty(cardEditor, initial);
-      renderCardState(dirty ? 'dirty' : 'clean', dirty ? '有未保存的更改' : '所有更改均已保存');
+      renderCardState(dirty ? 'dirty' : 'clean', dirty ? '有未保存的更改' : '');
     };
     cardEditor.addEventListener('input', refreshCardState);
     cardEditor.addEventListener('change', refreshCardState);
@@ -572,8 +572,7 @@
   if (editorForm) {
     const status = editorForm.querySelector('[data-editor-status]');
     const saveButton = editorForm.querySelector('[data-editor-save]');
-    const isNewInput = editorForm.querySelector('[name="isNew"]');
-    // 恢复页的基线也是载入时的内容：没改就能离开。「恢复内容尚未保存」只是提示，
+    // 恢复页的基线也是载入时的内容：没改就能离开。「已载入恢复内容」只是提示，
     // 不当成未保存的更改去拦截离开和退出。
     let baseline = formEntries(new FormData(editorForm));
     const recovered = editorForm.dataset?.recovered === '1';
@@ -590,8 +589,7 @@
     const refreshEditorState = () => {
       if (saving) return;
       const dirty = isFormDirty(editorForm, baseline);
-      const newNote = isNewInput?.value === '1';
-      const cleanMessage = recovered ? '已载入恢复内容，保存后才会写入笔记' : newNote ? '新笔记尚未保存' : '所有更改均已保存';
+      const cleanMessage = recovered ? '已载入恢复内容，保存后才会写入笔记' : '';
       renderEditorState(dirty ? 'dirty' : 'clean', dirty ? '有未保存的更改' : cleanMessage);
     };
 
@@ -993,9 +991,7 @@
     const clearButton = librarySearch.querySelector('[data-search-clear]');
     if (searchInput && clearButton) {
       const syncClear = () => {
-        const hasValue = Boolean(searchInput.value);
-        librarySearch.classList.toggle('has-value', hasValue);
-        clearButton.hidden = !hasValue;
+        clearButton.hidden = !searchInput.value;
       };
       const clearSearch = () => {
         const hadSubmitted = Boolean(searchInput.defaultValue);

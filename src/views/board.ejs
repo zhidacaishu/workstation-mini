@@ -1,29 +1,21 @@
 <%- include('partials/head') %>
-<%
-  const statusIcon = {
-    planned: '<span class="status-mark is-planned" aria-hidden="true"></span>',
-    running: '<span class="status-mark is-running" aria-hidden="true"></span>',
-    done: '<svg class="status-icon is-done" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>',
-    abandoned: '<svg class="status-icon is-abandoned" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m6.5 17.5 11-11"/></svg>'
-  };
-%>
 <header class="page-head">
   <%# 每一栏标题旁都有数目，页头不再写「共 N 个项目」。 %>
   <h1><%= workflow.label %></h1>
-  <% if (!readOnly && total > 0) { %><a class="button" href="/new?folder=<%= encodeURIComponent(workflow.section) %>"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建项目</a><% } %>
+  <% if (!readOnly && total > 0) { %><a class="button" href="/new?folder=<%= encodeURIComponent(workflow.section) %>">新建项目</a><% } %>
 </header>
 
 <% if (total === 0) { %>
-  <section class="panel empty-state board-onboarding">
+  <section class="empty-state board-onboarding">
     <h2>还没有<%= workflow.noun %></h2>
     <p><%= readOnly ? '项目用于记录进展、下一步和结论。' : '创建项目，记录进展、下一步和结论。' %></p>
-    <% if (!readOnly) { %><a class="button primary" href="/new?folder=<%= encodeURIComponent(workflow.section) %>"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建项目</a><% } %>
+    <% if (!readOnly) { %><a class="button primary" href="/new?folder=<%= encodeURIComponent(workflow.section) %>">新建项目</a><% } %>
   </section>
 <% } else { %>
   <div class="board" data-board data-workflow="<%= workflow.key %>">
     <% columns.forEach(column => { %>
       <section class="board-col <%= column.muted ? 'is-muted' : '' %> <%= column.warn ? 'is-warn' : '' %>" data-board-column data-status="<%= column.key %>" aria-labelledby="board-col-<%= column.key %>">
-        <h2 id="board-col-<%= column.key %>"><%- statusIcon[column.key] || statusIcon.planned %><span><%= column.label %></span><span class="count" data-column-count><%= column.items.length %></span></h2>
+        <div class="section-head"><h2 id="board-col-<%= column.key %>"><%= column.label %></h2><span data-column-count><%= column.items.length %></span></div>
         <div class="board-items" data-board-items>
         <% column.items.forEach(item => {
           const deadline = ui.toDateString(item.data.deadline);
@@ -41,10 +33,10 @@
               <p class="board-dataset" aria-label="数据集：<%= dataset %>" title="<%= dataset %>"><%= dataset %></p>
             <% } %>
             <% if (result) { %>
-              <p class="board-next" data-board-result<% if (item.status !== 'done') { %> hidden<% } %>><span>结果</span><%= result %></p>
+              <p class="field-line" data-board-result<% if (item.status !== 'done') { %> hidden<% } %>><span>结果</span><%= result %></p>
             <% } %>
             <% if (next) { %>
-              <p class="board-next" data-board-next<% if (item.status === 'done' && result) { %> hidden<% } %>><span>下一步</span><%= next %></p>
+              <p class="field-line" data-board-next<% if (item.status === 'done' && result) { %> hidden<% } %>><span>下一步</span><%= next %></p>
             <% } %>
 
             <% if (deadline || invalidDeadline) { %>

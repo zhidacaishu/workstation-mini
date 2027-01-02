@@ -10,13 +10,9 @@
              autocomplete="off" spellcheck="false" aria-label="命令面板"
              role="combobox" aria-expanded="false"
              aria-controls="palette-results" aria-autocomplete="list">
-      <kbd>Esc</kbd>
     </div>
     <p class="palette-status" role="status" aria-live="polite"></p>
     <ul id="palette-results" class="palette-list" role="listbox" aria-label="搜索结果"></ul>
-    <p class="palette-hint">
-      <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span class="palette-hint-open"><kbd><%= typeof isMac !== 'undefined' && isMac ? '⌘K' : 'Ctrl K' %></kbd> 随时唤起</span>
-    </p>
   </dialog>
 
   <%- include('tour') %>

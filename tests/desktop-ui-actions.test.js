@@ -286,11 +286,11 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await page.waitForFunction(() => document.querySelector('[data-plan-task] [name="due"]')?.value === '2030-02-03' && !document.querySelector('[data-plan-task]')?.hasAttribute('aria-busy'));
       await page.waitForLoadState('load');
       await form.locator('[name="done"]').check();
-      await page.waitForSelector('.plan-empty');
+      await page.waitForSelector('.plan-list .empty-state');
       await page.waitForLoadState('load');
       await page.getByRole('link', { name: '已完成', exact: true }).click();
       await form.locator('[name="done"]').uncheck();
-      await page.waitForSelector('.plan-empty');
+      await page.waitForSelector('.plan-list .empty-state');
       await page.waitForLoadState('load');
       assert.match(await fs.readFile(path.join(vault, 'notes', 'sample.md'), 'utf8'), /- \[ \] 整理资料 @2030-02-03/);
     });

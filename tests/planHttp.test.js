@@ -37,7 +37,8 @@ async function seedTasks(ctx) {
       '- [ ] 已逾期的任务 @2026-10-23',
       '- [ ] 今天的任务 @2026-10-24',
       '- [ ] 未安排的任务',
-      '- [x] 已完成的任务 @2026-10-20'
+      '- [x] 已完成的任务 @2026-10-20',
+      '- [x] 没排过日期的已完成任务'
     ].join('\n')
   });
   await ctx.indexer.scan();
@@ -61,6 +62,8 @@ test('计划默认显示未完成任务，过滤器分别显示未安排、完�
   const done = await request(ctx.app).get('/plan?filter=done').expect(200);
   assert.match(done.text, /已完成的任务/);
   assert.doesNotMatch(done.text, /未安排的任务/);
+  assert.doesNotMatch(done.text, /设日期/, '已经完成的待办不再提示设日期');
+  assert.doesNotMatch(done.text, /plan-group is-undated/, '有一条带日期，日期列照常排在前面');
 
   const overdue = await request(ctx.app).get('/plan?filter=overdue').expect(200);
   assert.match(overdue.text, /已逾期的任务/);
@@ -90,6 +93,17 @@ test('月历详情支持跨月，并把任务和项目期限分开提供', async
   const deadlines = await request(ctx.app).get('/plan?filter=deadlines').expect(200);
   assert.match(deadlines.text, /日历任务/);
   assert.match(deadlines.text, /独立项目期限/);
+  assert.match(deadlines.text, /id="plan-group-2027-01-02">2027-01-02 周六<\/h2><\/div>/, '按日期分组时不再逐组写条数');
+});
+
+test('已完成的待办都没有日期时，空的日期列让到右边', async t => {
+  const ctx = await setup(t);
+  await writeNote(ctx.config.notesDir, 'work.md', { body: '- [x] 整理数据字典\n- [ ] 还没做的事\n' });
+  await ctx.indexer.scan();
+  assert.match((await request(ctx.app).get('/plan?filter=done').expect(200)).text, /class="plan-group is-undated"/);
+  const undated = (await request(ctx.app).get('/plan?filter=undated').expect(200)).text;
+  assert.doesNotMatch(undated, /is-undated"/);
+  assert.match(undated, /设日期/);
 });
 
 test('计划中的任务仍使用原更新接口改日期与完成状态', async t => {

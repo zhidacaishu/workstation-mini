@@ -122,11 +122,11 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
             await assertButtons(page, '.page-head .button');
             const actionsAligned = await page.locator('.cards-page .page-head .actions').evaluate(element => Math.abs(element.getBoundingClientRect().right - element.parentElement.getBoundingClientRect().right) <= 1);
             assert.equal(actionsAligned, true, '标题换行后操作组仍靠右对齐');
-            const chipsInside = await page.locator('.card-deck-filter .chip').evaluateAll(elements => elements.every(element => {
+            const filtersInside = await page.locator('.card-deck-filter a').evaluateAll(elements => elements.length > 0 && elements.every(element => {
               const box = element.getBoundingClientRect(), parent = element.parentElement.getBoundingClientRect();
               return box.left >= parent.left - 1 && box.right <= parent.right + 1;
             }));
-            assert.equal(chipsInside, true);
+            assert.equal(filtersInside, true);
           }
         }
       }
@@ -255,7 +255,8 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
                 historyFull: historyRecords && !preview ? Math.abs(historyRecords.width - history.getBoundingClientRect().width) <= 1 : null,
                 previewBeside: preview && preview.getBoundingClientRect().left >= historyRecords.right,
                 footerBottom: footer && footer.getBoundingClientRect().bottom,
-                reviewBottom: card && rect('.review-actions').bottom
+                reviewBottom: card && rect('.review-actions').bottom,
+                reviewGap: card && rect('.review-actions').top - card.getBoundingClientRect().bottom
               };
             }, { headerSelector, contentSelector });
             assert.ok(Math.abs(geometry.pageRight - geometry.viewport) <= 1, route + ': 页面随窗口铺满');
@@ -263,8 +264,11 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
             if (headerSelector) assert.ok(Math.abs(geometry.headerLeft - 28) <= 1 && Math.abs(geometry.headerTop - 32) <= 1, route + ': 页头基准一致');
             if (name === 'history') assert.equal(geometry.historyFull, true, '未选记录时不预留空预览栏');
             if (name === 'history-preview') assert.equal(Boolean(geometry.previewBeside), width > 1040, '历史预览在宽屏并排、窄屏堆叠');
-            if (name === 'editor' || name === 'new') assert.ok(Math.abs(geometry.footerBottom - geometry.viewportHeight + 48) <= 1, '编辑区使用剩余高度');
-            if (name === 'review') assert.ok(Math.abs(geometry.reviewBottom - geometry.viewportHeight + 48) <= 1, '复习卡片使用剩余高度');
+            if (name === 'editor' || name === 'new') assert.ok(Math.abs(geometry.footerBottom - geometry.viewportHeight + 20) <= 1, '编辑区使用剩余高度');
+            if (name === 'review') {
+              assert.ok(Math.abs(geometry.reviewBottom - geometry.viewportHeight + 48) <= 1, '评分按钮停在窗口底端');
+              assert.ok(Math.abs(geometry.reviewGap - 16) <= 1, '复习卡片使用剩余高度，和评分按钮之间不留空档：' + geometry.reviewGap);
+            }
             if (process.env.WORKSTATION_VISUAL_OUTPUT && width !== 2560) {
               await fs.mkdir(process.env.WORKSTATION_VISUAL_OUTPUT, { recursive: true });
               await page.screenshot({ path: path.join(process.env.WORKSTATION_VISUAL_OUTPUT, colorScheme + '-' + width + '-' + name + '.png') });
@@ -305,9 +309,11 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
           const geometry = await page.evaluate(() => {
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
             const grid = rect('.calgrid'), rail = rect('.workspace-sidebar'), canvas = rect('.page');
+            // 详情栏自己滚动，右边多留了几像素给焦点框；对齐看的是里面的内容。
+            const detail = document.querySelector('.plan-day-detail');
             return {
               left: grid.left - rail.right,
-              right: document.documentElement.clientWidth - rect('.plan-day-detail').right,
+              right: document.documentElement.clientWidth - detail.getBoundingClientRect().right + parseFloat(getComputedStyle(detail).paddingRight),
               viewportWidth: innerWidth, viewportHeight: innerHeight,
               pageHeight: canvas.height,
               minPageHeight: parseFloat(getComputedStyle(document.querySelector('.page')).minHeight) || 0,
@@ -363,9 +369,10 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
           const summary = form.locator('.plan-task-reschedule > summary');
           const geometry = await form.evaluate(element => {
             const content = element.querySelector('.plan-task-content').getBoundingClientRect(), action = element.querySelector('summary').getBoundingClientRect();
-            return { contentTop: content.top, actionTop: action.top, contentRight: content.right, actionLeft: action.left, height: element.getBoundingClientRect().height };
+            const title = element.querySelector('.plan-task-content a').getClientRects()[0];
+            return { titleMiddle: (title.top + title.bottom) / 2, actionMiddle: (action.top + action.bottom) / 2, contentRight: content.right, actionLeft: action.left, height: element.getBoundingClientRect().height };
           });
-          assert.ok(Math.abs(geometry.contentTop - geometry.actionTop) <= 1 && geometry.contentRight <= geometry.actionLeft);
+          assert.ok(Math.abs(geometry.titleMiddle - geometry.actionMiddle) <= 1 && geometry.contentRight <= geometry.actionLeft, '改期和标题第一行居中对齐：' + JSON.stringify(geometry));
           assert.ok(geometry.height < 90, '短标题与来源不再额外留一行日期');
           await summary.scrollIntoViewIfNeeded();
           await summary.focus();
@@ -445,6 +452,13 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
       await resize(page, 1280);
       await page.goto(origin + cardEditPath);
       await page.evaluate(() => document.fonts.ready);
+      // 没有改动时不显示状态，改一个字才出现。量完改回去，离开时不会被当成未保存。
+      const cardStatus = page.locator('.card-edit > .page-head .editor-status');
+      assert.equal(await cardStatus.textContent(), '');
+      const cardFront = page.locator('.card-edit [name="front"]');
+      const savedFront = await cardFront.inputValue();
+      await cardFront.fill(savedFront + '改');
+      assert.equal(await cardStatus.textContent(), '有未保存的更改');
       const cardHeaderAlign = await page.locator('.card-edit > .page-head .actions').evaluate(actions => {
         const status = actions.querySelector('.editor-status').getBoundingClientRect();
         const save = actions.querySelector('button[type="submit"]').getBoundingClientRect();
@@ -455,6 +469,8 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
       });
       assert.ok(Math.abs(cardHeaderAlign.statusCenter - cardHeaderAlign.saveCenter) <= 1.5,
         '状态文案应与操作按钮垂直居中对齐：' + JSON.stringify(cardHeaderAlign));
+      await cardFront.fill(savedFront);
+      assert.equal(await cardStatus.textContent(), '');
 
       await page.goto(origin + '/plan?view=list');
       await page.evaluate(() => document.fonts.ready);
@@ -539,8 +555,9 @@ test('长卡组、历史路径、独立窗口底栏和错误信息的真实布�
       const dialog = settings.locator('dialog.message-dialog[open]');
       await dialog.waitFor({ state: 'visible' });
       assert.equal(app.windows().length, beforeWindows, '确认启用同步应使用页内对话框而非独立直角窗口');
-      const radius = await dialog.evaluate(el => parseFloat(getComputedStyle(el).borderRadius));
-      assert.ok(radius >= 12, '页内确认框应保持统一圆角：' + radius);
+      const radius = await dialog.evaluate(el => [getComputedStyle(el).borderRadius,
+        getComputedStyle(document.documentElement).getPropertyValue('--radius-xl').trim()]);
+      assert.equal(radius[0], radius[1], '页内确认框应保持统一圆角');
       if (process.platform === 'darwin') {
         const regions = await settings.evaluate(() => ({
           sidebar: getComputedStyle(document.querySelector('.sidebar')).webkitAppRegion,

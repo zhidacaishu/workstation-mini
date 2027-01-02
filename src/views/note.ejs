@@ -23,7 +23,7 @@
         <div class="note-actions">
           <% if (inGraph) { %><a id="note-local-graph" class="button icon-button" href="/graph?focus=<%= encodeURIComponent(note.path) %>&amp;depth=1" aria-label="在关系图谱中查看" title="在关系图谱中查看"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><%- ui.NAV_ICONS.graph %></svg></a><% } %>
           <% if (!readOnly) { %>
-            <a class="button" href="/edit/<%= encodePath(note.path) %>"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4ZM13 7l4 4"/></svg>编辑</a>
+            <a class="button" href="/edit/<%= encodePath(note.path) %>">编辑</a>
             <details class="note-more">
               <summary class="button icon-button" aria-label="更多操作" title="更多操作"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></summary>
               <div class="note-more-menu">
@@ -39,22 +39,22 @@
         </div>
       </div>
       <div class="note-meta">
-        <% if (hasSidebar) { %><a class="note-navigation-jump" href="#note-navigation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>目录与反向链接</a><% } %>
+        <% if (hasSidebar) { %><a class="note-navigation-jump" href="#note-navigation">目录与反向链接</a><% } %>
         <% if (note.section) { %><a class="note-section" href="/search?section=<%= encodeURIComponent(note.section) %>"><%= ui.sectionName(note.section) %></a><% } %>
         <% note.tags.forEach(tag => { %><a class="note-tag" href="/search?tag=<%= encodeURIComponent(tag) %>">#<%= tag %></a><% }) %>
-        <% if (note.mtimeMs) { %><span><%= ui.modifiedLabel(note.mtimeMs, today) %>修改</span><% } %>
+        <% if (note.mtimeMs) { %><span><%= ui.modifiedLabel(note.mtimeMs, today).replace(/\d$/, '$& ') %>修改</span><% } %>
       </div>
     </header>
 
     <% if (isProject) { %>
       <section class="project-summary" aria-label="项目信息">
         <p class="project-summary-head">
-          <span class="status-label is-<%= note.data.status %>"><span class="status-mark" aria-hidden="true"></span><%= ui.PROJECT_STATUS[note.data.status] || note.data.status %></span>
+          <span class="status-label is-<%= note.data.status %>"><%= ui.PROJECT_STATUS[note.data.status] || note.data.status %></span>
           <% if (deadline) { %><span class="research-deadline<%= active && deadline < today ? ' is-overdue' : '' %>">截止 <%= ui.shortDate(deadline, today) %><% if (active) { %> · <%= ui.dueRelative(deadline, today) %><% } %></span>
           <% } else if (invalidDeadline) { %><%- include('partials/invalid-deadline', { invalidDeadline, deadlineClass: 'research-deadline' }) %><% } %>
         </p>
-        <% if (next && active) { %><p class="research-next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span><%= next %></span></p><% } %>
-        <% outcome.forEach(([label, value]) => { %><p class="project-outcome"><span><%= label %></span><%= value %></p><% }) %>
+        <% if (next && active) { %><p class="field-line"><span>下一步</span><%= next %></p><% } %>
+        <% outcome.forEach(([label, value]) => { %><p class="field-line"><span><%= label %></span><%= value %></p><% }) %>
         <% if (projectFields.length) { %>
           <dl class="project-fields">
             <% projectFields.forEach(([key, value]) => { %><div><dt><%= key %></dt><dd><%= value %></dd></div><% }) %>
@@ -92,7 +92,7 @@
           <% if (backlinks.length) { %><ul class="relation-list">
             <% backlinks.forEach((source, index) => { const href = `/note/${encodePath(source.path)}`; %>
               <li class="backlink-group">
-                <div class="backlink-source"><a class="backlink-source-title" href="<%= href %>"><%= source.title %></a><span class="relation-chip"><%= ui.sectionName(source.section) %></span></div>
+                <div class="backlink-source"><a class="backlink-source-title" href="<%= href %>"><%= source.title %></a><span class="relation-section"><%= ui.sectionName(source.section) %></span></div>
                 <% source.contexts.forEach((ctx, i) => { %>
                   <% if (i === 3) { %><button type="button" class="backlink-toggle" aria-expanded="false" aria-controls="backlink-more-<%= index %>" data-more-label="展开其余 <%= source.contexts.length - 3 %> 处">展开其余 <%= source.contexts.length - 3 %> 处</button><div id="backlink-more-<%= index %>" hidden><% } %>
                   <a class="backlink-snippet" href="<%= href %>#L<%= ctx.blockLine %>">
@@ -114,7 +114,7 @@
               <li class="linked-card is-<%= card.status %>">
                 <div class="linked-card-preview"><%- ui.cardPreview(card.front) %></div>
                 <div class="linked-card-meta">
-                  <span class="relation-chip linked-card-status"><%= card.statusLabel %></span>
+                  <span class="linked-card-status"><%= card.statusLabel %></span>
                   <% if (card.fragile) { %><span class="card-fragile">易忘 <%= card.state.lapses %> 次</span><% } %>
                   <span class="linked-card-deck"><%= card.deck %></span>
                   <% if (!readOnly) { %><a class="linked-card-edit" href="/cards/edit?id=<%= encodeURIComponent(card.id) %>&amp;returnTo=<%= encodeURIComponent(returnTo) %>">编辑</a><% } %>

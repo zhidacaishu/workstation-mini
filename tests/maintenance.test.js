@@ -62,7 +62,7 @@ test('今日页「今天需要处理」只列逾期和今天到期的待办，�
   panel = sidePanel(page);
   assert.match(panel, /今天没有到期的待办/);
   assert.doesNotMatch(panel, /接下来|下周的事/);
-  assert.match(forecastPanel(page), /<time datetime="2026-11-04">[\s\S]*截止：下周的事/);
+  assert.match(forecastPanel(page), /<time datetime="2026-11-04">[\s\S]*截止：<\/span>下周的事/);
   assert.doesNotMatch(page, /没有日期的事/);
 
   await writeNote(config.notesDir, 'today.md', { body: '- [ ] 逾期的事 @2026-10-20\n- [ ] 今天的事 @2026-10-28\n' });

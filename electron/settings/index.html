@@ -12,10 +12,6 @@
 </head>
 <body data-settings-state="loading">
   <aside class="sidebar">
-    <div class="identity">
-      <span class="mark" aria-hidden="true"><svg viewBox="163 172 680 680"><rect class="mark-back" x="225" y="176" width="440" height="560" rx="72" transform="rotate(22 297 664)"/><rect class="mark-front" x="225" y="176" width="440" height="560" rx="72"/><path class="mark-tick" d="M327 462 L417 552 L581 368"/></svg></span>
-      <div><strong>科研工作台</strong><small>本机设置</small></div>
-    </div>
     <nav aria-label="设置分组" data-settings-nav>
       <a href="#workspace">工作区</a>
       <a href="#appearance">外观</a>
@@ -26,47 +22,42 @@
 
   <main>
     <header class="page-header">
-      <div>
-        <h1>设置</h1>
-      </div>
-      <div class="status-stack" aria-label="设置状态">
-        <span id="runtime-status" class="status-pill" hidden>正在读取…</span>
-      </div>
+      <h1>设置</h1>
+      <p id="runtime-status" class="runtime-status" hidden>正在读取…</p>
     </header>
 
     <form id="settings-form" aria-busy="true">
       <section id="workspace" class="settings-section">
-        <div class="section-heading"><div><h2 tabindex="-1">工作区</h2></div></div>
-        <label class="field wide">
+        <div class="section-heading"><h2 tabindex="-1">工作区</h2></div>
+        <label class="row field is-wide">
           <span>资料库目录</span>
           <div class="path-control"><input name="vaultDir" type="text" autocomplete="off" required><button type="button" data-choose-dir="vaultDir">选择</button></div>
           <small>更换到空目录时可选择复制迁移当前资料库，或直接切换为新目录。</small>
         </label>
-        <div class="field-grid">
-          <label class="field"><span>设备名</span><input name="device" type="text" autocomplete="off"><small>区分不同设备的复习记录，多台设备请勿使用同一名称。</small></label>
-          <label class="toggle"><input name="readOnly" type="checkbox"><span><strong>只读模式</strong><small>允许浏览、搜索和复习，阻止修改 Markdown。</small></span></label>
-        </div>
-        <div class="recovery-entry"><div><strong>从备份恢复到新资料库</strong><p>当前资料库和备份均不会修改。</p></div><button type="button" id="open-recovery">开始恢复…</button></div>
+        <label class="row field"><span>设备名</span><input name="device" type="text" autocomplete="off"><small>区分不同设备的复习记录，多台设备请勿使用同一名称。</small></label>
+        <label class="row toggle"><input name="readOnly" type="checkbox"><span><strong>只读模式</strong><small>允许浏览、搜索和复习，阻止修改 Markdown。</small></span></label>
+        <div class="row entry"><div><strong>从备份恢复到新资料库</strong><p>当前资料库和备份均不会修改。</p></div><button type="button" id="open-recovery">开始恢复…</button></div>
       </section>
 
       <section id="appearance" class="settings-section">
-        <div class="section-heading"><div><h2 tabindex="-1">外观</h2></div></div>
-        <fieldset class="theme-switch">
-          <legend class="visually-hidden">主题</legend>
-          <label><input type="radio" name="theme" value="system"><span>跟随系统</span></label>
-          <label><input type="radio" name="theme" value="light"><span>浅色</span></label>
-          <label><input type="radio" name="theme" value="dark"><span>深色</span></label>
-        </fieldset>
+        <div class="section-heading"><h2 tabindex="-1">外观</h2></div>
+        <div class="row entry">
+          <strong aria-hidden="true">主题</strong>
+          <fieldset class="theme-switch">
+            <legend class="visually-hidden">主题</legend>
+            <label><input type="radio" name="theme" value="system"><span>跟随系统</span></label>
+            <label><input type="radio" name="theme" value="light"><span>浅色</span></label>
+            <label><input type="radio" name="theme" value="dark"><span>深色</span></label>
+          </fieldset>
+        </div>
       </section>
 
       <section id="sync" class="settings-section">
-        <div class="section-heading"><div><h2 tabindex="-1">Git 同步</h2><p>资料库必须是 Git 工作树的根目录。</p></div></div>
-        <div class="field-grid">
-          <label class="toggle"><input name="syncEnabled" type="checkbox"><span><strong>启用自动同步</strong><small>可写时自动提交并同步修改，只读时仅同步复习记录。发生 Git 冲突时会停止同步，保留冲突现场。</small></span></label>
-          <label class="field" id="sync-interval-field"><span>全库同步间隔（分钟）</span><input name="syncIntervalMinutes" type="number" min="1" max="1440" step="1" required></label>
-        </div>
-        <div class="git-remote-panel" id="git-remote-panel">
-          <div class="git-remote-head">
+        <div class="section-heading"><h2 tabindex="-1">Git 同步</h2><p>资料库必须是 Git 工作树的根目录。</p></div>
+        <label class="row toggle"><input name="syncEnabled" type="checkbox"><span><strong>启用自动同步</strong><small>可写时自动提交并同步修改，只读时仅同步复习记录。发生 Git 冲突时会停止同步，保留冲突现场。</small></span></label>
+        <label class="row field" id="sync-interval-field"><span>全库同步间隔（分钟）</span><input name="syncIntervalMinutes" type="number" min="1" max="1440" step="1" required></label>
+        <div class="row" id="git-remote-panel">
+          <div class="entry">
             <div>
               <strong id="git-repo-title">正在检查 Git 仓库…</strong>
               <p id="git-repo-detail">读取当前资料库的分支与远端配置。</p>
@@ -74,7 +65,7 @@
             <button type="button" class="secondary small" id="git-init" hidden>初始化 Git 仓库</button>
           </div>
           <div class="git-remote-controls" id="git-remote-controls" hidden>
-            <label class="field git-remote-field" for="git-remote-url">
+            <label class="field is-wide" for="git-remote-url">
               <span id="git-remote-label">远端仓库地址（origin）</span>
               <div class="git-remote-row">
                 <input id="git-remote-url" type="text" autocomplete="off" spellcheck="false" placeholder="https://github.com/user/vault.git 或 git@github.com:user/vault.git">
@@ -86,11 +77,12 @@
           </div>
           <p class="git-remote-feedback" id="git-remote-feedback" role="status" aria-live="polite"></p>
         </div>
-        <div class="sync-status" id="sync-status" data-phase="disabled">
+        <div class="row entry sync-status" id="sync-status" data-phase="disabled" hidden>
           <div><strong id="sync-status-title">自动同步已关闭</strong><p id="sync-status-detail">本地编辑和索引不受影响。</p></div>
+          <button type="button" class="secondary" id="sync-now">立即同步</button>
           <button type="button" class="secondary" id="abort-git-operation" hidden>中止当前 Git 操作…</button>
         </div>
-        <div class="conflict-panel" id="conflict-panel" hidden>
+        <div class="row conflict-panel" id="conflict-panel" hidden>
           <div class="conflict-head">
             <div><strong>两台设备改了同一个文件</strong><p id="conflict-note">逐个选择保留版本。选边前的笔记、卡组和未采用的版本可在「历史与草稿」中找回。附件会先在资料库的 .workstation-local/git-conflicts/ 留下副本。</p></div>
             <div class="conflict-bulk"><button type="button" class="secondary small" id="conflict-all-remote">全部用远端</button><button type="button" class="secondary small" id="conflict-all-local">全部用本机</button></div>
@@ -98,15 +90,14 @@
           <ul class="conflict-list" id="conflict-list"></ul>
           <div class="conflict-actions"><button type="button" class="primary" id="resolve-conflicts" disabled>按选择解决并继续同步</button><span id="conflict-progress"></span></div>
         </div>
-        <button type="button" class="secondary" id="sync-now">立即同步</button>
       </section>
 
       <section id="system" class="settings-section">
-        <div class="section-heading"><div><h2 tabindex="-1">系统</h2><p id="system-hide-note">关闭主窗口时应用会隐藏，仍可从系统托盘或菜单栏恢复。</p></div></div>
-        <div data-capability="launchAtLogin">
+        <div class="section-heading"><h2 tabindex="-1">系统</h2><p id="system-hide-note">关闭主窗口时应用会隐藏，仍可从系统托盘或菜单栏恢复。</p></div>
+        <div class="row" data-capability="launchAtLogin">
           <label class="toggle"><input name="launchAtLogin" type="checkbox"><span><strong>登录 Windows 后启动</strong><small>启用后开机时静默启动到托盘。</small></span></label>
         </div>
-        <div class="button-row"><button type="button" class="secondary" id="open-vault">打开资料库</button><button type="button" class="secondary" id="open-config">打开配置目录</button></div>
+        <div class="row button-row"><button type="button" class="secondary" id="open-vault">打开资料库</button><button type="button" class="secondary" id="open-config">打开配置目录</button></div>
       </section>
 
       <footer class="save-bar">

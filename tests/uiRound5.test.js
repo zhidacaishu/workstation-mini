@@ -471,9 +471,7 @@ test('历史页：默认显示和现在相比改了哪些行，可以切回全�
 
     const diff = await request(ctx.app).get('/history').query({ id: record.id }).expect(200);
     assert.match(diff.text, /class="history-preview history-diff"/);
-    assert.match(diff.text, /从这个版本到现在/);
-    assert.match(diff.text, /＋2 行/);
-    assert.match(diff.text, /－1 行/);
+    assert.match(diff.text, /从这个版本到现在：新增 <span class="diff-count is-add">2<\/span> 行，删去 <span class="diff-count is-del">1<\/span> 行/);
     assert.match(diff.text, /<div class="diff-row is-del">.*第二行（旧）&lt;b&gt;<\/span><\/div>/);
     assert.match(diff.text, /<div class="diff-row is-add">.*第二行（新）<\/span><\/div>/);
     assert.match(diff.text, /<div class="diff-row is-add">.*新加的<\/span><\/div>/);

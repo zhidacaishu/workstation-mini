@@ -233,7 +233,7 @@ test('长项目字段及复习代码在桌面窗口内换行或内部滚动', { 
           await page.evaluate(() => document.fonts.ready);
           if (route === '/new') {
             assert.equal(await page.locator('[name=path]').inputValue(), '');
-            assert.equal(await page.locator('[data-editor-status]').textContent(), '新笔记尚未保存');
+            assert.equal(await page.locator('[data-editor-status]').textContent(), '', '还没动笔时不显示状态');
           }
           if (route === '/review') {
             // 「撤销上一张」评过分才出现：有它没它两种情况都量一遍。
@@ -345,7 +345,7 @@ test('长项目字段及复习代码在桌面窗口内换行或内部滚动', { 
       const dark = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors);
       await settingsPage.waitForFunction(dark =>
         matchMedia('(prefers-color-scheme: dark)').matches === dark &&
-        getComputedStyle(document.body).backgroundColor === (dark ? 'rgb(11, 13, 16)' : 'rgb(241, 243, 246)'), dark);
+        getComputedStyle(document.body).backgroundColor === (dark ? 'rgb(23, 25, 28)' : 'rgb(255, 255, 255)'), dark);
       assert.equal((await settingsPage.evaluate(() => window.workstationSettings.get())).settings.theme, theme);
       if (process.env.WORKSTATION_VISUAL_OUTPUT) await settingsPage.screenshot({ path: path.join(screenshots, 'settings-' + theme + '.png'), fullPage: true });
       assert.equal(page.url(), editorUrl);

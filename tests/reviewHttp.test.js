@@ -367,7 +367,15 @@ test('只读实例使用专用 API 同步复习记录', async () => {
     });
     const response = await request(app).post('/review/sync').expect(200);
     assert.equal(response.body.committed, true);
+    assert.equal(response.body.disabled, undefined);
     assert.equal(calls[0][0], 'phone');
+
+    // 自己关掉同步时带上标记，复习结束页据此不再提同步。
+    const off = createApp({ ...ctx.config, syncEnabled: false }, {
+      db: ctx.db, indexer: ctx.indexer, search: createSearch(ctx.db), now: () => FIXED_NOW
+    });
+    assert.deepEqual((await request(off).post('/review/sync').expect(200)).body,
+      { ok: true, skipped: '同步未启用', disabled: true });
   } finally {
     await ctx.cleanup();
   }
@@ -583,7 +591,7 @@ test('开始复习计数应用全局新卡上限，并保留全部到期卡', as
     const decks = await request(ctx.app).get('/decks').expect(200);
     const session = await request(ctx.app).get('/review').expect(200);
     const actualQueue = queueOf(session.text);
-    const buttonCount = Number(decks.text.match(/class="button-count">(\d+)/)[1]);
+    const buttonCount = Number(decks.text.match(/>开始复习 (\d+)<\/a>/)[1]);
     assert.equal(buttonCount, 21, '1 张到期卡 + 本轮最多 20 张新卡');
     assert.equal(buttonCount, actualQueue.length);
     assert.match(decks.text, /新卡 24 张/, '全量新卡统计不能被本轮上限截断');

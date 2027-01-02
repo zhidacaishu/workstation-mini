@@ -66,7 +66,6 @@
         // 输入里带斜杠或 .md 的当作路径，其余当作标题：新笔记按标题自动生成路径。
         label: '新建笔记',
         hint: query ? (/[\\/]|\.md$/i.test(query) ? `路径 ${query}` : `标题「${query}」`) : '',
-        icon: '写入',
         writes: true,
         fallback: true,
         defaultVisible: true,
@@ -77,35 +76,30 @@
       {
         label: '计划',
         hint: '',
-        icon: '工具',
         defaultVisible: true,
         run: () => navigate('/plan')
       },
       {
         label: '今日',
         hint: '',
-        icon: '页面',
         keywords: ['首页', 'today'],
         run: () => navigate('/')
       },
       {
         label: '全部笔记',
         hint: '',
-        icon: '页面',
         keywords: ['笔记', '资料库', 'notes'],
         run: () => navigate('/search')
       },
       {
         label: '研究项目',
         hint: '',
-        icon: '页面',
         keywords: ['项目', '看板', 'board'],
         run: () => navigate('/board/experiment')
       },
       {
         label: '新建研究项目',
         hint: '预填项目状态与实验字段',
-        icon: '写入',
         writes: true,
         keywords: ['项目', '实验'],
         run: () => navigate('/new?folder=experiments')
@@ -113,85 +107,74 @@
       {
         label: '月历',
         hint: '',
-        icon: '工具',
         keywords: ['日历', 'calendar'],
         run: () => navigate('/plan?view=calendar')
       },
       {
         label: '截止日期',
         hint: '',
-        icon: '工具',
         run: () => navigate('/plan?view=list&filter=deadlines')
       },
       {
         label: '卡组总览',
         hint: '',
-        icon: '复习',
         keywords: ['复习', '卡片', 'decks'],
         run: () => navigate('/decks')
       },
       {
         label: '全部卡片',
         hint: '',
-        icon: '复习',
         keywords: ['卡片', 'cards'],
         run: () => navigate('/cards')
       },
       {
         label: '开始复习',
         hint: '',
-        icon: '复习',
         keywords: ['复习', 'review'],
         run: () => navigate('/review')
       },
       {
-        label: '关系图谱', hint: '浏览全库双链与标签', icon: '工具',
+        label: '关系图谱', hint: '浏览全库双链与标签',
         keywords: ['图谱', '双链', 'graph'], run: () => navigate('/graph')
       },
       ...(localGraph ? [{
-        label: '在局部图谱中查看当前笔记', hint: '', icon: '工具',
+        label: '在局部图谱中查看当前笔记', hint: '',
         keywords: ['图谱', '关系图谱', 'graph'],
         run: () => navigate(localGraph.getAttribute('href'))
       }] : []),
       {
         label: '历史与草稿',
         hint: '查看旧版本与未保存草稿',
-        icon: '工具',
         keywords: ['版本', '恢复', '草稿', 'history'],
         run: () => navigate('/history')
       },
       {
         label: '资料库健康',
         hint: '检查索引、断链与 Git 状态',
-        icon: '工具',
         keywords: ['健康', '断链', '诊断', 'health'],
         run: () => navigate('/health')
       },
       ...(window.workstationDesktop?.openSettings ? [{
         label: '打开设置',
         hint: '资料库、外观与 Git 同步',
-        icon: '设置',
         keywords: ['设置', '同步', '外观', '主题', 'settings'],
         run: () => window.workstationDesktop.openSettings()
       }] : []),
       {
         label: '上手指南',
         hint: '上手清单、语法速查与 Git 同步',
-        icon: '帮助',
         keywords: ['帮助', '新手', '指引', '导览', '快捷键', 'git', 'help', 'guide'],
         run: () => navigate('/guide')
       },
       {
         label: query ? `全文搜索「${query}」` : '全文搜索',
         hint: '',
-        icon: '搜索',
         fallback: true,
         run: () => navigate(`/search?q=${encodeURIComponent(query)}`)
       },
       {
         label: '重新扫描索引',
         hint: reindexPending ? '扫描正在进行' : '保留现有结果并强制重读 Markdown',
-        icon: '维护',
         defaultVisible: true,
         run: async () => {
           if (reindexPending) {
@@ -254,7 +237,7 @@
     // 输入的就是「新建」「新建笔记」这类命令名的开头：给一个不带标题的「新建笔记」，
     // 排在最前面。否则回车会打开一篇标题里带「新建」的笔记，或者新建一篇叫「新建笔记」的笔记。
     const exactNew = !readOnly && needle.length >= 2 && '新建笔记'.startsWith(needle)
-      ? [{ label: '新建笔记', hint: '', icon: '写入', writes: true, run: () => navigate('/new') }]
+      ? [{ label: '新建笔记', hint: '', writes: true, run: () => navigate('/new') }]
       : [];
     return {
       matched: [...exactNew, ...all.filter(command => !command.fallback && (
@@ -303,16 +286,11 @@
       option.setAttribute('role', 'option');
       updateItemActiveState(option, index);
 
+      // 笔记行前面放一个淡色的文档图标（样式里画），命令的同一格空着：不写分类文字，
+      // 名称上下对齐，看图标就能分清是笔记还是命令。
       const icon = document.createElement('span');
-      if (item.icon === '笔记') {
-        // 结果几乎全是笔记，每行都写「笔记」是重复信息：只放一个淡色的文档图标
-        // （样式里画）占住同一列，命令（写入、搜索……）照旧用文字标签。
-        icon.className = 'palette-icon is-note';
-        icon.setAttribute('aria-hidden', 'true');
-      } else {
-        icon.className = 'palette-icon';
-        icon.textContent = item.icon || '项目';
-      }
+      icon.className = item.note ? 'palette-icon is-note' : 'palette-icon';
+      icon.setAttribute('aria-hidden', 'true');
 
       const label = document.createElement('span');
       label.className = 'palette-label';
@@ -331,7 +309,7 @@
       option.addEventListener('mousemove', () => {
         if (selectedKey !== item.key) selectItem(index);
       });
-      const pendingNote = !fresh && item.icon === '笔记';
+      const pendingNote = !fresh && item.note;
       if (pendingNote) option.setAttribute('aria-disabled', 'true');
       option.addEventListener('click', () => {
         if (!list.inert && !pendingNote) choose(index);
@@ -379,7 +357,7 @@
     for (const item of [...matched, ...fallback]) item.key = 'cmd:' + item.label;
     list.inert = false;
     list.setAttribute('aria-busy', 'true');
-    items = [...matched, ...items.filter(item => item.icon === '笔记'), ...fallback];
+    items = [...matched, ...items.filter(item => item.note), ...fallback];
     activeIndex = 0;
     render();
     setStatus(query ? '正在搜索…' : '正在加载最近笔记…');
@@ -395,7 +373,7 @@
         key: 'note:' + row.path,
         label: row.title || row.path,
         hint: noteHint(row, results),
-        icon: '笔记',
+        note: true,
         run: () => navigate(`/note/${row.path.split('/').map(encodeURIComponent).join('/')}`)
       }));
     } catch (error) {
@@ -418,7 +396,7 @@
     } else if (!query && notes.length === 0) {
       setStatus('没有最近笔记，可从下面的命令开始。');
     } else {
-      setStatus(query ? `找到 ${notes.length} 篇笔记` : `最近 ${notes.length} 篇笔记`);
+      setStatus(query ? `找到 ${notes.length} 篇笔记` : '最近的笔记');
     }
   }
 

@@ -70,7 +70,7 @@ test('今日页：复习过就显示复习记录热力图和近 30 天概况，�
   try {
     const html = (await request(ctx.app).get('/').expect(200)).text;
 
-    assert.match(html, /class="panel desk-activity"/);
+    assert.match(html, /class="desk-activity"/);
     assert.equal((html.match(/class="heat-cell/g) || []).length, 26 * 7, '26 周 × 7 天，今天之后的格子留空但占位');
     const tabStops = html.match(/<td class="heat-cell"[^>]*tabindex="0"[^>]*>/g) || [];
     assert.equal(tabStops.length, 1, '整张热力图只有一个 Tab 位');
@@ -81,15 +81,15 @@ test('今日页：复习过就显示复习记录热力图和近 30 天概况，�
     assert.match(html, /有效复习 1 \/ 20，首次学习不计/, '只统计符合条件的复习样本');
     assert.equal((html.match(/\/static\/review-heatmap\.js/g) || []).length, 1);
 
-    assert.match(html, /class="panel desk-forecast"/);
+    assert.match(html, /class="desk-forecast"/);
     const days = html.split('<li class="forecast-day">').slice(1);
     assert.equal(days.length, 7);
     assert.match(days[0], /明天<\/span><time datetime="2026-12-12">/);
-    assert.match(days[0], /截止：提交中期报告/);
+    assert.match(days[0], /<span class="visually-hidden">待办，截止：<\/span>提交中期报告<\/a>/, '「截止」只写给读屏软件');
     assert.match(days[1], /<time datetime="2026-12-13">/);
-    assert.match(days[1], /截止：&lt;script&gt;alert\(1\)&lt;\/script&gt;/, '截止事项的标题按文本显示');
+    assert.match(days[1], /截止：<\/span>&lt;script&gt;alert\(1\)&lt;\/script&gt;/, '截止事项的标题按文本显示');
     assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/, '截止事项的标题要转义');
-    assert.match(days[2], /<time datetime="2026-12-14">[\s\S]*截止：消融实验/);
+    assert.match(days[2], /<time datetime="2026-12-14">[\s\S]*截止：<\/span>消融实验/);
     assert.doesNotMatch(html.slice(html.indexOf('desk-forecast')), /已经逾期的事/, '逾期的不在接下来 7 天里');
   } finally {
     await ctx.cleanup();
@@ -104,7 +104,7 @@ test('更多截止事项直达对应日期的月历，显示当天全部项目�
   const ctx = await setup({ notes });
   t.after(ctx.cleanup);
   const html = (await request(ctx.app).get('/').expect(200)).text;
-  const href = html.match(/href="([^"]+)">还有 2 项截止/)[1].replaceAll('&amp;', '&');
+  const href = html.match(/href="([^"]+)">还有 2 项</)[1].replaceAll('&amp;', '&');
   const calendar = (await request(ctx.app).get(href).expect(200)).text;
   assert.match(calendar, /data-calendar-day="2026-12-13"[^>]*aria-current="date"/);
   const detail = calendar.slice(calendar.indexOf('class="plan-day-detail'));
@@ -117,8 +117,8 @@ test('今日页：有卡片但还没复习过只显示接下来 7 天；什么�
     const html = (await request(fresh.app).get('/').expect(200)).text;
     assert.doesNotMatch(html, /desk-activity/);
     assert.doesNotMatch(html, /review-heatmap\.js/);
-    assert.match(html, /class="panel desk-forecast"/);
-    assert.equal((html.match(/<span class="visually-hidden">到期复习 <\/span>0 张/g) || []).length, 7);
+    assert.match(html, /class="desk-forecast"/);
+    assert.equal((html.match(/<span class="forecast-count visually-hidden">到期复习 0 张<\/span>/g) || []).length, 7, '0 张只念给读屏软件');
     assert.doesNotMatch(html, /class="forecast-bar"/, '没有到期的日子不画条形');
   } finally {
     await fresh.cleanup();

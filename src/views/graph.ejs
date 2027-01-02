@@ -2,20 +2,18 @@
 <link rel="stylesheet" href="/static/graph.css">
 <%
   const glyphs = {
-    graph: 'M7 7 17 5 M7 7l5 11 M17 5l-5 13',
     settings: 'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 3v6m5 0v6m-7 0v6',
     plus: 'M5 12h14M12 5v14', minus: 'M5 12h14', fit: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
     layout: 'M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1', refresh: 'M20 8a8 8 0 1 0 0 8M20 3v5h-5',
-    global: 'm10 6-6 6 6 6M4 12h16', legend: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01'
+    global: 'm10 6-6 6 6 6M4 12h16'
   };
-  const icon = key => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${glyphs[key]}"/>${key === 'graph' ? '<circle cx="7" cy="7" r="2.8"/><circle cx="17" cy="5" r="2.1"/><circle cx="12" cy="18" r="3.2"/>' : ''}</svg>`;
+  const icon = key => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${glyphs[key]}"/></svg>`;
 %>
 <section class="graph-workspace" data-graph data-focus="<%= focus %>" data-depth="<%= depth %>" data-readonly="<%= readOnly ? '1' : '0' %>" aria-labelledby="graph-heading">
   <canvas class="graph-canvas" tabindex="0" aria-label="关系图谱画布" aria-describedby="graph-help"></canvas>
   <p id="graph-help" class="visually-hidden">拖动节点调整布局，拖动空白平移。加号、减号缩放，0 居中，连续按回车可切换搜索结果。Esc 依次退出搜索、收起设置、取消选择。也可以搜索节点或在图例中打开节点列表。</p>
   <div class="graph-top">
     <div class="graph-mode graph-panel">
-      <span class="graph-mode-symbol"><%- icon('graph') %></span>
       <div class="graph-mode-copy">
         <h1 id="graph-heading"><%= focus ? '局部图谱' : '全局图谱' %><% if (focus) { %><span class="graph-focus-title" title="<%= focusTitle %>"><%= focusTitle %></span><% } %></h1>
         <p class="graph-count" aria-live="polite">正在读取关系…</p>
@@ -65,7 +63,7 @@
     </div>
   </aside>
   <div class="graph-message" role="status" hidden>
-    <span class="graph-empty-mark"><%- icon('graph') %></span><h2></h2><p></p>
+    <h2></h2><p></p>
     <a class="button small" hidden></a><button type="button" class="button small" hidden></button>
   </div>
   <div class="graph-tooltip graph-panel" role="tooltip" hidden><strong></strong><p></p><p></p></div>
@@ -74,7 +72,7 @@
       <div><strong></strong><span></span></div><nav aria-label="节点操作"></nav>
       <button type="button" class="graph-icon-action" title="取消选中" aria-label="取消选中"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </section>
-    <details class="graph-legend graph-panel"><summary><%- icon('legend') %>图例</summary>
+    <details class="graph-legend graph-panel"><summary>图例</summary>
       <ul></ul><button type="button" class="graph-reset" data-node-list>节点列表</button>
     </details>
     <div class="graph-tools graph-panel" role="group" aria-label="画布工具">

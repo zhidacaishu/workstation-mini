@@ -27,11 +27,11 @@
       </label>
     </div>
     <div class="editor-head-actions">
-      <p class="editor-status" data-editor-status role="status" aria-live="polite"><%= recovered ? '恢复内容尚未保存' : isNew ? '新笔记尚未保存' : '所有更改均已保存' %></p>
+      <p class="editor-status" data-editor-status role="status" aria-live="polite"><%= recovered ? '已载入恢复内容，保存后才会写入笔记' : '' %></p>
       <% const backHref = typeof cancelHref === 'string' && cancelHref ? cancelHref : (!isNew ? '/note/' + encodePath(notePath) : '/'); %>
-      <a class="button quiet" href="<%= backHref %>">取消</a>
       <button class="button quiet editor-preview-toggle" type="button" data-preview-toggle aria-pressed="<%= editorPreview %>" title="显示或隐藏右侧的实时预览">预览</button>
-      <button class="button primary" type="submit" data-editor-save>保存 <kbd><%= typeof isMac !== 'undefined' && isMac ? '⌘S' : 'Ctrl+S' %></kbd></button>
+      <a class="button quiet" href="<%= backHref %>">取消</a>
+      <button class="button primary" type="submit" data-editor-save title="保存（<%= typeof isMac !== 'undefined' && isMac ? '⌘S' : 'Ctrl+S' %>）">保存</button>
     </div>
   </header>
 

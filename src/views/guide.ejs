@@ -17,10 +17,7 @@
 
 <header class="page-head">
   <h1>上手指南</h1>
-  <button type="button" class="button" data-guide-start>
-    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5Z"/></svg>
-    重新看界面导览
-  </button>
+  <button type="button" class="button" data-guide-start>重新看界面导览</button>
 </header>
 
 <%# 清单全部做完时今日页本来就不显示它，这条「重新显示」的提示也就没有意义。 %>
@@ -43,7 +40,7 @@
 </nav>
 
 <section class="guide-topic" id="notes" aria-labelledby="notes-title">
-  <h2 id="notes-title">笔记与公式</h2>
+  <div class="section-head"><h2 id="notes-title">笔记与公式</h2></div>
   <p>每篇笔记都是资料库 <code>notes/</code> 目录里的一个 Markdown 文件，离开应用也能用任何编辑器打开。</p>
   <pre><code># 注意力机制
 和 [[Transformer]] 一起读。
@@ -63,7 +60,7 @@ $$</code></pre>
 </section>
 
 <section class="guide-topic" id="keys" aria-labelledby="keys-title">
-  <h2 id="keys-title">搜索与快捷键</h2>
+  <div class="section-head"><h2 id="keys-title">搜索与快捷键</h2></div>
   <table class="guide-keys">
     <tbody>
       <tr><th scope="row"><kbd><%= mod %>K</kbd></th><td>打开搜索与命令面板：搜笔记标题和正文，或执行「新建笔记」「计划」「重新扫描索引」等命令</td></tr>
@@ -81,7 +78,7 @@ $$</code></pre>
 </section>
 
 <section class="guide-topic" id="plan" aria-labelledby="plan-title">
-  <h2 id="plan-title">待办与计划</h2>
+  <div class="section-head"><h2 id="plan-title">待办与计划</h2></div>
   <pre><code>- [ ] 读完论文 @<%= due %>
 - [ ] 跑消融实验
 - [x] 整理实验结果</code></pre>
@@ -94,7 +91,7 @@ $$</code></pre>
 </section>
 
 <section class="guide-topic" id="cards" aria-labelledby="cards-title">
-  <h2 id="cards-title">卡片与复习</h2>
+  <div class="section-head"><h2 id="cards-title">卡片与复习</h2></div>
   <ul>
     <li><strong>建卡</strong>：在「复习」页点「新建卡片」，填写正面、背面并选择卡组。也可以在笔记阅读页选中文字后点「建卡片」，选中的公式会保留 TeX 源码，多行选区会放进背面。</li>
     <li><strong>复习本篇</strong>：卡片任意一面写入笔记双链，就会出现在该笔记的「反向链接 → 关联卡片」。从这里复习只会看到本篇的到期卡和限量新卡；当天学完还可以提前巩固全部未暂停的关联卡片。</li>
@@ -106,7 +103,7 @@ $$</code></pre>
 </section>
 
 <section class="guide-topic" id="git" aria-labelledby="git-title">
-  <h2 id="git-title">Git 版本记录 <span class="guide-optional">可选</span></h2>
+  <div class="section-head"><h2 id="git-title">Git 版本记录</h2><span>可选</span></div>
   <p>开启后，应用会定时把资料库提交到 Git；配置了远端还会推送，换一台设备也能拉到同样的笔记。不开也能用本机的版本历史与草稿，两者互相独立。</p>
 
   <ul class="guide-status" aria-label="当前状态">
@@ -156,7 +153,7 @@ $$</code></pre>
 </section>
 
 <section class="guide-topic" id="recover" aria-labelledby="recover-title">
-  <h2 id="recover-title">出错与恢复</h2>
+  <div class="section-head"><h2 id="recover-title">出错与恢复</h2></div>
   <ul>
     <li><strong>改坏或误删了笔记</strong>：通过时钟图标打开「历史与草稿」，修改或删除前的本机版本和未保存的草稿都能预览后恢复。每篇笔记保留最近 20 个版本，更早的在 60 天内每天留一份。</li>
     <li><strong>改坏或误删了卡片</strong>：卡组文件的旧版本也在「历史与草稿」里，标着「卡组」，可以整份恢复到原来的位置。</li>

@@ -233,7 +233,8 @@ test('编辑器、快速添加、复习撤销在真实窗口里可用', { timeou
       await preview.getByText('收起时修改').waitFor();
       await page.setViewportSize({ width: 900, height: 780 });
       await preview.waitFor({ state: 'hidden' });
-      assert.equal(await preview.locator('*').count(), 0);
+      // 样式先把预览收起，matchMedia 的回调随后才清空内容。
+      await page.waitForFunction(() => !document.querySelector('#editor-preview').childElementCount);
       await page.setViewportSize({ width: 1440, height: 900 });
       await preview.getByText('收起时修改').waitFor();
     });

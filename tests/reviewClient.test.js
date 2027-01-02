@@ -350,6 +350,21 @@ test('同步被安全检查阻止时明确说明记录仍在本地', async () =>
   assert.match(ui.elements.get('review-summary').textContent, /仍保留在本地/);
 });
 
+test('自己关掉同步时，复习结束只报张数；同步开着却没成功时说明原因', async () => {
+  const finish = async result => {
+    const ui = await loadReview(url => Promise.resolve(url === '/review/answer'
+      ? { ok: true } : { ok: true, json: async () => result }), [CARD]);
+    ui.reveal();
+    ui.rate(3);
+    await flush();
+    await flush();
+    return ui.elements.get('review-summary').textContent;
+  };
+  assert.equal(await finish({ ok: true, skipped: '同步未启用', disabled: true }), '复习了 1 张。');
+  assert.equal(await finish({ ok: true, skipped: '没有配置远端' }), '复习了 1 张。没有配置远端，记录仍保留在本地。');
+  assert.equal(await finish({ ok: true, committed: true, pushed: true }), '复习了 1 张。记录已同步。');
+});
+
 test('当前设备复习日志已暂存时提示用户处理 Git index', async () => {
   const ui = await loadReview((url) => {
     if (url === '/review/answer') return Promise.resolve({ ok: true });

@@ -89,7 +89,7 @@ async function flushUntil(predicate) {
 async function loadRecovery(initialState, overrides = {}) {
   const ids = [
     'recovery-form', 'first-run', 'source-panel', 'destination-panel', 'status-panel',
-    'phase-label', 'title', 'outcome', 'remote', 'remote-result', 'local-source-path',
+    'title', 'outcome', 'remote', 'remote-result', 'local-source-path',
     'destination-parent', 'directory-name', 'status-title', 'status-message',
     'current-path', 'progress', 'start', 'cancel', 'retry', 'activate', 'discard-staging',
     'open-current-vault', 'action-note', 'warnings', 'git-source', 'local-source', 'inspect-remote',
@@ -394,7 +394,6 @@ test('partial 索引报告保持激活操作，不提供大文件重试', async 
     activate: () => ({ ...partial, phase: 'activating', canActivate: false, canCancel: false })
   });
 
-  assert.equal(ui.elements.get('phase-label').textContent, '等待切换');
   assert.equal(ui.elements.get('title').textContent, '恢复结果已经可以检查');
   assert.equal(ui.elements.get('status-message').textContent, '确认报告后再切换到新资料库。');
   assert.equal(ui.elements.get('outcome').textContent, '部分恢复');
@@ -416,7 +415,6 @@ test('residue 文案只开放 owner-verified 残留清理操作', async () => {
     residue: { owned: true, candidateExists: true, destinationExists: false }
   });
 
-  assert.equal(ui.elements.get('phase-label').textContent, '发现残留');
   assert.equal(ui.elements.get('title').textContent, '上次恢复未完整结束');
   assert.match(ui.elements.get('status-message').textContent, /不会自动续跑/);
   assert.equal(ui.elements.get('discard-staging').hidden, false);
@@ -496,7 +494,6 @@ test('fatal 文案取自主进程权威错误并按 retryability 显示操作', 
   await ui.form.dispatch('submit');
   await flushUntil(() => ui.body.dataset.phase === 'failed');
 
-  assert.equal(ui.elements.get('phase-label').textContent, '需要处理');
   assert.equal(ui.elements.get('title').textContent, '恢复没有完成');
   assert.equal(ui.elements.get('status-message').textContent, '请按下方建议修复后重试。');
   assert.equal(ui.fatal.hidden, false);
@@ -555,7 +552,6 @@ test('completed 文案和操作可见性要求用户复核后手工启用同步'
     canCancel: false
   });
 
-  assert.equal(ui.elements.get('phase-label').textContent, '恢复完成');
   assert.equal(ui.elements.get('title').textContent, '新资料库已经打开');
   assert.match(ui.elements.get('status-message').textContent, /自动 Git 同步仍关闭/);
   assert.equal(ui.elements.get('outcome').textContent, '完整恢复');

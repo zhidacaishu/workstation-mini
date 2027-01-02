@@ -560,27 +560,29 @@
         const response = await fetch('/review/sync', { method: 'POST' });
         if (!response.ok) throw new Error(String(response.status));
         const result = await response.json();
-        if (result.ok === true && result.pushed === true) {
-          message = ' 记录已同步。';
+        if (result.disabled === true) {
+          message = ''; // 同步是自己关掉的，不必每轮都提一次。
+        } else if (result.ok === true && result.pushed === true) {
+          message = '记录已同步。';
         } else if (result.ok === true && result.committed === true && result.pushed === false) {
-          message = ' 记录已提交但尚未推送，仍保留在本地。';
+          message = '记录已提交但尚未推送，仍保留在本地。';
         } else if (result.ok === true && result.skipped) {
-          message = ` ${result.skipped}，记录仍保留在本地。`;
+          message = `${result.skipped}，记录仍保留在本地。`;
         } else if (result.ok === true) {
-          message = ' 没有需要同步的改动，记录仍保留在本地。';
+          message = '没有需要同步的改动，记录仍保留在本地。';
         } else if (result.blocked === 'recovery-required') {
-          message = ' Git 正在等待恢复，记录仍保留在本地。';
+          message = 'Git 正在等待恢复，记录仍保留在本地。';
         } else if (result.blocked === 'remote-branch-missing') {
-          message = ' 远端还没有这个分支，先做一次完整同步再试，记录仍保留在本地。';
+          message = '远端还没有这个分支，先做一次完整同步再试，记录仍保留在本地。';
         } else if (result.blocked === 'staged-current-review') {
-          message = ' 当前设备的复习日志已在 Git 暂存区；请先提交或取消暂存，记录仍保留在本地。';
+          message = '当前设备的复习日志已在 Git 暂存区；请先提交或取消暂存，记录仍保留在本地。';
         } else if (result.blocked) {
-          message = ' 同步因安全检查被阻止，记录仍保留在本地。';
+          message = '同步因安全检查被阻止，记录仍保留在本地。';
         } else {
-          message = ' 同步失败，记录仍保留在本地。';
+          message = '同步失败，记录仍保留在本地。';
         }
       } catch {
-        message = ' 记录已存在本地，同步失败。';
+        message = '记录已存在本地，同步失败。';
       }
       // 同步返回前可能已撤销或回到答题，过期回包不能修改新一轮的摘要。
       if (version === syncVersion && root.hidden) {

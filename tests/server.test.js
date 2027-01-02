@@ -172,7 +172,7 @@ test('编辑页输出 dirty guard 所需的渐进增强契约', async () => {
     const response = await request(ctx.app).get('/new?path=research/draft').expect(200);
     assert.match(response.text, /<body class="page-focus"[^>]+data-page-path="\/new"/);
     assert.match(response.text, /<form[^>]*class="editform"[^>]*action="\/save"[^>]*data-editor-form[^>]*data-new-note="1">/);
-    assert.match(response.text, /data-editor-status role="status" aria-live="polite"/);
+    assert.match(response.text, /data-editor-status role="status" aria-live="polite"><\/p>/, '没有改动时不显示状态');
     assert.match(response.text, /type="submit" data-editor-save/);
     assert.match(response.text, /name="path" value="research\/draft\.md"/);
     assert.match(response.text, /name="expectedHash" value=""/);
