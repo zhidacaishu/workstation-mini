@@ -30,7 +30,7 @@
       <p class="editor-status" data-editor-status role="status" aria-live="polite"><%= recovered ? '恢复内容尚未保存' : isNew ? '新笔记尚未保存' : '所有更改均已保存' %></p>
       <% const backHref = typeof cancelHref === 'string' && cancelHref ? cancelHref : (!isNew ? '/note/' + encodePath(notePath) : '/'); %>
       <a class="button quiet" href="<%= backHref %>">取消</a>
-      <button class="button quiet editor-preview-toggle" type="button" data-preview-toggle aria-pressed="false" title="显示或隐藏右侧的实时预览" hidden>预览</button>
+      <button class="button quiet editor-preview-toggle" type="button" data-preview-toggle aria-pressed="<%= editorPreview %>" title="显示或隐藏右侧的实时预览">预览</button>
       <button class="button primary" type="submit" data-editor-save>保存 <kbd><%= typeof isMac !== 'undefined' && isMac ? '⌘S' : 'Ctrl+S' %></kbd></button>
     </div>
   </header>
@@ -44,14 +44,14 @@
     </label>
   <% } %>
 
-  <%# 宽窗口下左边写、右边实时预览（editor.js）；窄窗口只有写作区。 %>
-  <div class="editor-panes" data-preview-host>
+  <%# 宽窗口下左边写、右边实时预览（editor.js）；窄窗口只有写作区，由样式收起预览。 %>
+  <div class="editor-panes<%= editorPreview ? ' has-preview' : '' %>" data-preview-host>
     <label class="editor-body">
       <span class="visually-hidden">正文</span>
       <%# HTML 会吞掉 <textarea> 开标签后紧跟的一个换行：原文以换行开头时补一个，否则保存后少一行。 %>
       <textarea name="body" rows="12" spellcheck="false" placeholder="写下正文，输入 [[ 关联笔记，支持直接粘贴图片…" data-md-editor data-upload="1" data-preview="#editor-preview" aria-controls="link-suggest"><%= /^[\r\n]/.test(body) ? '\n' : '' %><%= body %></textarea>
     </label>
-    <section id="editor-preview" class="editor-preview prose" aria-label="预览" hidden></section>
+    <section id="editor-preview" class="editor-preview prose" aria-label="预览"<% if (!editorPreview) { %> hidden<% } %>></section>
   </div>
 
   <footer class="editor-footer">

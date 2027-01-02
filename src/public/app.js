@@ -86,7 +86,15 @@
     } else {
       toast.append(text, closeButton);
     }
-    region.append(toast);
+
+    // 通知从底部进出：其余通知平滑让位或补位，不会突然跳一格。
+    const moveOthers = change => {
+      const others = [...(region.children || [])].filter(node => node !== toast);
+      const motion = window.workstationMotion;
+      if (motion?.flip && others.length) motion.flip(others, change, { duration: motion.DUR?.base || 210 });
+      else change();
+    };
+    moveOthers(() => region.append(toast));
 
     const delay = timeout === undefined ? (type === 'error' ? 8000 : hasAction ? 6500 : 4200) : timeout;
     let timer = 0;
@@ -96,15 +104,7 @@
     let focused = false;
     let closed = false;
 
-    const removeWithFlip = () => {
-      const siblings = [...(region.children || [])].filter(node => node !== toast);
-      const motion = window.workstationMotion;
-      if (motion?.flip && siblings.length) {
-        motion.flip(siblings, () => toast.remove(), { duration: motion.DUR?.base || 210 });
-      } else {
-        toast.remove();
-      }
-    };
+    const remove = () => moveOthers(() => toast.remove());
 
     const close = () => {
       if (closed) return;
@@ -116,9 +116,9 @@
       const anim = motion?.exit?.(toast, { y: 6, scale: 0.97 });
       if (anim?.finished) {
         toast.style.pointerEvents = 'none';
-        anim.finished.then(removeWithFlip, removeWithFlip);
+        anim.finished.then(remove, remove);
       } else {
-        removeWithFlip();
+        remove();
       }
     };
 
@@ -315,10 +315,14 @@
         ...(sourceColumn?.querySelectorAll?.('[data-board-card]') || []),
         ...(targetColumn?.querySelectorAll?.('[data-board-card]') || [])
       ];
+      // 每一栏按路径排序（db.js 的 listItems）：直接放到刷新后的位置，撤销时也就回到原处。
+      const following = [...targetItems.querySelectorAll('[data-board-card]')]
+        .find(other => other.dataset.path > card.dataset.path);
       const moveCard = () => {
         if (resultLine) resultLine.hidden = !showResult;
         if (nextLine) nextLine.hidden = showResult;
-        targetItems.append(card);
+        if (following) following.before(card);
+        else targetItems.append(card);
         updateColumn(sourceColumn);
         updateColumn(targetColumn);
       };

@@ -230,6 +230,8 @@ async function loadRecovery(initialState, overrides = {}) {
   return {
     api,
     body,
+    window,
+    document,
     form,
     sourceKind,
     elements,
@@ -686,4 +688,41 @@ test('恢复远端地址输入法确认选词时不触发检查', async () => {
   assert.equal(clicks, 0);
   await input.dispatch('keydown', { key: 'Enter' });
   assert.equal(clicks, 1);
+});
+
+test('失败或被拦下时回到说明原因的那一块，取消选择目录不移动画面', async () => {
+  const idle = { mode: 'restore', phase: 'idle' };
+  const failed = { ...idle, phase: 'failed', canRetry: true, error: { message: '目标目录不可写。', remediation: '换一个位置。' } };
+  let ui;
+  ui = await loadRecovery(idle, {
+    chooseLocalSource: () => ({ selected: false, state: idle }),
+    start: async () => { ui.setCurrent(failed); throw new Error('renderer wrapper'); },
+    openExistingVault: () => ({ mode: 'first-run', phase: 'idle', reason: '主窗口有未保存的编辑。' })
+  });
+  const panel = ui.elements.get('status-panel');
+  const log = [];
+  ui.window.scrollTo = () => log.push('回到顶部');
+  ui.window.workstationMotion = { nudge: target => log.push(target === ui.fatal ? '提示错误' : '其他') };
+  panel.focus = () => { ui.document.activeElement = panel; };
+
+  ui.document.activeElement = ui.body;
+  await ui.elements.get('choose-local-source').dispatch('click');
+  assert.deepEqual(log, []);
+  assert.equal(ui.document.activeElement, ui.body);
+
+  await ui.form.dispatch('submit');
+  ui.elements.get('remote').value = 'https://example.com/vault.git';
+  await ui.elements.get('choose-destination').dispatch('click');
+  await ui.form.dispatch('submit');
+  await flushUntil(() => log.length > 0);
+  assert.deepEqual(log, ['回到顶部', '提示错误']);
+  assert.equal(ui.document.activeElement, panel, '按钮停用后焦点不能留在 body');
+
+  const field = {};
+  ui.document.activeElement = field;
+  ui.emit({ mode: 'first-run', phase: 'idle' });
+  await ui.elements.get('open-existing-vault').dispatch('click');
+  assert.deepEqual(log, ['回到顶部', '提示错误', '回到顶部'], '只有原因、没有错误时不抖动');
+  assert.equal(panel.classList.contains('is-notice'), true);
+  assert.equal(ui.document.activeElement, field, '焦点还在控件上时不挪走');
 });

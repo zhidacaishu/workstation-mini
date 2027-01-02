@@ -553,7 +553,7 @@ test('Retry 后忽略旧 generation 的在途 degraded 响应', async () => {
   assert.equal(ui.timerCount(), 1);
 });
 
-async function loadBoard(fetch) {
+async function loadBoard(fetch, { target = [] } = {}) {
   const sourceCount = element();
   const targetCount = element();
   sourceCount.textContent = '1';
@@ -577,11 +577,15 @@ async function loadBoard(fetch) {
   board.querySelectorAll = selector => selector === '[data-board-column]' ? [sourceColumn, targetColumn] : [];
   const card = element();
   card.dataset.status = 'running';
+  card.dataset.path = 'experiments/test.md';
   card.parentColumn = sourceColumn;
   card.querySelector = () => null;
   card.closest = selector => selector === '[data-board-column]' ? card.parentColumn : null;
   sourceItems.cards = [card];
-  targetItems.cards = [];
+  targetItems.cards = target.map(path => ({
+    dataset: { path },
+    before(moved) { targetItems.cards.splice(targetItems.cards.indexOf(this), 0, moved); }
+  }));
   sourceItems.querySelectorAll = selector => selector === '[data-board-card]' ? sourceItems.cards : [];
   targetItems.querySelectorAll = selector => selector === '[data-board-card]' ? targetItems.cards : [];
   targetItems.append = moved => {
@@ -713,4 +717,43 @@ test('409 时草稿未确认保存则不刷新，保留编辑内容与离开保�
   const event = unloadEvent(); c.beforeUnload(event);
   assert.equal(event.prevented, true);
   assert.equal(c.bodyInput.value, '唯一的未保存内容');
+});
+
+test('看板卡片直接落到按路径排序的位置，和刷新后一致，撤销也能回到原处', async () => {
+  const ok = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, status: 'done' }) });
+  const ui = await loadBoard(ok, { target: ['experiments/a.md', 'experiments/z.md'] });
+  ui.change();
+  await flush();
+  await flush();
+  assert.deepEqual(ui.targetItems.cards.map(card => card.dataset.path),
+    ['experiments/a.md', 'experiments/test.md', 'experiments/z.md']);
+});
+
+test('新通知出现和旧通知关闭时，其余通知用 FLIP 让位而不是直接跳开', async () => {
+  const region = element();
+  const document = {
+    getElementById: id => id === 'toast-region' ? region : null,
+    querySelector: () => null,
+    addEventListener() {},
+    createElement: () => Object.assign(element(), {
+      remove() { region.children = region.children.filter(node => node !== this); }
+    })
+  };
+  const moved = [];
+  const window = {
+    history: { back() {} }, location: { href: '' }, addEventListener() {},
+    setTimeout: () => 1, clearTimeout() {},
+    workstationMotion: { flip(others, change) { moved.push([...others]); change(); } }
+  };
+  vm.runInNewContext(await source(), { document, window, Object, JSON, Error, String });
+  const { notify } = window.workstationUI;
+  const closeFirst = notify('第一条');
+  const [first] = region.children;
+  assert.deepEqual(moved, [], '只有一条时没有别的通知要让位');
+  notify('第二条');
+  const second = region.children[1];
+  assert.deepEqual(moved, [[first]]);
+  closeFirst();
+  assert.deepEqual(moved, [[first], [second]]);
+  assert.deepEqual(region.children, [second]);
 });

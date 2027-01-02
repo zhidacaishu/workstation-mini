@@ -492,7 +492,8 @@
     const body = pane.querySelector('[data-preview-body]') || pane;
     const heading = pane.querySelector('[data-preview-front]');
     const pathInput = document.querySelector('[data-editor-form] [name="path"]');
-    // 没设过偏好时，宽窗口默认打开；窄窗口放不下两栏，始终单栏。
+    // 没设过偏好时，宽窗口默认打开；窄窗口放不下两栏，始终单栏。首屏由服务端按同一个
+    // cookie 排好（src/app.js），窄窗口的切换按钮和预览由样式收起，断点必须和这里一致。
     let wanted = readCookie(PREVIEW_COOKIE) !== '0';
     let timer = 0;
     let request = null;
@@ -586,10 +587,7 @@
       const wasOn = !pane.hidden;
       host.classList.toggle('has-preview', on);
       pane.hidden = !on;
-      if (toggle) {
-        toggle.hidden = !wide.matches;
-        toggle.setAttribute('aria-pressed', on ? 'true' : 'false');
-      }
+      toggle?.setAttribute('aria-pressed', on ? 'true' : 'false');
       if (on) {
         if (animate && !wasOn) window.workstationMotion?.enter?.(pane, { x: 8, y: 0 });
         refresh();

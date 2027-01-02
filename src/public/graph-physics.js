@@ -23,14 +23,74 @@
     return h >>> 0;
   }
 
+  // 起始位置按连线关系排：每个节点挨着自己连线最多的邻居；没有更强邻居的节点是簇心，
+  // 从画面中央往外排，簇越大越靠里，和最大一片不相连的簇与孤立节点从它外面起步。
+  // 不分亲疏排成一张圆盘的话，叶片要穿过别的节点才能回到中心旁边，常常全卡在一侧，
+  // 连线也多出许多交叉。这里只补缺少的坐标，已有位置的节点不动。
+  function seedPositions(nodes, links, degrees, linkDistance) {
+    const count = nodes.length;
+    const stronger = (i, j) => degrees[i] > degrees[j] || (degrees[i] === degrees[j] && i < j);
+    const placed = Uint8Array.from(nodes, n => Number(Number.isFinite(n.x) && Number.isFinite(n.y)));
+    const parent = new Int32Array(count).fill(-1);
+    const nearX = new Float64Array(count), nearY = new Float64Array(count), near = new Uint32Array(count);
+    const relate = (i, j) => {
+      if (stronger(j, i) && (parent[i] < 0 || stronger(j, parent[i]))) parent[i] = j;
+      if (placed[j]) { nearX[i] += nodes[j].x; nearY[i] += nodes[j].y; near[i]++; }
+    };
+    const group = Int32Array.from(nodes, (_, i) => i);
+    const find = i => { while (group[i] !== i) i = group[i] = group[group[i]]; return i; };
+    for (const { a, b } of links) { relate(a, b); relate(b, a); group[find(a)] = find(b); }
+    const members = new Uint32Array(count);
+    for (let i = 0; i < count; i++) members[find(i)]++;
+
+    // 父节点总排在子节点前面：倒着累加得到簇的大小，正着摆放时父节点已经就位。
+    const order = Array.from(nodes, (_, i) => i).sort((i, j) => degrees[j] - degrees[i] || i - j);
+    const size = new Uint32Array(count).fill(1);
+    for (let k = count - 1; k >= 0; k--) {
+      const i = order[k];
+      if (parent[i] >= 0) size[parent[i]] += size[i];
+    }
+    const place = (i, x, y) => {
+      const n = nodes[i];
+      if (!Number.isFinite(n.x)) n.x = coord(x);
+      if (!Number.isFinite(n.y)) n.y = coord(y);
+    };
+
+    const spread = seat => Math.sqrt(1 + seat / 24); // 一圈坐不下时逐渐排到更外圈
+    const roots = order.filter(i => parent[i] < 0).sort((i, j) =>
+      members[find(j)] - members[find(i)] || find(i) - find(j) || size[j] - size[i] || i - j);
+    let area = 0, rim = 0, outside = false;
+    roots.forEach((i, k) => {
+      const reach = size[i] === 1 ? 0 : (linkDistance + 2 * nodes[i].r) * spread(size[i] - 1);
+      if (!outside && find(i) !== find(roots[0])) { outside = true; area = Math.max(area, ((rim + reach) / 15) ** 2); }
+      const own = size[i] === 1 ? 1 : size[i] * 4;
+      const radius = k ? 15 * Math.sqrt(area + own / 2) : 0;
+      area += own;
+      rim = Math.max(rim, radius + reach);
+      if (near[i]) place(i, nearX[i] / near[i], nearY[i] / near[i]);
+      else place(i, radius * Math.cos(k * goldenAngle), radius * Math.sin(k * goldenAngle));
+    });
+
+    const seats = new Uint32Array(count);
+    for (const i of order) {
+      const p = parent[i];
+      if (p < 0) continue;
+      const seat = seats[p]++, hub = nodes[p], outer = nodes[parent[p]];
+      // 簇心的邻居绕满一圈；再往下一层朝外侧展开，不折回上一层。
+      const distance = (linkDistance + hub.r + nodes[i].r) * spread(seat);
+      const angle = outer
+        ? Math.atan2(hub.y - outer.y, hub.x - outer.x) + ((seat * 0.618034 + 0.5) % 1 - 0.5) * 1.2 * Math.PI
+        : seat * goldenAngle;
+      place(i, hub.x + distance * Math.cos(angle), hub.y + distance * Math.sin(angle));
+    }
+  }
+
   function createSimulation(data, edges, initialOptions = {}) {
     const ranked = data.map(n => ({ n, key: String(n.id), hash: hashId(String(n.id)) }))
       .sort((a, b) => a.hash - b.hash || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    const nodes = ranked.map(({ n }, i) => {
-      const radius = 15 * Math.sqrt(i + 0.5), angle = i * goldenAngle;
+    const nodes = ranked.map(({ n }) => {
       const r = n.r ?? n.radius;
-      return { ...n, x: Number.isFinite(n.x) ? coord(n.x) : radius * Math.cos(angle),
-        y: Number.isFinite(n.y) ? coord(n.y) : radius * Math.sin(angle), vx: 0, vy: 0,
+      return { ...n, x: Number.isFinite(n.x) ? coord(n.x) : NaN, y: Number.isFinite(n.y) ? coord(n.y) : NaN, vx: 0, vy: 0,
         r: Number.isFinite(r) ? clamp(r, 1, 100) : clamp(5 + Math.sqrt(Math.max(0, Number(n.degree) || 0)), 5, 16) };
     });
     const count = nodes.length;
@@ -44,6 +104,9 @@
       degrees[a]++; degrees[b]++;
     }
     links.sort((l, r) => l.a - r.a || l.b - r.b);
+    const [minLink, maxLink] = ranges.linkDistance;
+    seedPositions(nodes, links, degrees, Number.isFinite(initialOptions.linkDistance)
+      ? clamp(initialOptions.linkDistance, minLink, maxLink) : defaults.linkDistance);
     const linkCount = links.length;
     const linkA = new Int32Array(linkCount);
     const linkB = new Int32Array(linkCount);

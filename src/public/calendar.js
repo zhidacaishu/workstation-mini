@@ -68,8 +68,11 @@
       const grid = parts.calendar.querySelector('.calgrid');
       if (sameMonth) grid.scrollTop = top;
       else if (grid && prevMonth && nextMonth) {
-        const dir = nextMonth > prevMonth ? 1 : -1;
-        window.workstationMotion?.enter?.(grid, { x: dir * 10, y: 0 });
+        // 只有日期格顺着翻月方向轻移，星期表头不动；从半透明接起，不会整块闪白。
+        const shift = nextMonth > prevMonth ? 10 : -10;
+        window.workstationMotion?.animate?.(grid.querySelector('.calgrid-body'), [
+          { opacity: 0.72, transform: `translateX(${shift}px)` }, { opacity: 1, transform: 'none' }
+        ]);
       }
     }
     if (sameMonth && dayChanged) {

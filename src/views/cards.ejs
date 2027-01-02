@@ -8,10 +8,11 @@
     <p class="page-meta" data-cards-meta data-total="<%= cards.length %>" data-paused="<%= paused %>"><%= cards.length %> 张<% if (paused) { %> · 已暂停 <%= paused %> 张<% } %></p>
   </div>
   <div class="actions">
+    <%# 有没做完的一轮才显示，由 review-round.js 在首次绘制之前决定。 %>
+    <a class="button" <% if (deck) { %>data-resume-deck="<%= deck %>"<% } else { %>data-resume-any<% } %> hidden>继续上轮</a>
     <a class="button quiet" href="/decks">返回卡组</a>
     <%- include('partials/card-create-button', { buttonClass: 'button', file: defaultFile }) %>
     <% if (deck) { %><a class="button primary" data-deck-review href="/review?deck=<%= encodeURIComponent(deck) %>"<% if (!canReview) { %> hidden<% } %>>复习</a><% } %>
-    <a class="button" <% if (deck) { %>data-resume-deck="<%= deck %>"<% } else { %>data-resume-any<% } %> hidden>继续上轮</a>
   </div>
 </header>
 

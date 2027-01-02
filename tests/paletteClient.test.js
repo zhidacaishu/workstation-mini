@@ -379,11 +379,27 @@ test('鼠标悬停只更新 active 状态，不替换待点击节点', async () 
   await flush();
 
   const target = ui.list.children[1];
-  target.dispatch('mouseenter');
+  target.dispatch('mousemove');
   assert.equal(ui.list.children[1], target);
   assert.equal(target.className, 'palette-item active');
   target.dispatch('click');
   assert.equal(ui.location.href, '/plan');
+});
+
+test('面板在静止的鼠标下面打开时，直接回车执行第一项，不执行鼠标压着的那一行', async () => {
+  const calls = [];
+  const ui = await loadPalette({ fetch: async url => { calls.push(url); return { json: async () => ({ results: [] }) }; } });
+  ui.keydown(shortcut('ctrl').event);
+  await flush();
+
+  // Chromium 在元素移到静止鼠标下面时只派发 mouseenter / mouseover，没有 mousemove。
+  const under = ui.item('重新扫描索引');
+  for (const type of ['mouseover', 'mouseenter']) under.dispatch(type, { clientX: 640, clientY: 339 });
+  assert.equal(ui.list.children[0].attributes['aria-selected'], 'true');
+  assert.equal(under.attributes['aria-selected'], 'false');
+  ui.input.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(ui.location.href, '/new');
+  assert.ok(!calls.includes('/api/reindex'));
 });
 
 test('键盘导航循环更新 active 状态并执行当前项', async () => {
@@ -496,14 +512,13 @@ test('最近笔记返回时保留主动选中的计划命令，包括加载中�
     const ui = await loadPalette({ fetch: () => response.promise });
     ui.trigger.dispatch('click');
     const press = key => ui.input.dispatch('keydown', { key, preventDefault() {} });
-    const pointer = { clientX: 100, clientY: 200 };
-    if (mouse) ui.item('计划').dispatch('mouseenter', pointer);
+    if (mouse) ui.item('计划').dispatch('mousemove');
     else press('ArrowDown');
     assert.equal(ui.item('计划').attributes['aria-selected'], 'true');
     if (!mouse) press('Enter');
     response.resolve({ json: async () => ({ results: [{ title: '最近笔记', path: 'inbox/latest.md' }] }) });
     await flush();
-    if (mouse) ui.list.children[1].dispatch('mouseenter', pointer);
+    if (mouse) ui.list.children[1].dispatch('mouseenter');
     assert.equal(ui.item('计划').attributes['aria-selected'], 'true');
     if (mouse) press('Enter');
     assert.equal(ui.location.href, '/plan');

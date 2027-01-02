@@ -22,7 +22,6 @@
   let items = [];
   let activeIndex = 0;
   let selectedKey = null;
-  let pointer = null;
   let requestToken = 0;
   let opener = null;
   let debounce = 0;
@@ -327,14 +326,11 @@
         option.append(hint);
       }
 
-      // 异步结果插入鼠标下方时也会触发 mouseenter，原地未移动不算新的选择。
-      const pointAt = event => {
-        if (pointer && pointer.x === event.clientX && pointer.y === event.clientY) return;
-        pointer = { x: event.clientX, y: event.clientY };
+      // 打开面板、插入结果、滚动列表都会把某一行移到静止的鼠标下面，这时只有 mouseenter。
+      // 只认真正移动才有的 mousemove，否则直接回车会执行鼠标恰好压着的那一行。
+      option.addEventListener('mousemove', () => {
         if (selectedKey !== item.key) selectItem(index);
-      };
-      option.addEventListener('mouseenter', pointAt);
-      option.addEventListener('mousemove', pointAt);
+      });
       const pendingNote = !fresh && item.icon === '笔记';
       if (pendingNote) option.setAttribute('aria-disabled', 'true');
       option.addEventListener('click', () => {
@@ -438,7 +434,6 @@
     opener = document.activeElement;
     input.value = '';
     selectedKey = null;
-    pointer = null;
     items = [];
     render();
     dialog.showModal();

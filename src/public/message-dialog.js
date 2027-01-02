@@ -1,4 +1,5 @@
 (() => {
+  let sequence = 0;
   function ask({ message, detail, buttons, defaultId = 0, cancelId = 0, primaryId, dangerId }) {
     if (document.querySelector('.message-dialog[open]')) return Promise.resolve(cancelId);
     const previousFocus = document.activeElement;
@@ -6,16 +7,18 @@
     const dialog = document.createElement('dialog');
     dialog.className = 'message-dialog';
     dialog.setAttribute('role', 'alertdialog');
-    dialog.setAttribute('aria-labelledby', 'message-heading');
+    // 上一个确认框退场时，下一个可能已经打开，标题和说明的 id 不能重复。
+    sequence += 1;
+    dialog.setAttribute('aria-labelledby', `message-heading-${sequence}`);
     const copy = document.createElement('div');
     copy.className = 'message-copy';
     const heading = document.createElement('h2');
-    heading.id = 'message-heading';
+    heading.id = `message-heading-${sequence}`;
     heading.textContent = message;
     copy.append(heading);
     if (detail) {
       const description = document.createElement('p');
-      description.id = 'message-detail';
+      description.id = `message-detail-${sequence}`;
       description.textContent = detail;
       dialog.setAttribute('aria-describedby', description.id);
       copy.append(description);
@@ -36,7 +39,7 @@
     document.body.append(dialog);
     const answer = new Promise(resolve => dialog.addEventListener('close', () => {
       const choice = dialog.returnValue;
-      dialog.remove();
+      (window.workstationMotion?.removeAfterExit || (element => element.remove()))(dialog);
       // close 事件延后派发；用户可能已经点中了另一个输入框。
       if (document.activeElement === document.body && previousFocus !== document.body && previousFocus?.isConnected) {
         previousFocus.focus({ preventScroll: true });

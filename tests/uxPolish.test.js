@@ -65,7 +65,8 @@ test('危险确认默认聚焦取消，关闭后保留用户已切换的输入�
     querySelector: () => null,
     createElement: makeNode
   };
-  const window = {};
+  const leaving = [];
+  const window = { workstationMotion: { removeAfterExit: node => leaving.push(node) } };
   const script = await fs.readFile(path.join(__dirname, '..', 'src', 'public', 'message-dialog.js'), 'utf8');
   vm.runInNewContext(script, { document, window, Promise, WeakMap, Number, String });
 
@@ -85,11 +86,13 @@ test('危险确认默认聚焦取消，关闭后保留用户已切换的输入�
   dialog.close('0');
   const nextField = {};
   document.activeElement = nextField;
-  assert.equal(await pending, false);
+  assert.equal(await pending, false, '答案不等退场动画');
+  assert.deepEqual(leaving, [dialog]);
   assert.equal(document.activeElement, nextField);
 
   document.activeElement = original;
   const again = window.workstationDialog.confirm('确认？', '', '确定');
+  assert.notEqual(appended[1].attributes['aria-labelledby'], dialog.attributes['aria-labelledby'], '退场中的确认框不能和下一个共用标题 id');
   appended[1].close('1');
   document.activeElement = body;
   assert.equal(await again, true);

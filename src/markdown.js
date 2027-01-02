@@ -225,6 +225,28 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   return defaultImage(tokens, idx, options, env, self);
 };
 
+// 样式让短单元格（数字、型号、日期）不折行，长单元格最窄也留出十个字，放不下时整张表
+// 横向滚动。CSS 分不出内容长短，在这里量好标成 is-long，否则窄窗会把整列挤成一个字宽。
+const LONG_CELL = 10;
+const FULL_WIDTH = /[\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/g;
+
+/** 按汉字宽度估算：西文约半个字多一点，公式源码比排出来长得多，图片总要留出地方。 */
+function isLongCell(inline) {
+  let width = 0;
+  for (const { type, content } of inline?.children || []) {
+    if (type === 'image') return true;
+    const wide = type === 'math_inline' ? 0 : content.match(FULL_WIDTH)?.length || 0;
+    width += wide + (content.length - wide) * (type === 'math_inline' ? 0.3 : 0.55);
+    if (width > LONG_CELL) return true;
+  }
+  return false;
+}
+
+md.renderer.rules.th_open = md.renderer.rules.td_open = (tokens, idx, options, env, self) => {
+  if (isLongCell(tokens[idx + 1])) tokens[idx].attrJoin('class', 'is-long');
+  return self.renderToken(tokens, idx, options);
+};
+
 // 待办行 `- [ ] 写引言 @2026-10-26` 在阅读页显示成勾选框和日期标签，而不是原始语法。
 //
 // 「哪几行是待办」只在这里判断一次：索引抽取（tasks.js 的 extractTasks）也是调用

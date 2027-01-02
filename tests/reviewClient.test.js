@@ -634,3 +634,51 @@ test('连续评分仅采用当前步骤的角标，前一步迟到时重新核�
   assert.deepEqual(calls, ['refresh', 1]);
   assert.equal(ui.elements.get('review-remaining').textContent, '1');
 });
+
+test('「继续上轮」随解析立即按本窗口记录显示，核对后没有剩余卡片才收起', async () => {
+  const script = await fs.readFile(path.join(__dirname, '..', 'src', 'public', 'review-round.js'), 'utf8');
+  const saved = { token: 'r1', deck: '统计', steps: 1, reviewed: [], relearned: [], remaining: [{ id: 'a', reviewCount: 2 }] };
+  const open = (snapshot, { deck, cards = [] } = {}) => {
+    const link = { hidden: true, dataset: { resumeDeck: deck }, hasAttribute: name => name === 'data-resume-deck' && deck !== undefined };
+    const page = { link, requests: 0, parsed: false };
+    const listeners = new Map();
+    vm.runInNewContext(script, {
+      URLSearchParams,
+      document: { readyState: 'loading', querySelector: () => page.parsed ? link : null },
+      sessionStorage: { getItem: () => snapshot && JSON.stringify(snapshot) },
+      MutationObserver: class {
+        constructor(callback) { page.mutate = () => { if (!page.disconnected) callback(); }; }
+        observe() {}
+        disconnect() { page.disconnected = true; }
+      },
+      window: {
+        addEventListener: (type, handler) => listeners.set(type, handler),
+        workstationUI: { requestJson: async () => { page.requests += 1; return { cards }; } }
+      }
+    });
+    page.pageshow = () => listeners.get('pageshow')();
+    page.mutate();
+    page.parsed = true;
+    page.mutate();
+    return page;
+  };
+
+  const live = open(saved, { cards: [{ id: 'a', reviewCount: 2 }] });
+  assert.equal(live.link.hidden, false, '不等资料库核对，首次绘制就在');
+  assert.equal(live.link.href, '/review?' + new URLSearchParams({ deck: '统计', round: 'r1' }));
+  assert.equal(live.requests, 0);
+  assert.equal(live.disconnected, true);
+  await live.pageshow();
+  assert.deepEqual([live.link.hidden, live.requests], [false, 1]);
+
+  const stale = open(saved, { deck: '统计', cards: [{ id: 'a', reviewCount: 3 }] });
+  assert.equal(stale.link.hidden, false);
+  await stale.pageshow();
+  assert.equal(stale.link.hidden, true);
+
+  for (const other of [open(saved, { deck: '英语' }), open(null), open({ ...saved, remaining: [] })]) {
+    assert.equal(other.link.hidden, true);
+    await other.pageshow();
+    assert.deepEqual([other.link.hidden, other.requests], [true, 0]);
+  }
+});

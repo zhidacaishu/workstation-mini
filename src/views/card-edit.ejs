@@ -6,7 +6,7 @@
   <h1>编辑卡片</h1>
   <div class="actions">
     <p class="editor-status" data-card-status role="status" aria-live="polite">所有更改均已保存</p>
-    <button class="button quiet editor-preview-toggle" type="button" data-preview-toggle aria-controls="card-preview" aria-pressed="false" hidden>预览</button>
+    <button class="button quiet editor-preview-toggle" type="button" data-preview-toggle aria-controls="card-preview" aria-pressed="<%= editorPreview %>">预览</button>
     <a class="button quiet" href="<%= returnTo %>">取消</a>
     <button class="button primary" type="submit" form="card-edit-form" aria-label="保存">保存 <kbd aria-hidden="true"><%= typeof isMac !== 'undefined' && isMac ? '⌘S' : 'Ctrl+S' %></kbd></button>
   </div>
@@ -27,9 +27,9 @@
       <small>Markdown · <code>$公式$</code> · <code>{{挖空}}</code></small>
     </div>
     <%# 宽窗口下右边是这张卡排好的样子：公式、挖空不用保存就能看到。 %>
-    <div class="card-back-panes" data-preview-host>
+    <div class="card-back-panes<%= editorPreview ? ' has-preview' : '' %>" data-preview-host>
       <textarea id="card-back" name="back" rows="10" spellcheck="false" data-md-editor data-preview="#card-preview" data-preview-kind="card" data-preview-front="#card-front" aria-controls="link-suggest"><%= /^[\r\n]/.test(card.back) ? '\n' : '' %><%= card.back %></textarea>
-      <section id="card-preview" class="card-preview" aria-label="预览" hidden>
+      <section id="card-preview" class="card-preview" aria-label="预览"<% if (!editorPreview) { %> hidden<% } %>>
         <div class="card-preview-front" data-preview-front></div>
         <div class="card-preview-back review-back" data-preview-body></div>
       </section>

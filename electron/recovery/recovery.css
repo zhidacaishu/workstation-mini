@@ -88,10 +88,11 @@ button:disabled, .primary:disabled {
 .mark-back { fill: var(--accent); }
 .mark-front { fill: var(--text); }
 .mark-tick { fill: none; stroke: var(--raised); stroke-width: 66; stroke-linecap: round; stroke-linejoin: round; }
-.stage-rail ol { position: relative; margin: 0; padding: 0; list-style: none; }
-.stage-rail ol::before { content: ""; position: absolute; top: 15px; bottom: 15px; left: 13px; width: 1px; background: color-mix(in srgb, var(--faint) 42%, transparent); }
+.stage-rail ol { margin: 0; padding: 0; list-style: none; }
 .stage-rail li { position: relative; display: grid; grid-template-columns: 27px minmax(0, 1fr); gap: 10px; min-height: 67px; color: var(--faint); transition: color var(--motion-base); }
 .stage-rail li > span { z-index: 1; width: 27px; height: 27px; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--faint) 52%, transparent); border-radius: 50%; background: var(--rail); font-size: var(--fs-2xs); font-weight: 600; transition: border-color var(--motion-base), background var(--motion-base), color var(--motion-base), transform var(--motion-spring); }
+/* 连线只画在相邻两个圆点之间，最后一步下面没有。 */
+.stage-rail li:not(:last-child)::after { content: ""; position: absolute; top: 27px; bottom: 0; left: 13px; width: 1px; background: color-mix(in srgb, var(--faint) 42%, transparent); }
 .stage-rail li strong, .stage-rail li small { display: block; }
 .stage-rail li strong { padding-top: 1px; color: inherit; font-size: var(--fs-xs); font-weight: 600; }
 .stage-rail li small { margin-top: 2px; font-size: var(--fs-xs); line-height: 1.4; }
@@ -134,8 +135,8 @@ h3 { margin: 0 0 6px; font-size: var(--fs-sm); font-weight: 600; }
   font-size: var(--fs-xs);
   white-space: nowrap;
 }
-.sheet { padding: 24px 0; border-top: 1px solid var(--line); }
-.sheet:first-of-type { border-top: 0; }
+.sheet { padding: 24px 0; }
+#destination-panel, .status-sheet { border-top: 1px solid var(--line); }
 .folio { margin: 0 0 4px; }
 .lede { margin: 6px 0 16px; color: var(--muted); overflow-wrap: anywhere; }
 .lede:empty { display: none; }
@@ -179,7 +180,6 @@ body[data-view="welcome"] .welcome-mark svg { width: 38px; height: 38px; }
   background: var(--surface);
   background-image: var(--card-sheen);
   box-shadow: var(--shadow-card-hover);
-  transform: translateY(-1px);
 }
 .choice:active:not(:disabled) { transform: scale(0.988); }
 .choice:disabled {
@@ -208,15 +208,10 @@ body[data-view="welcome"] .welcome-mark svg { width: 38px; height: 38px; }
   background-image: var(--hero-sheen);
 }
 .primary-choice .choice-icon { color: var(--accent); }
-/* 欢迎页上「创建」「打开」失败时，表单只露出说明原因的那一块：
-   恢复进度条、当前路径和底部操作栏都与这里无关。 */
-body[data-view="welcome"] #status-panel > .folio,
-body[data-view="welcome"] .progress,
-body[data-view="welcome"] .current-path,
-body[data-view="welcome"] .actions:not(:has(button:not([hidden]))) { display: none; }
-/* 被拦下（比如主窗口还有没保存的编辑）时是一块中性提示；出错时只留红框，标题不再重复。 */
-body[data-view="welcome"] #status-panel {
-  margin-top: 16px;
+/* 填写阶段（包括欢迎页和失败后重填）状态区只用来说明原因，放在表单最前面：
+   进度条、当前路径和重复的标题都与这里无关（recovery.js 加 is-notice）。
+   被拦下（比如主窗口还有没保存的编辑）时是一块中性提示；出错时只留红框。 */
+.status-sheet.is-notice {
   padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -224,12 +219,15 @@ body[data-view="welcome"] #status-panel {
   background-image: var(--card-sheen);
   box-shadow: var(--shadow-card);
 }
-body[data-view="welcome"] #status-title { margin: 0; font-size: var(--fs-md); }
-body[data-view="welcome"] #status-message { margin: 2px 0 0; }
-body[data-view="welcome"] #status-panel:has(> #fatal-error:not([hidden])) { padding: 0; border: 0; background: none; box-shadow: none; }
-body[data-view="welcome"] #status-panel:has(> #fatal-error:not([hidden])) > #status-title { display: none; }
-body[data-view="welcome"] .fatal { margin-top: 0; }
-.source-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0 0 16px; padding: 0; border: 0; }
+.is-notice > .folio, .is-notice > .progress, .is-notice > .current-path { display: none; }
+.is-notice > #status-title { margin: 0; font-size: var(--fs-md); }
+.is-notice > #status-message { margin: 2px 0 0; }
+.status-sheet.is-notice:has(> #fatal-error:not([hidden])) { padding: 0; border: 0; background: none; box-shadow: none; }
+.is-notice:has(> #fatal-error:not([hidden])) > #status-message { margin: 0 0 12px; }
+.is-notice > .fatal { margin-top: 0; }
+body[data-view="welcome"] .status-sheet { margin-top: 16px; }
+body[data-view="welcome"] .actions:not(:has(button:not([hidden]))) { display: none; }
+.source-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 14px 0 16px; padding: 0; border: 0; }
 .source-switch legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .source-switch label {
   display: flex;
@@ -286,6 +284,7 @@ input[type="text"]:focus { background: var(--surface); border-color: var(--accen
 }
 .directory-name { max-width: 420px; margin-top: 16px; }
 .status-sheet { min-width: 0; }
+.status-sheet:focus { outline: none; }
 .progress { position: relative; height: 6px; overflow: hidden; border-radius: var(--radius-pill); background: var(--inset); box-shadow: var(--shadow-inset); }
 .progress span { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: transform var(--motion-move); }
 .progress[data-indeterminate="true"] span { transform: scaleX(.35); }
@@ -370,16 +369,18 @@ body[data-phase="activating"] .actions { border-top-color: var(--accent); }
 
 @media (max-width: 820px) {
   :root { --content-gutter: 18px; --rail-width: 0px; }
-  body { display: block; }
+  /* 纵向排满一屏：内容不够高时底栏也落在窗口底部，不悬在半空。 */
+  body, main, #recovery-form:not([hidden]) { display: flex; flex-direction: column; }
+  main, #recovery-form { flex: 1 0 auto; }
   .stage-rail { position: static; width: auto; padding: 14px; border: 0; border-bottom: 1px solid var(--rail-line); }
   html.chrome-inset { --titlebar-height: 40px; scroll-padding-top: var(--titlebar-height); }
   .chrome-inset .stage-rail { padding-top: var(--titlebar-height); }
   .chrome-inset body::before { height: var(--titlebar-height); z-index: 21; background: var(--rail); }
-  .stage-rail .identity, .stage-rail ol::before, .stage-rail li small { display: none; }
+  .stage-rail .identity, .stage-rail li:not(:last-child)::after, .stage-rail li small { display: none; }
   .stage-rail ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
   .stage-rail li { grid-template-columns: 1fr; justify-items: center; gap: 4px; min-height: 0; text-align: center; }
-  main { padding-block: 20px; }
-  .actions { position: sticky; bottom: 0; margin-inline: calc(-1 * var(--content-gutter)); flex-wrap: wrap; }
+  main { padding-block: 20px 0; }
+  .actions { position: sticky; bottom: 0; margin: auto calc(-1 * var(--content-gutter)) 0; flex-wrap: wrap; }
   .actions p:not(:empty) { flex-basis: 100%; }
 }
 @media (max-width: 480px) {

@@ -54,8 +54,9 @@
   <script src="/static/app.js" defer></script>
   <script src="/static/palette.js" defer></script>
   <script src="/static/guide.js" defer></script>
-  <% if (typeof queue !== 'undefined' || typeof decks !== 'undefined') { %><script src="/static/review-round.js" defer></script><% } %>
-  <% if (typeof queue !== 'undefined') { %><script src="/static/review.js" defer></script><% } %>
+  <%# 卡组页和卡片页上同步执行：「继续上轮」要赶在首次绘制之前决定显不显示。 %>
+  <% if (typeof decks !== 'undefined') { %><script src="/static/review-round.js"></script><% } %>
+  <% if (typeof queue !== 'undefined') { %><script src="/static/review-round.js" defer></script><script src="/static/review.js" defer></script><% } %>
   <script src="/static/navigation.js" defer></script>
   <script src="/static/review-counts.js" defer></script>
   <% if (typeof snapshot !== 'undefined' && snapshot && snapshot.overview && snapshot.overview.hasHistory) { %><script src="/static/review-heatmap.js" defer></script><% } %>
@@ -95,7 +96,7 @@
           <a data-nav="guide" class="workspace-tool-link guide-entry<%= matches('/guide') ? ' is-active' : '' %>" href="/guide" title="上手指南" aria-label="上手指南"<% if (matches('/guide')) { %> aria-current="page"<% } %>>
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 3.5M12 16v1"/></svg>
           </a>
-          <button type="button" class="workspace-tool-link guide-entry" data-desktop-settings title="设置" aria-label="设置" hidden>
+          <button type="button" class="workspace-tool-link guide-entry" data-desktop-settings title="设置" aria-label="设置">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
           </button>
           <% if (readOnly) { %>

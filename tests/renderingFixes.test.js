@@ -264,3 +264,14 @@ test('双链预览随标题、重名和删除即时更新，卡片两面使用�
   assert.match((await preview()).frontHtml, />同名</);
   assert.doesNotMatch((await preview()).html, /href=/);
 });
+
+// ---------- 表格列宽 ----------
+
+test('表格只给内容长的单元格标上可以折行，数字、短词和短公式保持一行', () => {
+  const cells = ['RMSE', '0.812', '2026-11-13', '$x^2$', '十个字以内不用折行', '在五折交叉验证里取平均值，越低越好',
+    'a considerably longer English phrase', '![[图.png]]', '$\\frac{\\partial L}{\\partial w_{ij}}=\\sum_k \\delta_k x_{kj}+\\lambda w_{ij}$'];
+  const html = renderMarkdown(['| 列 | 右对齐 |', '| - | -: |', ...cells.map(cell => `| ${cell} | 1 |`)].join('\n') + '\n');
+  const rows = [...html.matchAll(/<tr>\n<td([^>]*)>/g)].map(match => /class="is-long"/.test(match[1]));
+  assert.deepEqual(rows, [false, false, false, false, false, true, true, true, true]);
+  assert.match(html, /<th style="text-align:right">右对齐<\/th>/, '对齐方式照旧');
+});

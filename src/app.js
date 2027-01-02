@@ -117,6 +117,7 @@ function createApp(config, deps) {
     res.locals.ui = viewHelpers;
     res.locals.navCounts = { overdue: 0, review: 0 };
     res.locals.serverFlash = '';
+    res.locals.editorPreview = true;
   }
 
   // 页面模板要用的默认值放在解析请求体之前：请求体解析出错（太大、格式坏）时
@@ -145,6 +146,8 @@ function createApp(config, deps) {
       }
       req.cookies = cookies;
     }
+    // 编辑页直接按上次的选择排成单栏或双栏，不等脚本加载完再跳（见 editor.js）。
+    res.locals.editorPreview = req.cookies.editor_preview !== '0';
     next();
   });
 

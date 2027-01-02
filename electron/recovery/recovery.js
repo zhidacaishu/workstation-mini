@@ -259,6 +259,9 @@ function render(next = {}) {
   sourcePanel.hidden = !setup || welcome;
   destinationPanel.hidden = !setup || welcome;
   statusPanel.hidden = setup && !state.error && !state.reason;
+  // 还在填写来源和目标时，这一块只说明原因：进度与此无关，标题也和页头重复。
+  statusPanel.classList.toggle('is-notice', setup);
+  statusTitle.hidden = setup && (!welcome || Boolean(state.error));
 
   renderProgress(phase, copy[2]);
 
@@ -268,12 +271,10 @@ function render(next = {}) {
   renderList('index-failures', state.indexFailures, state.indexFailureTotal, item => `${item.path} — ${item.reason || item.code}`);
 
   const fatal = document.getElementById('fatal-error');
-  const hadFatal = !fatal.hidden;
   fatal.hidden = !state.error;
   if (state.error) {
     fatal.querySelector('strong').textContent = state.error.message || '恢复失败';
     fatal.querySelector('p').textContent = state.error.remediation || '检查来源和目标后重试。';
-    if (!hadFatal) window.workstationMotion?.nudge?.(fatal);
   }
 
   if (phase === 'ready-to-activate' && state.outcome === 'partial') {
@@ -288,13 +289,26 @@ function render(next = {}) {
   renderControls();
 }
 
+// 表单比窗口高，底部的按钮却一直看得见：失败或被拦下后回到说明原因的那一块，
+// 否则屏幕上什么都没变，像是没有点到。处理期间按钮会隐藏或停用，焦点随之丢失；
+// 接回这一块，再按 Tab 就是表单的第一项。
+function revealNotice() {
+  window.scrollTo?.({ top: 0 });
+  statusPanel.scrollIntoView?.({ block: 'nearest' });
+  if (document.activeElement === body) statusPanel.focus?.({ preventScroll: true });
+  if (state.error) window.workstationMotion?.nudge?.(document.getElementById('fatal-error'));
+}
+
 async function run(operation) {
   if (operationPending) return;
   setPending(true);
+  let blocked = false;
   try {
     const result = await operation();
     if (result) render(result);
+    blocked = Boolean(result?.reason);
   } catch (error) {
+    blocked = true;
     try {
       const authoritative = await api.getState();
       render(authoritative.error || authoritative.phase === 'cancelled' ? authoritative : {
@@ -306,6 +320,7 @@ async function run(operation) {
     }
   } finally {
     setPending(false);
+    if (blocked && !statusPanel.hidden) revealNotice();
   }
 }
 

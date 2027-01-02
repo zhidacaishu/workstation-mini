@@ -57,7 +57,7 @@
 
   function cleanupDialog(dialog) {
     if (activeDialog !== dialog) return;
-    dialog.remove();
+    (window.workstationMotion?.removeAfterExit || (element => element.remove()))(dialog);
     activeDialog = null;
     hasEdits = () => false;
     const reviewer = document.querySelector?.('#reviewer:not([hidden])');

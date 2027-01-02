@@ -128,6 +128,16 @@
     ], { duration, easing }, 'visibility');
   }
 
+  /**
+   * 从页面移除一个刚关闭的弹层：样式里有退场过渡就等它放完，没有就立即移除。
+   * 调用方不必等它，焦点和返回值都应当在关闭的当下处理完。
+   */
+  function removeAfterExit(element) {
+    const exits = element.getAnimations?.() || [];
+    if (!exits.length) { element.remove(); return; }
+    Promise.allSettled(exits.map(animation => animation.finished)).then(() => element.remove());
+  }
+
   function pulse(element, { scale = 1.12, duration = DUR.base } = {}) {
     if (!element) return null;
     return animate(element, [
@@ -264,6 +274,7 @@
     animate,
     enter,
     exit,
+    removeAfterExit,
     pulse,
     nudge,
     flip,

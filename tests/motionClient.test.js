@@ -153,3 +153,22 @@ test('无 Web Animations API 时所有原语静默降级不抛错', () => {
   motion.flip([plain], () => { ran = true; });
   assert.equal(ran, true);
 });
+
+test('关闭的弹层等退场过渡放完再移除，没有过渡时立即移除', async () => {
+  const { motion } = loadMotion({ reduced: false });
+  let removed = 0;
+  const layer = getAnimations => ({ getAnimations, remove() { removed += 1; } });
+  motion.removeAfterExit(layer(undefined));
+  motion.removeAfterExit(layer(() => []));
+  assert.equal(removed, 2);
+
+  let finish;
+  const playing = { finished: new Promise(resolve => { finish = resolve; }) };
+  const interrupted = { finished: Promise.reject(new Error('AbortError')) };
+  motion.removeAfterExit(layer(() => [playing, interrupted]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(removed, 2);
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(removed, 3);
+});

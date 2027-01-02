@@ -626,3 +626,21 @@ test('划词建卡遇到 Markdown 硬换行 <br>\\n 不产生额外空行，同�
   ]);
   assert.equal(await extractFragment(paragraphsAndCode), '段落一\n段落二\nline1\n\nline2');
 });
+
+test('关闭建卡表单时焦点立即归位，退场未放完也能再次打开', async () => {
+  const ui = await loadSelectionCard(async () => ({}));
+  const leaving = [];
+  ui.window.workstationMotion = { removeAfterExit: dialog => leaving.push(dialog) };
+  await ui.selectionChange();
+  await ui.bubble().children[0].dispatch('click');
+  const first = ui.dialog();
+  await first.parts.cancel.dispatch('click');
+  assert.deepEqual(leaving, [first]);
+  assert.equal(first.open, false);
+  assert.equal(ui.original.focusCalls, 1);
+
+  await ui.selectionChange();
+  await ui.bubble().children[0].dispatch('click');
+  const dialogs = ui.body.children.filter(child => child.className === 'selection-form');
+  assert.deepEqual(dialogs.map(dialog => dialog.open), [false, true]);
+});

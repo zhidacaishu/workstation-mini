@@ -509,7 +509,8 @@ test('菜单、搜索、项目状态、计划、建卡与复习的真实桌面�
       await selectText();
       await page.getByRole('button', { name: '建卡片', exact: true }).click();
       await page.getByRole('button', { name: '取消', exact: true }).click();
-      assert.equal(await page.locator('.selection-form').count(), 0);
+      assert.equal(await page.locator('.selection-form[open]').count(), 0);
+      await page.waitForSelector('.selection-form', { state: 'detached' });
       await selectText();
       await page.getByRole('button', { name: '建卡片', exact: true }).click();
       await page.locator('.selection-form [name="front"]').fill('新增卡片');

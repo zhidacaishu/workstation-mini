@@ -155,20 +155,21 @@ kbd {
 .workspace-nav-link:active { transform: scale(0.95); }
 .workspace-nav-link.is-active { background: var(--thumb); color: var(--text); font-weight: 600; box-shadow: var(--shadow-thumb); }
 .workspace-nav-link.is-active .nav-icon { color: var(--accent); }
+/* 角标从图标右上角往外长：位数再多也只占右边的空处，不盖住图标。 */
 .nav-badge {
   position: absolute;
-  top: 4px;
-  right: 7px;
+  top: 1px;
+  left: calc(50% + 9px);
   display: grid;
   place-items: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
   border-radius: var(--radius-pill);
   background: var(--badge);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), 0 0 0 1.5px var(--rail);
   color: var(--badge-text);
-  font-size: var(--fs-2xs);
+  font-size: 10px;
   font-weight: 700;
   line-height: 1;
   text-align: center;
@@ -222,8 +223,8 @@ kbd {
   .workspace-sidebar .workspace-nav-link .nav-icon,
   .workspace-sidebar .palette-trigger.workspace-search .nav-icon { width: 18px; height: 18px; }
   .workspace-tools { padding-top: 6px; }
-  /* 紧凑排布下图标和文字挨得近，角标收小并挪到角上，不压在图标上。 */
-  .workspace-sidebar .nav-badge { top: 1px; right: 2px; min-width: 15px; height: 15px; padding: 0 3px; font-size: 9px; }
+  /* 紧凑排布下图标离顶边更近，角标再往上收一点。 */
+  .workspace-sidebar .nav-badge { top: 0; min-width: 15px; height: 15px; font-size: 9px; }
 }
 /* 新建笔记是操作按钮，使用独立的轮廓和强调色。 */
 .workspace-create {
@@ -913,7 +914,7 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
   font-size: var(--fs-xs);
 }
 .library-document-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.library-document-meta time { flex: none; min-width: 40px; text-align: right; }
+.library-document-meta time { flex: none; min-width: 70px; text-align: right; } /* 容得下带年份的日期，分区列才对得齐 */
 .library-document-meta .path { font-family: var(--font-mono); font-size: var(--fs-xs); }
 .library-empty { padding: 36px 0; }
 
@@ -1013,6 +1014,8 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
 .note-outline ol ol { padding-left: 14px; }
 .note-outline-link { position: relative; display: block; padding: 7px 10px; border-radius: var(--radius-sm); color: var(--muted); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; text-decoration: none; transition: background var(--motion), color var(--motion); }
 .note-outline-link::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; border-radius: var(--radius-pill); background: var(--accent); opacity: 0; transform: scaleY(0.35); transition: opacity var(--motion), transform var(--motion-base); }
+/* 贴着滚动区或窗口边缘的整行链接，焦点框画在行内，不会被裁掉。 */
+.note-outline-link:focus-visible, .library-document:focus-visible { outline-offset: -2px; }
 .note-outline-link:hover { background: var(--hover); color: var(--text); text-decoration: none; }
 .note-outline-link[aria-current="location"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
 .note-outline-link[aria-current="location"]::before { opacity: 1; transform: scaleY(1); }
@@ -1143,11 +1146,14 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
 .code-copy:hover { background: var(--hover); color: var(--text); }
 .code-copy:active { transform: scale(0.95); }
 .code-copy.is-done { color: var(--ok); }
-.prose table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-card); border-collapse: separate; border-spacing: 0; font-size: var(--fs-md); }
-.prose th, .prose td { padding: 8px 14px; border-bottom: 1px solid var(--line-soft); text-align: left; }
-.prose th { background: var(--inset); color: var(--faint); font-weight: 500; }
-.prose tr:last-child td { border-bottom: 0; }
-.prose td { font-variant-numeric: tabular-nums; }
+/* 正文里的表格：笔记、编辑预览和复习卡同一套。短单元格（数字、型号、日期）不折行；内容长的
+   单元格由服务端标上 is-long，最窄也留十个字。放不下时整张表横向滚动，不会挤成一列一个字。 */
+:is(.prose, .review-front, .review-back) table { display: block; width: max-content; max-width: 100%; margin: 0 0 1.05em; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-card); border-collapse: separate; border-spacing: 0; font-size: var(--fs-md); font-weight: 400; text-align: left; }
+:is(.prose, .review-front, .review-back) :is(th, td) { padding: 8px 14px; border-bottom: 1px solid var(--line-soft); text-align: left; white-space: nowrap; }
+:is(.prose, .review-front, .review-back) :is(th, td).is-long { min-width: calc(10em + 28px); white-space: normal; overflow-wrap: anywhere; }
+:is(.prose, .review-front, .review-back) th { background: var(--inset); color: var(--faint); font-weight: 500; }
+:is(.prose, .review-front, .review-back) tr:last-child td { border-bottom: 0; }
+:is(.prose, .review-front, .review-back) td { font-variant-numeric: tabular-nums; }
 .prose hr { height: 1px; margin: 2em 0; border: 0; background: var(--line); }
 .prose img { border-radius: var(--radius-md); }
 .heading-anchor { position: relative; top: -24px; }
@@ -1230,7 +1236,7 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
   box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--ring);
 }
 .editor-path input[readonly] { padding-left: 0; box-shadow: none; text-overflow: ellipsis; cursor: default; }
-.editor-path input[readonly]:focus { background: transparent; }
+.editor-path input[readonly]:focus { background: transparent; border-bottom-color: var(--accent); border-radius: 0; box-shadow: inset 0 -1px 0 var(--accent); }
 /* 新建笔记：路径按标题自动生成，前面标一句「保存到」。 */
 .editor-path:has(.editor-path-label) { display: flex; align-items: center; gap: 8px; }
 .editor-path-label { flex: none; color: var(--subtle); font-size: var(--fs-sm); }
@@ -1287,12 +1293,19 @@ time.board-deadline, .research-deadline:not([title]), .history-meta time, .libra
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
-/* 分栏预览：打开时编辑区和预览各占一半，高度固定为窗口高度，两边各自滚动。 */
+/* 分栏预览：打开时编辑区和预览各占一半，高度固定为窗口高度，两边各自滚动。
+   是否分栏由服务端按上次的选择写在页面里；窗口不够宽时由样式收起（断点和 editor.js 一致），
+   首屏不会先单栏再跳成双栏。 */
 .editor-panes { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .editor-panes > .editor-body { flex: 1; min-width: 0; }
-.editform:has(.editor-panes.has-preview) { height: calc(100dvh - 80px); min-height: 520px; }
-.editor-panes.has-preview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
-.editor-panes.has-preview .editor-body textarea { min-height: 0; }
+@media (min-width: 1180px) {
+  .editform:has(.editor-panes.has-preview) { height: calc(100dvh - 80px); min-height: 520px; }
+  .editor-panes.has-preview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .editor-panes.has-preview .editor-body textarea { min-height: 0; }
+}
+@media not (min-width: 1180px) {
+  .editor-preview-toggle, .editor-preview, .card-preview { display: none !important; }
+}
 .editor-preview {
   min-width: 0;
   min-height: 0;
@@ -1503,14 +1516,15 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
 .plan-empty { padding: 28px 0; }
 
 .plan-calendar-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: minmax(0, 1fr); gap: 20px; align-items: stretch; }
-.plan-calendar { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.plan-calendar { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .calgrid {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  /* 密集日期可滚动到末周；聚焦首周时给固定星期表头留出空间。 */
-  overflow: auto;
+  /* 密集日期可滚动到末周；聚焦首周时给固定星期表头留出空间。换月时日期格会横移几像素，
+     横向不滚动，免得闪出滚动条。 */
+  overflow: hidden auto;
   scroll-padding-top: 40px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -1708,11 +1722,11 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
   background: var(--surface);
   background-image: var(--card-sheen);
   box-shadow: var(--shadow-card);
-  transition: border-color var(--motion), opacity var(--motion), box-shadow var(--motion), transform var(--motion);
+  transition: border-color var(--motion), opacity var(--motion), box-shadow var(--motion);
 }
 .board-card > * { grid-column: 1 / -1; }
 .board-card > .board-title { grid-column: 1; grid-row: 1; }
-.board-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-card-hover); transform: translateY(-1px); }
+.board-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-card-hover); }
 .board-card.is-pending { opacity: .6; }
 /* 「已放弃」一栏的卡片整体淡一些，和栏标题的灰色呼应；悬停或操作时恢复。 */
 .board-col.is-muted .board-card:not(:hover, :focus-within) { opacity: .72; }
@@ -1787,7 +1801,7 @@ input.plan-task-date:focus, .plan-task-form.is-edited input.plan-task-date { tra
 
 .cards-page .page-head > div:first-child { min-width: 0; max-width: 100%; }
 .cards-page .page-head h1 { overflow-wrap: anywhere; }
-.cards-page .page-head > .actions { margin-left: auto; }
+:is(.cards-page, .decks-page) .page-head > .actions { margin-left: auto; }
 .card-deck-filter { margin: -8px 0 16px; }
 .chip.is-quiet { background: var(--chip); color: var(--muted); }
 /* 卡组筛选与计划页筛选是同一种控件，外观一致。 */
@@ -1850,7 +1864,9 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
 .card-back-head > label { color: var(--faint); font-size: var(--fs-sm); font-weight: 500; }
 .card-back-panes { flex: 1; display: flex; min-height: 200px; }
 .card-back-panes > textarea { flex: 1; }
-.card-back-panes.has-preview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (min-width: 1180px) {
+  .card-back-panes.has-preview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+}
 .card-preview {
   min-width: 0;
   overflow: auto;
@@ -2010,7 +2026,6 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
   font-weight: 400;
 }
 .review-front pre code, .review-back pre code { padding: 0; background: transparent; font-size: inherit; }
-.review-front table, .review-back table { display: block; max-width: 100%; overflow-x: auto; }
 .review-actions { display: flex; flex-direction: column; align-items: center; }
 .review-reveal { height: var(--control-xl); padding: 0 22px; border-radius: var(--radius-lg); font-size: var(--fs-md); }
 .rating-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; width: min(100%, var(--review-measure)); }
@@ -2036,12 +2051,11 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
   background: var(--keycap-bg-hover);
   border-color: var(--line-strong);
   box-shadow: var(--shadow-keycap-hover);
-  transform: translateY(-1px);
 }
 .rating:active:not(:disabled), .rating.is-key-active {
   background: var(--inset);
   box-shadow: var(--shadow-inset);
-  transform: translateY(0) scale(0.985);
+  transform: scale(0.985);
 }
 .rating:disabled { opacity: .55; cursor: wait; }
 /* 四个评分权重相同，不预选、不用颜色暗示答案。按钮上只写快捷键和选它之后的下次间隔，帮助如实评分。 */
@@ -2050,6 +2064,8 @@ a.card-row-front:hover { color: var(--accent-text); text-decoration: none; }
 .rating-interval { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rating-interval:empty { display: none; }
 .review-retry { color: var(--warn-text); font-size: var(--fs-sm); }
+/* 没有内容时退出排版，但保留播报区：空段落也会占掉一份间距，把评分按钮顶上去。 */
+.review-retry:empty { position: absolute; }
 .review-done, .review-empty { min-height: calc(100dvh - 80px); padding: 36px; align-items: center; justify-content: center; text-align: center; }
 .review-empty h1 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-size: var(--fs-xl); font-weight: 600; }
 
@@ -2235,18 +2251,6 @@ dialog { color: var(--text); }
   backdrop-filter: blur(4px);
 }
 @starting-style { .palette[open]::backdrop { background: transparent; backdrop-filter: blur(0px); } }
-@supports (transition-behavior: allow-discrete) {
-  .palette {
-    transition: opacity var(--motion-exit), transform var(--motion-exit),
-      display var(--dur-exit) allow-discrete, overlay var(--dur-exit) allow-discrete;
-  }
-  .palette[open] { transition-duration: var(--dur-base); transition-timing-function: var(--ease-enter); }
-  .palette::backdrop {
-    transition: background var(--motion-exit), backdrop-filter var(--motion-exit),
-      display var(--dur-exit) allow-discrete, overlay var(--dur-exit) allow-discrete;
-  }
-  .palette:not([open]), .palette:not([open])::backdrop { pointer-events: none; }
-}
 .palette-search { display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
 .palette-search .search-glyph { width: 18px; height: 18px; }
 .palette-input {
@@ -2563,6 +2567,21 @@ inline-math.is-wide { overflow-x: auto; overflow-y: hidden; vertical-align: midd
   .tour[open] { opacity: 0; }
 }
 .tour::backdrop { background: transparent; }
+/* 命令面板、新建卡片和导览关闭时先淡出再离开顶层，和打开时对称；退场期间不再接收点击。
+   确认框的同一套规则在 message-dialog.css，设置和恢复窗口也用它。 */
+@supports (transition-behavior: allow-discrete) {
+  :is(.palette, .selection-form, .tour) {
+    transition: opacity var(--motion-exit), transform var(--motion-exit),
+      display var(--dur-exit) allow-discrete, overlay var(--dur-exit) allow-discrete;
+  }
+  :is(.palette, .selection-form, .tour)::backdrop {
+    transition: background var(--motion-exit), backdrop-filter var(--motion-exit),
+      display var(--dur-exit) allow-discrete, overlay var(--dur-exit) allow-discrete;
+  }
+  :is(.palette, .selection-form, .tour)[open] { transition-duration: var(--dur-base); transition-timing-function: var(--ease-enter); }
+  :is(.palette, .selection-form, .tour):not([open]),
+  :is(.palette, .selection-form, .tour):not([open])::backdrop { pointer-events: none; }
+}
 .tour-spot {
   position: absolute;
   inset: 0 auto auto 0;
@@ -2911,16 +2930,13 @@ inline-math.is-wide { overflow-x: auto; overflow-y: hidden; vertical-align: midd
     border-top: 1px solid var(--rail-line); background: var(--rail);
   }
   .workspace-sidebar .workspace-nav-link { justify-content: center; padding: 2px; gap: 2px; }
-  .workspace-sidebar .nav-badge { top: 1px; right: max(1px, calc(50% - 24px)); }
   .index-banner { margin: 12px 16px 0; }
   .page { padding: 20px 16px 24px; }
   .page-head, .editor-head { gap: 10px; margin-bottom: 16px; }
   .editor-head { margin-bottom: 0; }
   .editor-path { flex-basis: 110px; }
   .editform, .card-edit, .reviewer, .review-done, .review-empty { min-height: calc(100dvh - var(--mobile-nav-height) - 92px); }
-  .editor-panes.has-preview, .card-back-panes.has-preview { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
-  .editform:has(.editor-panes.has-preview) { height: calc(100dvh - var(--mobile-nav-height) - 92px); min-height: 500px; }
-  .editor-body textarea, .editor-preview, .card-edit-form { padding: 16px; }
+  .editor-body textarea, .card-edit-form { padding: 16px; }
   .reviewcard { min-height: 250px; padding: 16px; border-radius: var(--radius-xl); }
   .review-card-meta, .review-progress-row, .review-tools { flex-wrap: wrap; }
   .review-progress-row { gap: 6px; }
@@ -2939,12 +2955,14 @@ inline-math.is-wide { overflow-x: auto; overflow-y: hidden; vertical-align: midd
   .plan-quick-add:not(.is-compact) input[type="text"] { flex-basis: calc(100% - 32px); height: var(--control); }
   .plan-quick-add:not(.is-compact) .plan-quick-date { margin-left: auto; }
   .plan-list .plan-task-content { order: 1; }
-  .plan-list .plan-task-due { order: 2; }
-  .plan-list .plan-task-when { text-align: right; }
-  .plan-list input.plan-task-date { left: 0; width: 100%; }
-  .plan-list .plan-project > time.plan-task-when, .plan-list .plan-task-form > time.plan-task-when {
-    order: 2; text-align: right; width: auto; min-width: 64px;
+  /* 日期列只占文字的宽度，靠右对齐行尾；日期框平时只盖住日期文字，露出来时才向左展开。 */
+  .plan-list .plan-task-due, .plan-list .plan-project > time.plan-task-when, .plan-list .plan-task-form > time.plan-task-when {
+    order: 2; width: auto; min-width: 64px;
   }
+  .plan-list .plan-task-when { padding: 0; text-align: right; }
+  .plan-list input.plan-task-date { left: auto; right: 0; width: 100%; }
+  .plan-list .plan-task-due:hover input.plan-task-date, .plan-list input.plan-task-date:focus { width: 128px; }
+  .plan-list .plan-task-form.is-edited .plan-task-due { width: 128px; }
   .plan-task-form.is-edited { flex-wrap: wrap; }
   .plan-task-form.is-edited .plan-task-content { min-width: 45%; }
   .calgrid-head span { padding: 6px 0; text-align: center; }
@@ -2989,6 +3007,7 @@ inline-math.is-wide { overflow-x: auto; overflow-y: hidden; vertical-align: midd
   .workspace-sidebar .palette-trigger.workspace-search { width: 32px; min-width: 32px; padding: 0; }
   .workspace-search > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .workspace-sidebar .readonly-status { width: 32px; padding: 2px 0; }
+  :is(.prose, .review-front, .review-back) :is(th, td).is-long { min-width: calc(6.5em + 28px); }
 }
 
 @media (max-width: 430px) {

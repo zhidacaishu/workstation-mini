@@ -13,13 +13,13 @@
   box-shadow: var(--shadow-pop);
   font: var(--fs-md)/1.6 var(--font-sans);
   overflow-wrap: anywhere;
+  flex-direction: column;
   opacity: 0;
   transform: translate3d(0, 8px, 0) scale(0.975);
   transition: opacity var(--motion-enter), transform var(--motion-enter);
 }
 .message-dialog[open] {
   display: flex;
-  flex-direction: column;
   opacity: 1;
   transform: none;
 }
@@ -44,6 +44,19 @@
     background: transparent;
     backdrop-filter: blur(0px);
   }
+}
+/* 关闭时先淡出再离开顶层，和打开时对称；退场期间不再接收点击。 */
+@supports (transition-behavior: allow-discrete) {
+  .message-dialog {
+    transition: opacity var(--motion-exit), transform var(--motion-exit),
+      display var(--dur-exit) allow-discrete, overlay var(--dur-exit) allow-discrete;
+  }
+  .message-dialog::backdrop {
+    transition: background var(--motion-exit), backdrop-filter var(--motion-exit),
+      display var(--dur-exit) allow-discrete, overlay var(--dur-exit) allow-discrete;
+  }
+  .message-dialog[open], .message-dialog[open]::backdrop { transition-duration: var(--dur-enter); transition-timing-function: var(--ease-enter); }
+  .message-dialog:not([open]), .message-dialog:not([open])::backdrop { pointer-events: none; }
 }
 .message-dialog h2 { margin: 0; color: var(--text); font: 600 var(--fs-xl)/1.4 var(--font-sans); white-space: pre-line; }
 .message-dialog p { margin: 10px 0 0; color: var(--muted); white-space: pre-wrap; }

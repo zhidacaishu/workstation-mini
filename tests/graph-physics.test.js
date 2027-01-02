@@ -24,9 +24,11 @@ test('无 require/DOM/RAF 的浏览器环境和 CommonJS 导出相同的确定�
   const edges = [{ source: '研究', target: 'tag:阅读' }, { source: '研究', target: 'missing:下一篇' }];
   const a = createSimulation(nodes, edges);
   const b = context.window.workstationGraphPhysics.createSimulation([...nodes].reverse(), [...edges].reverse());
-  for (let i = 0; i < nodes.length; i++) {
-    const n = a.nodes[i];
-    assert.ok(Math.abs(Math.hypot(n.x, n.y) - 15 * Math.sqrt(i + 0.5)) < 1e-10);
+  assert.deepEqual(state(a), JSON.parse(JSON.stringify(state(b))));
+  const hub = byId(a, '研究');
+  assert.deepEqual([hub.x, hub.y], [0, 0], '连线最多的节点从画面中央起步');
+  for (const n of a.nodes) if (n !== hub) {
+    assert.ok(distance(hub, n) > defaults.linkDistance && distance(hub, n) < defaults.linkDistance * 1.5);
   }
   a.settle(90);
   for (let i = 0; i < 90; i++) b.tick();
@@ -142,4 +144,35 @@ test('空集、自环、筛去的端点以及千节点混合度数网络均保�
   assert.deepEqual(state(withIgnored), state(ordinary));
   assertFinite(ordinary);
   assert.ok(ordinary.nodes.every(n => Math.hypot(n.x, n.y) < 4000));
+});
+
+test('推演结束后叶片围满自己的中心，不相连的簇和孤立节点留在外面', () => {
+  const nodes = [], edges = [];
+  const star = (hub, leaves) => {
+    nodes.push({ id: hub });
+    for (let i = 0; i < leaves; i++) {
+      nodes.push({ id: `${hub}/${i}` });
+      edges.push({ source: `${hub}/${i}`, target: hub });
+    }
+  };
+  star('甲', 16); star('乙', 3);
+  for (let i = 0; i < 6; i++) nodes.push({ id: `孤立${i}` });
+  const sim = createSimulation(nodes, edges).settle(1000);
+  const hub = byId(sim, '甲');
+  const leaves = sim.nodes.filter(n => n.id.startsWith('甲/'));
+  const angles = leaves.map(n => Math.atan2(n.y - hub.y, n.x - hub.x)).sort((a, b) => a - b);
+  const widest = Math.max(angles[0] + 2 * Math.PI - angles.at(-1), ...angles.slice(1).map((a, i) => a - angles[i]));
+  assert.ok(widest < Math.PI / 2, `最大空白 ${(widest * 180 / Math.PI).toFixed(0)}°`);
+  const ring = Math.min(...leaves.map(n => distance(hub, n)));
+  for (const n of sim.nodes) if (!n.id.startsWith('甲')) assert.ok(distance(hub, n) > ring, `${n.id} 不应困在甲的圈里`);
+});
+
+test('切换筛选时已有节点留在原处，新节点从相关节点旁边起步', () => {
+  const nodes = [{ id: 'a', x: 500, y: 40 }, { id: 'b', x: 620, y: 40 }, { id: 'tag' }, { id: 'leaf' }];
+  const edges = ['a', 'b', 'leaf'].map(source => ({ source, target: 'tag' }));
+  const sim = createSimulation(nodes, edges);
+  const at = id => [byId(sim, id).x, byId(sim, id).y];
+  assert.deepEqual([at('a'), at('b')], [[500, 40], [620, 40]]);
+  assert.deepEqual(at('tag'), [560, 40]);
+  assert.ok(distance(byId(sim, 'leaf'), byId(sim, 'tag')) < defaults.linkDistance * 1.5);
 });

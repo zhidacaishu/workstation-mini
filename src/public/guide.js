@@ -12,11 +12,8 @@
       notify(error.message, 'error');
     }
   }
-  const settingsEntry = document.querySelector('[data-desktop-settings]');
-  if (api && settingsEntry) {
-    settingsEntry.hidden = false;
-    settingsEntry.addEventListener('click', () => openSettings());
-  }
+  // 按钮随页面一起输出：等脚本来显示的话，每次换页侧栏图标都会先少一个再挤出来。
+  document.querySelector('[data-desktop-settings]')?.addEventListener('click', () => openSettings());
 
   // ---------- 复制命令 ----------
 

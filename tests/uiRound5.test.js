@@ -383,6 +383,24 @@ test('编辑页带上分栏预览、补全和贴图的开关；只读时不加�
   } finally { await ctx.cleanup(); await readOnly.cleanup(); }
 });
 
+test('编辑页按上次的选择直接排好分栏，设置按钮随页面输出，不等脚本再挪动', async () => {
+  const ctx = await setup({ notes: { 'inbox/a.md': '# 甲\n' }, cards: { 'a.md': '## 问题\n答案\n' } });
+  try {
+    const card = (await request(ctx.app).get('/cards').expect(200)).text.match(/href="(\/cards\/edit\?[^"]+)"/)[1].replaceAll('&amp;', '&');
+    for (const [url, host, pane] of [['/edit/inbox/a.md', 'editor-panes', 'editor-preview'], [card, 'card-back-panes', 'card-preview']]) {
+      for (const [cookie, open] of [['', true], ['editor_preview=1', true], ['editor_preview=0', false]]) {
+        const { text } = await request(ctx.app).get(url).set('Cookie', cookie).expect(200);
+        assert.equal(text.includes(`class="${host} has-preview"`), open, `${url} ${cookie}`);
+        assert.equal(/ hidden>/.test(text.match(new RegExp(`<section id="${pane}"[^>]*>`))[0]), !open);
+        const toggle = text.match(/<button[^>]*data-preview-toggle[^>]*>/)[0];
+        assert.match(toggle, new RegExp(`aria-pressed="${open}"`));
+        assert.doesNotMatch(toggle, / hidden/);
+        assert.doesNotMatch(text.match(/<button[^>]*data-desktop-settings[^>]*>/)[0], / hidden/);
+      }
+    }
+  } finally { await ctx.cleanup(); }
+});
+
 // ── 阅读行宽 ───────────────────────────────────────────────────────────────
 
 test('旧版行宽 cookie 不限制笔记正文，菜单不再提供行宽操作', async () => {
